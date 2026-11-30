@@ -4,8 +4,17 @@ Aplicación de control de iluminación por DMX. Forma parte de
 [JayBuddies](https://jaybuddies.vercel.app/), un conjunto de
 aplicaciones abiertas para sonido, iluminación y visual.
 
-La aplicación principal vivirá en la raíz de este repositorio y está por
-comenzar a desarrollarse.
+## Consola (en desarrollo)
+
+La aplicación principal está en la raíz del repositorio, escrita en Rust con
+[egui](https://github.com/emilk/egui). Por ahora tiene la tabla de fixtures, la
+vista de escenario, el programador con teclado y la línea de comandos
+(`Fixture 1 Thru 8 At 80`, `+`, `-`, `Full`, `Out`). Todavía no envía DMX.
+
+```bash
+cargo run
+cargo test
+```
 
 ## Complementos
 

@@ -7,9 +7,15 @@ aplicaciones abiertas para sonido, iluminación y visual.
 ## Consola (en desarrollo)
 
 La aplicación principal está en la raíz del repositorio, escrita en Rust con
-[egui](https://github.com/emilk/egui). Por ahora tiene la tabla de fixtures, la
-vista de escenario, el programador con teclado y la línea de comandos
-(`Fixture 1 Thru 8 At 80`, `+`, `-`, `Full`, `Out`). Todavía no envía DMX.
+[egui](https://github.com/emilk/egui). Tiene 4 Screens con una grilla de
+16 × 8: al tocar una parte vacía se elige qué ventana abrir (pools de Dimmer,
+Position, Gobo, Colour, Beam, Focus y Control; hoja de fixtures; vista de
+escenario; programador). Las ventanas se mueven arrastrando su título, se
+achican o agrandan desde la esquina y se quitan con clic derecho. Cada pool
+guarda hasta 999 presets: un clic en uno guardado lo aplica a la selección y
+un clic en uno vacío guarda ahí los valores actuales. La línea de comandos
+entiende `Fixture 1 Thru 8 At 80`, `+`, `-`, `Full` y `Out`. Todavía no envía
+DMX ni guarda el show.
 
 ```bash
 cargo run

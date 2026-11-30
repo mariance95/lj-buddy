@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Color32, CornerRadius, Stroke};
 
 pub const BG: Color32 = Color32::from_rgb(10, 10, 10);
 pub const PANEL: Color32 = Color32::from_rgb(21, 21, 21);
@@ -14,6 +14,7 @@ pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
+    visuals.window_stroke = Stroke::new(1.0, LINE);
     visuals.extreme_bg_color = BG;
     visuals.faint_bg_color = Color32::from_rgb(17, 17, 17);
     visuals.override_text_color = Some(TEXT);
@@ -32,24 +33,4 @@ pub fn apply(ctx: &egui::Context) {
         widget.corner_radius = radius;
     }
     ctx.set_visuals(visuals);
-}
-
-pub fn section<R>(ui: &mut Ui, title: &str, info: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(info).monospace().size(11.0).color(ACCENT));
-                });
-            });
-            ui.add_space(4.0);
-            add_contents(ui)
-        })
-        .inner
 }

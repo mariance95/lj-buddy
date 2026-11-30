@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LJ Buddy Fixture Converter</title>
+<style>
+:root{
+  --bg:#0a0a0a; --panel:#151515; --panel2:#1e1e1e; --line:#303030; --text:#f2f2f2; --dim:#8c8c8c;
+  --amber:#ffb000; --teal:#1fd6ae; --red:#ff8080; --sky:#5ccbff; --purple:#b388ff; --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0;font-weight:650}
+header h1 .lj{color:var(--amber)}
+header .sub{color:var(--dim);font-size:13px;padding-left:14px;border-left:1px solid var(--line)}
+header .ver{color:var(--dim);font-size:12px}
+header .grow{flex:1}
+main{max-width:980px;margin:0 auto;padding:20px 22px 60px;display:grid;gap:18px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:0 0 12px;font-weight:600}
+button,select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--dim)}
+button.primary{background:var(--amber);color:#0a0a0a;border-color:var(--amber);font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+button.ghost{background:none}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:30px;text-align:center;color:var(--dim);transition:border-color .15s,background .15s}
+#drop.over{border-color:var(--amber);background:#ffb00010;color:var(--text)}
+#drop strong{color:var(--text);font-size:15px}
+.pick{display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.chip{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:99px;padding:3px 10px;color:var(--dim)}
+.targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.target{border:1px solid var(--line);border-radius:9px;padding:12px;background:var(--panel2);cursor:pointer;display:grid;gap:3px}
+.target input{display:none}
+.target b{font-size:14px}
+.target span{color:var(--dim);font:12px var(--mono)}
+.target:has(input:checked){border-color:var(--amber);box-shadow:0 0 0 1px var(--amber) inset}
+.go{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+.hint{color:var(--dim);font-size:12px}
+.err{color:var(--red)}
+.summary{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.item{border-top:1px solid var(--line);padding:10px 0}
+.item:first-of-type{border-top:none}
+.item .src{font-family:var(--mono);font-size:12px;color:var(--dim)}
+.item .name{font-weight:600}
+.item .ok{color:var(--teal)}
+.item .bad{color:var(--red)}
+.item .out{font:12px var(--mono);color:var(--sky)}
+.item ul{margin:6px 0 0;padding-left:18px;color:var(--amber);font-size:12.5px}
+#results{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="lj">LJ</span> Buddy</h1><span class="sub">Fixture Converter</span><span class="ver" id="ver"></span>
+  <span class="grow"></span>
+  <button class="ghost" id="quit" title="Cerrar el programa">Salir</button>
+</header>
+<main>
+  <section>
+    <h2>1 · Archivos de origen</h2>
+    <div id="drop">
+      <strong>Arrastrá acá fixtures o carpetas enteras</strong><br>
+      FreeStyler (.pff, .fxt) · grandMA2 y dot2 (.xml, .xmlp) · Avolites (.d4) · LJ Buddy (.json) · .zip
+      <div class="pick">
+        <button id="pickFiles">Elegir archivos</button>
+        <button id="pickDir">Elegir carpeta</button>
+        <button class="ghost" id="clear" disabled>Vaciar</button>
+      </div>
+      <input type="file" id="files" multiple hidden accept=".pff,.fxt,.xml,.xmlp,.d4,.json,.zip">
+      <input type="file" id="dir" webkitdirectory hidden>
+    </div>
+    <div class="chips" id="chips"></div>
+  </section>
+  <section>
+    <h2>2 · Formato de destino</h2>
+    <div class="targets" id="targets"></div>
+    <div class="go">
+      <button class="primary" id="convert" disabled>Convertir</button>
+      <span class="hint" id="status">Elegí archivos y un formato.</span>
+    </div>
+  </section>
+  <section id="results">
+    <h2>3 · Resultado</h2>
+    <div class="summary" id="summary"></div>
+    <div id="items"></div>
+  </section>
+</main>
+<script>
+const exts = ['.pff','.fxt','.xml','.xmlp','.d4','.json','.zip'];
+let files = [];
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function accept(list) {
+  for (const f of list) {
+    const n = f.name.toLowerCase();
+    if (exts.some(e => n.endsWith(e)) && !files.some(x => x.name === f.name && x.size === f.size)) files.push(f);
+  }
+  render();
+}
+
+function render() {
+  const shown = files.slice(0, 40).map(f => `<span class="chip">${esc(f.name)}</span>`).join('');
+  $('chips').innerHTML = shown + (files.length > 40 ? `<span class="chip">+${files.length - 40} más</span>` : '');
+  $('clear').disabled = !files.length;
+  const target = document.querySelector('input[name=target]:checked');
+  $('convert').disabled = !files.length || !target;
+  $('status').textContent = files.length ? `${files.length} archivo${files.length > 1 ? 's' : ''} listo${files.length > 1 ? 's' : ''}.` : 'Elegí archivos y un formato.';
+}
+
+async function walk(entry, out) {
+  if (entry.isFile) {
+    out.push(await new Promise(res => entry.file(res, () => res(null))));
+  } else if (entry.isDirectory) {
+    const reader = entry.createReader();
+    let batch;
+    do {
+      batch = await new Promise(res => reader.readEntries(res, () => res([])));
+      for (const e of batch) await walk(e, out);
+    } while (batch.length);
+  }
+}
+
+const drop = $('drop');
+['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', async e => {
+  const items = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!items.length) return accept(e.dataTransfer.files);
+  const out = [];
+  for (const it of items) await walk(it, out);
+  accept(out.filter(Boolean));
+});
+$('pickFiles').onclick = () => $('files').click();
+$('pickDir').onclick = () => $('dir').click();
+$('files').onchange = e => { accept(e.target.files); e.target.value = ''; };
+$('dir').onchange = e => { accept(e.target.files); e.target.value = ''; };
+$('clear').onclick = () => { files = []; render(); };
+$('quit').onclick = async () => {
+  await fetch('/api/quit', {method: 'POST'}).catch(() => {});
+  document.body.innerHTML = '<main><section><h2>Listo</h2>El conversor se cerró. Ya podés cerrar esta pestaña.</section></main>';
+};
+
+$('convert').onclick = async () => {
+  const target = document.querySelector('input[name=target]:checked').value;
+  const body = new FormData();
+  body.append('target', target);
+  for (const f of files) body.append('files', f, f.name);
+  $('convert').disabled = true;
+  $('status').textContent = 'Convirtiendo…';
+  try {
+    const r = await fetch('/api/convert', {method: 'POST', body});
+    if (!r.ok) throw new Error(await r.text());
+    show(await r.json());
+    $('status').textContent = '';
+  } catch (err) {
+    $('status').innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+  render();
+};
+
+function show(res) {
+  const ok = res.items.filter(i => !i.error).length;
+  const bad = res.items.length - ok;
+  const warn = res.items.filter(i => i.warnings && i.warnings.length).length;
+  $('summary').innerHTML = `<span>${ok} convertido${ok === 1 ? '' : 's'}</span>` +
+    (bad ? `<span class="err">${bad} con error</span>` : '') +
+    (warn ? `<span class="hint">${warn} con avisos</span>` : '') +
+    (res.download ? `<a href="/api/download/${res.download}"><button class="primary">Descargar ${res.files} archivo${res.files === 1 ? '' : 's'} (.zip)</button></a>` : '');
+  $('items').innerHTML = res.items.map(i => `
+    <div class="item">
+      <div><span class="${i.error ? 'bad' : 'ok'}">${i.error ? '✗' : '✓'}</span>
+        <span class="name">${esc(i.fixture || i.source.split(/[\\/]/).pop())}</span>
+        ${i.format ? `<span class="hint">· ${esc(i.format)}${i.modes ? ` · ${i.modes} modo${i.modes > 1 ? 's' : ''}` : ''}</span>` : ''}</div>
+      <div class="src">${esc(i.source)}</div>
+      ${i.error ? `<div class="err">${esc(i.error)}</div>` : `<div class="out">→ ${esc((i.outputs || []).join(', '))}</div>`}
+      ${i.warnings && i.warnings.length ? `<ul>${i.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+    </div>`).join('');
+  $('results').style.display = 'block';
+  $('results').scrollIntoView({behavior: 'smooth'});
+}
+
+fetch('/api/info').then(r => r.json()).then(info => {
+  $('ver').textContent = 'v' + info.version;
+  $('targets').innerHTML = info.formats.map(f => `
+    <label class="target"><input type="radio" name="target" value="${f.ID}"><b>${esc(f.Name)}</b><span>${esc(f.Extensions)}</span></label>`).join('');
+  document.querySelectorAll('input[name=target]').forEach(i => i.onchange = render);
+});
+</script>
+</body>
+</html>

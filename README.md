@@ -24,17 +24,23 @@ teclados propios.
 - **Fixtures:** en la hoja se seleccionan varios arrastrando.
 - **Línea de comandos:** entiende `Fixture 1 Thru 8 At 80`, `Group 2`, `+`,
   `-`, `Full` y `Out`.
-- **Command:** abre el programador como panel acoplado a la barra lateral.
-  Tiene Store, Move, Copy, Delete y Label (se aplican tocando un preset o un
-  efecto), Highlight (selección a blanco full), Blind (los cambios no salen
-  hasta apagarlo), Attribute (elige si At y el fader cambian Dimmer, Pan o
-  Tilt), Fixture y Group. Assign y Set todavía no hacen nada.
-- **Effects:** ventana flotante para crear efectos de Dimmer, Pan o Tilt.
-  Pueden ser universales (corren sobre la selección del momento) o selectivos
-  (siempre sobre sus fixtures). Cada efecto tiene forma (Sine, Saw, Triangle,
-  Square, PWM o una forma propia con puntos), phase (de menos a más, de más a
-  menos, desde el centro o desde afuera), velocidad, Attack, Release, Width,
-  High y Low.
+- **Command:** panel acoplado a la barra lateral con Store (rojo), Move, Copy,
+  Delete y Label (se aplican tocando un lugar de un pool), Highlight, Blind,
+  Attribute, Fixture, Group y Preset (`Fixture 1 Thru 10 At Preset 4.1`).
+  Assign y Set todavía no hacen nada.
+- **Pools:** presets por tipo (All 0, Dimmer 1, Position 2, Gobo 3, Colour 4,
+  Beam 5, Focus 6, Control 7), Groups, Effects, Pages, Sequences y Views.
+  Guardar en un pool siempre pide un nombre.
+- **Sheets:** Fixture, Cue, Sequence, Effects y Preset sheet. Son
+  informativas; el botón de arriba cambia lo que muestran (tocar pasa a la
+  siguiente opción, mantener muestra todas).
+- **Views:** Stage view, con zoom y arrastre; cada vista se guarda en el pool
+  de Views.
+- **Effects:** panel verde acoplado. Se crea eligiendo un atributo con
+  fixtures seleccionados o tocando un lugar vacío del pool de Effects. Formas
+  con miniatura (y formas propias que se pueden borrar), phase con íconos y
+  todos los valores con slider y teclado, que acepta `Thru` para repartirlos
+  entre los fixtures.
 - **Setup:**
   - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
   - **Fixtures:** grupos con sus fixtures, cada uno con ID y dirección

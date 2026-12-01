@@ -43,6 +43,7 @@ pub(super) enum Field {
     PresetName(Attribute, u16),
     EffectName(u32),
     EffectValue(u32, EffectParam),
+    ViewName(u16),
 }
 
 pub(super) struct Entry {
@@ -52,19 +53,38 @@ pub(super) struct Entry {
     pub letters: bool,
     pub caps: bool,
     pub error: Option<String>,
+    pub keyboard: bool,
+    pub thru: bool,
+    pub generic: Option<String>,
 }
 
 impl Entry {
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None }
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, thru: false, generic: None }
+    }
+
+    pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { thru: true, ..Self::numbers(field, title, text) }
     }
 
     pub(super) fn letters(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
         Self { letters: true, ..Self::numbers(field, title, text) }
     }
 
+    pub(super) fn name(field: Field, title: impl Into<String>, generic: impl Into<String>) -> Self {
+        Self { generic: Some(generic.into()), ..Self::letters(field, title, "") }
+    }
+
+    fn add_thru(&mut self) {
+        if self.thru && !self.text.to_ascii_lowercase().contains("thru") {
+            self.text = format!("{} Thru ", self.text.trim_end());
+        }
+    }
+
     fn type_char(&mut self, c: char) {
-        if self.letters {
+        if !self.letters && self.thru && c.eq_ignore_ascii_case(&'t') {
+            self.add_thru();
+        } else if self.letters {
             let upper = self.caps || self.text.is_empty() || self.text.ends_with(' ');
             self.text.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
         } else if c.is_ascii_digit() || c == '.' || c == '-' {
@@ -633,14 +653,32 @@ impl Console {
             let key = vec2(if entry.letters { 58.0 } else { 84.0 }, 56.0);
             ui.label(RichText::new(&entry.title).size(17.0).strong());
             ui.add_space(4.0);
-            egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-                ui.set_min_width(if entry.letters { 640.0 } else { 380.0 });
-                ui.label(RichText::new(format!("{}▏", entry.text)).monospace().size(24.0));
+            ui.horizontal(|ui| {
+                egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                    ui.set_width(if entry.letters { 560.0 } else { 360.0 });
+                    match (&entry.generic, entry.text.is_empty()) {
+                        (Some(generic), true) => ui.label(RichText::new(format!("▏{generic}")).monospace().size(24.0).color(DIM)),
+                        _ => ui.label(RichText::new(format!("{}▏", entry.text)).monospace().size(24.0)),
+                    };
+                });
+                let plus = ui.add(egui::Button::selectable(entry.keyboard, RichText::new("+").size(22.0)).min_size(vec2(56.0, 56.0)));
+                plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Keyboard"));
+                if plus.clicked() {
+                    entry.keyboard = !entry.keyboard;
+                }
+                let close = ui.add(egui::Button::new(RichText::new("X").size(20.0)).min_size(vec2(56.0, 56.0)));
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+                if close.clicked() {
+                    cancel = true;
+                }
             });
             match &entry.error {
                 Some(error) => ui.label(RichText::new(error).color(ERROR)),
                 None => ui.label(""),
             };
+            if !entry.keyboard {
+                return;
+            }
             let mut pressed: Option<&str> = None;
             if entry.letters {
                 for row in LETTER_ROWS {
@@ -693,6 +731,13 @@ impl Console {
                         if minus.clicked() {
                             pressed = Some("-");
                         }
+                        if entry.thru {
+                            let thru = ui.add(egui::Button::new(RichText::new("Thru").monospace().size(18.0)).min_size(vec2(100.0, 56.0)));
+                            thru.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Key Thru"));
+                            if thru.clicked() {
+                                pressed = Some("Thru");
+                            }
+                        }
                     });
                 });
             }
@@ -701,19 +746,15 @@ impl Console {
                     entry.text.pop();
                 }
                 Some("Clear") => entry.text.clear(),
+                Some("Thru") => entry.add_thru(),
                 Some(" ") => entry.text.push(' '),
                 Some(c) => c.chars().for_each(|c| entry.type_char(c)),
                 None => {}
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if accent_button(ui, "OK", vec2(140.0, 56.0)).clicked() {
-                    ok = true;
-                }
-                if big_button(ui, "Cancel", vec2(140.0, 56.0)).clicked() {
-                    cancel = true;
-                }
-            });
+            if accent_button(ui, "OK", vec2(140.0, 56.0)).clicked() {
+                ok = true;
+            }
         });
         if ok {
             match self.apply_entry() {
@@ -721,13 +762,23 @@ impl Console {
                 Err(error) => self.entry.as_mut().unwrap().error = Some(error),
             }
         } else if cancel || modal.should_close() {
+            let commits = self.entry.as_ref().is_some_and(|e| e.letters);
+            if commits && let Err(error) = self.apply_entry() {
+                self.entry.as_mut().unwrap().error = Some(error);
+                return;
+            }
             self.entry = None;
         }
     }
 
     fn apply_entry(&mut self) -> Result<(), String> {
         let entry = self.entry.as_ref().unwrap();
-        let text = entry.text.trim().to_string();
+        let mut text = entry.text.trim().to_string();
+        if text.is_empty()
+            && let Some(generic) = &entry.generic
+        {
+            text = generic.clone();
+        }
         match entry.field {
             Field::NewGroup => {
                 let id = self.show.add_group(non_empty(&text)?);
@@ -778,9 +829,12 @@ impl Console {
                 let name = non_empty(&text)?.to_string();
                 self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
             }
-            Field::EffectValue(id, param) => {
-                let value: f32 = text.parse().map_err(|_| "Type a number".to_string())?;
-                param.set(self.show.effect_mut(id).ok_or("Unknown effect")?, value)?;
+            Field::EffectValue(id, param) => param.set(self.show.effect_mut(id).ok_or("Unknown effect")?, &text)?,
+            Field::ViewName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(view) = self.show.views.get_mut(&number) {
+                    view.name = name;
+                }
             }
         }
         Ok(())

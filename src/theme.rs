@@ -9,6 +9,8 @@ pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
 pub const DIM: Color32 = Color32::from_rgb(140, 140, 140);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 176, 0);
 pub const ERROR: Color32 = Color32::from_rgb(255, 128, 128);
+pub const GREEN: Color32 = Color32::from_rgb(64, 204, 112);
+pub const RED: Color32 = Color32::from_rgb(206, 52, 52);
 
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();

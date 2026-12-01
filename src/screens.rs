@@ -37,6 +37,25 @@ pub enum View {
     Fixtures,
     Stage,
     Programmer,
+    GroupPool,
+    EffectPool,
+    PagePool,
+    SequencePool,
+    CameraPool,
+    CueSheet,
+    SequenceSheet,
+    EffectSheet,
+    PresetSheet,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PoolKind {
+    Preset(Attribute),
+    Groups,
+    Effects,
+    Pages,
+    Sequences,
+    Views,
 }
 
 impl View {
@@ -46,30 +65,50 @@ impl View {
             View::Fixtures => "Fixture sheet",
             View::Stage => "Stage view",
             View::Programmer => "Programmer",
+            View::GroupPool => "Groups",
+            View::EffectPool => "Effects",
+            View::PagePool => "Pages",
+            View::SequencePool => "Sequences",
+            View::CameraPool => "Views",
+            View::CueSheet => "Cue sheet",
+            View::SequenceSheet => "Sequence sheet",
+            View::EffectSheet => "Effects sheet",
+            View::PresetSheet => "Preset sheet",
+        }
+    }
+
+    pub fn pool(self) -> Option<PoolKind> {
+        match self {
+            View::Pool(attribute) => Some(PoolKind::Preset(attribute)),
+            View::GroupPool => Some(PoolKind::Groups),
+            View::EffectPool => Some(PoolKind::Effects),
+            View::PagePool => Some(PoolKind::Pages),
+            View::SequencePool => Some(PoolKind::Sequences),
+            View::CameraPool => Some(PoolKind::Views),
+            _ => None,
         }
     }
 
     fn base_min_size(self) -> (u8, u8) {
         match self {
-            View::Pool(_) => (1, 1),
-            View::Fixtures => (5, 3),
+            _ if self.pool().is_some() => (1, 1),
             View::Stage => (4, 3),
             View::Programmer => (4, 4),
+            _ => (5, 3),
         }
     }
 
     fn base_default_size(self) -> (u8, u8) {
         match self {
-            View::Pool(_) => (8, 2),
-            View::Fixtures => (8, 4),
-            View::Stage => (8, 4),
+            _ if self.pool().is_some() => (8, 2),
             View::Programmer => (4, 5),
+            _ => (8, 4),
         }
     }
 
     pub fn min_size(self, grid: Grid) -> (u8, u8) {
         let (w, h) = self.base_min_size();
-        if matches!(self, View::Pool(_)) { (w, h) } else { (grid.scale(w, true), grid.scale(h, false)) }
+        if self.pool().is_some() { (w, h) } else { (grid.scale(w, true), grid.scale(h, false)) }
     }
 
     pub fn default_size(self, grid: Grid) -> (u8, u8) {
@@ -90,9 +129,13 @@ pub struct Category {
 
 pub fn categories() -> Vec<Category> {
     vec![
-        Category { name: "Pools", views: Attribute::ALL.iter().map(|&a| View::Pool(a)).collect() },
-        Category { name: "Fixtures", views: vec![View::Fixtures, View::Stage] },
-        Category { name: "Programming", views: vec![View::Programmer] },
+        Category {
+            name: "Pools",
+            views: Attribute::ALL.iter().map(|&a| View::Pool(a)).chain([View::GroupPool, View::EffectPool, View::PagePool, View::SequencePool, View::CameraPool]).collect(),
+        },
+        Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet] },
+        Category { name: "Views", views: vec![View::Stage] },
+        Category { name: "System", views: vec![] },
     ]
 }
 
@@ -123,6 +166,8 @@ pub struct Panel {
     pub view: View,
     pub area: Area,
     pub scroll: u16,
+    #[serde(default)]
+    pub option: u16,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -156,7 +201,7 @@ impl Screen {
         }
         match best {
             Some(area) => {
-                self.panels.push(Panel { view, area, scroll: 0 });
+                self.panels.push(Panel { view, area, scroll: 0, option: 0 });
                 true
             }
             None => false,

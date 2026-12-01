@@ -1,11 +1,10 @@
 use egui::{Align, Align2, CornerRadius, Id, Layout, RichText, Stroke, Ui, pos2, vec2};
 
 use super::Console;
-use super::setup::{Entry, Field};
-use crate::command;
+use crate::command::{self, Level};
 use crate::effects::Channel;
 use crate::show::Attribute;
-use crate::theme::{ACCENT, BG, DIM, ERROR, PANEL, PANEL2, PANEL3, TEXT};
+use crate::theme::{ACCENT, BG, DIM, ERROR, PANEL, PANEL2, PANEL3, RED, TEXT};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Function {
@@ -29,18 +28,18 @@ impl Function {
 
     fn hint(self) -> &'static str {
         match self {
-            Function::Store => "Store: tap a preset to store the selected fixtures there",
-            Function::Move => "Move: tap the preset to move, then the place where it goes",
-            Function::Copy => "Copy: tap the preset to copy, then the place for the copy (or tap an effect)",
-            Function::Delete => "Delete: tap a preset or an effect to delete it",
-            Function::Label => "Label: tap a preset or an effect to name it",
+            Function::Store => "Store: tap a pool place to store there",
+            Function::Move => "Move: tap the pool item to move, then the place where it goes",
+            Function::Copy => "Copy: tap the pool item to copy, then the place for the copy",
+            Function::Delete => "Delete: tap a pool item to delete it",
+            Function::Label => "Label: tap a pool item to name it",
         }
     }
 }
 
 pub(super) const FUNCTION_KEYS: [&str; 12] = ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group"];
 
-const KEYS: [&[&str]; 4] = [&["7", "8", "9", "Thru", "+"], &["4", "5", "6", "At", "-"], &["1", "2", "3", "Full", "Clear"], &["0", ".", "Out", "Enter"]];
+const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
 
 const KEY_HEIGHT: f32 = 44.0;
 const GAP: f32 = 5.0;
@@ -57,9 +56,27 @@ impl Console {
                 if let Some(ids) = &parsed.selection {
                     parts.push(format!("{} selected", self.show.select(ids)));
                 }
-                if let Some(level) = parsed.level {
-                    let changed = self.show.set_channel(self.channel, level);
-                    parts.push(format!("{changed} {} at {:.0}%", self.channel.name(), level * 100.0));
+                match parsed.level {
+                    Some(Level::Value(level)) => {
+                        let changed = self.show.set_channel(self.channel, level);
+                        parts.push(format!("{changed} {} at {:.0}%", self.channel.name(), level * 100.0));
+                    }
+                    Some(Level::Preset(kind, number)) => {
+                        let Some(attribute) = Attribute::from_index(kind) else {
+                            self.line = input;
+                            self.message = Err(format!("There is no preset type {kind}"));
+                            return;
+                        };
+                        match self.show.apply(attribute, number) {
+                            Some(changed) => parts.push(format!("Preset {kind}.{number} ({}) on {changed}", self.show.pool(attribute).presets[&number].name)),
+                            None => {
+                                self.line = input;
+                                self.message = Err(format!("Preset {kind}.{number} is empty"));
+                                return;
+                            }
+                        }
+                    }
+                    None => {}
                 }
                 Ok(format!("{input}  →  {}", parts.join(", ")))
             }
@@ -139,53 +156,6 @@ impl Console {
         }
     }
 
-    pub(super) fn pool_function(&mut self, attribute: Attribute, number: u16) {
-        let Some(function) = self.function else { return };
-        let name = format!("{} {number}", attribute.name());
-        let exists = self.show.pool(attribute).presets.contains_key(&number);
-        match function {
-            Function::Store => {
-                if self.show.store(attribute, number) {
-                    self.message = Ok(format!("Stored {name}"));
-                    self.disarm();
-                } else {
-                    self.message = Err("Select fixtures to store".into());
-                }
-            }
-            _ if !exists && self.function_source.is_none() => self.message = Err(format!("{name} is empty")),
-            Function::Delete => {
-                self.show.delete_preset(attribute, number);
-                self.message = Ok(format!("{name} deleted"));
-                self.disarm();
-            }
-            Function::Label => {
-                let current = self.show.pool(attribute).presets[&number].name.clone();
-                self.entry = Some(Entry::letters(Field::PresetName(attribute, number), format!("Name for {name}"), current));
-                self.disarm();
-            }
-            Function::Move | Function::Copy => match self.function_source {
-                None => {
-                    self.function_source = Some((attribute, number));
-                    self.message = Ok(format!("{} {name}: now tap where it goes", function.name()));
-                }
-                Some((from_attribute, _)) if from_attribute != attribute => {
-                    self.message = Err(format!("Pick a place in the {} pool", from_attribute.name()));
-                }
-                Some((_, from)) if from == number => self.message = Err("Pick a different place".into()),
-                Some((_, from)) => {
-                    if function == Function::Move {
-                        self.show.move_preset(attribute, from, number);
-                    } else {
-                        self.show.copy_preset(attribute, from, number);
-                    }
-                    let verb = if function == Function::Move { "moved" } else { "copied" };
-                    self.message = Ok(format!("{} {from} {verb} to {number}", attribute.name()));
-                    self.disarm();
-                }
-            },
-        }
-    }
-
     pub(super) fn programmer(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().id_salt("programmer").show(ui, |ui| self.programmer_keys(ui));
     }
@@ -200,7 +170,9 @@ impl Console {
             ui.horizontal(|ui| {
                 for &key in row {
                     let pending = matches!(key, "Assign" | "Set");
-                    let (fill, ink) = if self.key_lit(key) {
+                    let (fill, ink) = if key == "Store" {
+                        (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
+                    } else if self.key_lit(key) {
                         (ACCENT, BG)
                     } else if pending {
                         (PANEL2, DIM)
@@ -233,15 +205,14 @@ impl Console {
         let narrow = ((full - 4.0 * GAP) / 5.0).max(20.0);
         for row in KEYS {
             ui.horizontal(|ui| {
-                for &key in row {
+                for key in row {
                     let mut button = egui::Button::new(RichText::new(key).monospace().size(14.0));
                     if key == "Enter" {
                         button = button.fill(ACCENT.gamma_multiply(0.85));
                     } else if key == "Clear" {
                         button = button.fill(ERROR.gamma_multiply(0.6));
                     }
-                    let width = if key == "Enter" { narrow * 2.0 + GAP } else { narrow };
-                    if ui.add_sized([width, KEY_HEIGHT], button).clicked() {
+                    if ui.add_sized([narrow, KEY_HEIGHT], button).clicked() {
                         pressed = Some(key);
                     }
                 }

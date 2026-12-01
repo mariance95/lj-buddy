@@ -1,9 +1,15 @@
 use std::fmt;
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Level {
+    Value(f32),
+    Preset(u8, u16),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Command {
     pub selection: Option<Vec<u32>>,
-    pub level: Option<f32>,
+    pub level: Option<Level>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -12,6 +18,7 @@ pub enum Error {
     ExpectedNumber(String),
     Unexpected(String),
     LevelOutOfRange,
+    BadPreset,
 }
 
 impl fmt::Display for Error {
@@ -21,6 +28,7 @@ impl fmt::Display for Error {
             Error::ExpectedNumber(after) => write!(f, "Expected a number after {after}"),
             Error::Unexpected(word) => write!(f, "Unexpected \"{word}\""),
             Error::LevelOutOfRange => write!(f, "Level must be between 0 and 100"),
+            Error::BadPreset => write!(f, "Preset needs type.number, like Preset 4.1"),
         }
     }
 }
@@ -29,6 +37,7 @@ impl fmt::Display for Error {
 enum Word<'a> {
     Fixture,
     Group,
+    Preset,
     Thru,
     At,
     Full,
@@ -43,6 +52,7 @@ fn word(text: &str) -> Word<'_> {
     match text.to_ascii_lowercase().as_str() {
         "fixture" | "fix" | "f" => Word::Fixture,
         "group" | "g" => Word::Group,
+        "preset" | "p" => Word::Preset,
         "thru" | "t" => Word::Thru,
         "at" | "@" => Word::At,
         "full" => Word::Full,
@@ -127,17 +137,30 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    fn level(&mut self) -> Result<Option<f32>, Error> {
+    fn preset(&mut self) -> Result<Level, Error> {
+        let Some(Word::Number(text)) = self.next() else { return Err(Error::BadPreset) };
+        let (kind, number) = text.split_once('.').ok_or(Error::BadPreset)?;
+        let kind: u8 = kind.parse().map_err(|_| Error::BadPreset)?;
+        let number: u16 = number.parse().map_err(|_| Error::BadPreset)?;
+        if number == 0 {
+            return Err(Error::BadPreset);
+        }
+        Ok(Level::Preset(kind, number))
+    }
+
+    fn level(&mut self) -> Result<Option<Level>, Error> {
         match self.next() {
             None => Ok(None),
-            Some(Word::Full) => Ok(Some(1.0)),
-            Some(Word::Out) => Ok(Some(0.0)),
+            Some(Word::Full) => Ok(Some(Level::Value(1.0))),
+            Some(Word::Out) => Ok(Some(Level::Value(0.0))),
+            Some(Word::Preset) => self.preset().map(Some),
             Some(Word::At) => match self.next() {
-                Some(Word::Full) => Ok(Some(1.0)),
-                Some(Word::Out) => Ok(Some(0.0)),
+                Some(Word::Full) => Ok(Some(Level::Value(1.0))),
+                Some(Word::Out) => Ok(Some(Level::Value(0.0))),
+                Some(Word::Preset) => self.preset().map(Some),
                 Some(Word::Number(text)) => {
                     let value: f32 = text.parse().map_err(|_| Error::Unexpected(text.into()))?;
-                    if (0.0..=100.0).contains(&value) { Ok(Some(value / 100.0)) } else { Err(Error::LevelOutOfRange) }
+                    if (0.0..=100.0).contains(&value) { Ok(Some(Level::Value(value / 100.0))) } else { Err(Error::LevelOutOfRange) }
                 }
                 _ => Err(Error::ExpectedNumber("At".into())),
             },
@@ -151,6 +174,7 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::Number(text) | Word::Other(text) => text,
         Word::Fixture => "Fixture",
         Word::Group => "Group",
+        Word::Preset => "Preset",
         Word::Thru => "Thru",
         Word::At => "At",
         Word::Full => "Full",
@@ -205,8 +229,17 @@ mod tests {
     }
 
     #[test]
+    fn presets_by_type_and_number() {
+        assert_eq!(ok("Fixture 1 Thru 10 At Preset 4.1"), Command { selection: Some((1..=10).collect()), level: Some(Level::Preset(4, 1)) });
+        assert_eq!(ok("Preset 0.12").level, Some(Level::Preset(0, 12)));
+        assert_eq!(ok("2 p 2.3").level, Some(Level::Preset(2, 3)));
+        assert_eq!(parse("At Preset 4"), Err(Error::BadPreset));
+        assert_eq!(parse("At Preset 4.0"), Err(Error::BadPreset));
+    }
+
+    #[test]
     fn groups_select_their_fixtures() {
-        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(0.5) });
+        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(Level::Value(0.5)) });
         assert_eq!(ok("Group 1 Thru 2 - 2").selection, Some(vec![1, 3, 11, 12]));
         assert_eq!(ok("g 2 + Fixture 5").selection, Some(vec![11, 12, 5]));
         assert_eq!(parse("Group"), Err(Error::ExpectedNumber("Group".into())));
@@ -214,12 +247,12 @@ mod tests {
 
     #[test]
     fn range_with_level() {
-        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(0.8) });
+        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(Level::Value(0.8)) });
     }
 
     #[test]
     fn shorthand_and_case() {
-        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(0.5) });
+        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(Level::Value(0.5)) });
     }
 
     #[test]
@@ -230,9 +263,9 @@ mod tests {
 
     #[test]
     fn level_only_applies_to_current_selection() {
-        assert_eq!(ok("At 25"), Command { selection: None, level: Some(0.25) });
-        assert_eq!(ok("Out").level, Some(0.0));
-        assert_eq!(ok("At Full").level, Some(1.0));
+        assert_eq!(ok("At 25"), Command { selection: None, level: Some(Level::Value(0.25)) });
+        assert_eq!(ok("Out").level, Some(Level::Value(0.0)));
+        assert_eq!(ok("At Full").level, Some(Level::Value(1.0)));
     }
 
     #[test]

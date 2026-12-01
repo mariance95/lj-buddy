@@ -124,6 +124,7 @@ async function walk(entry, out) {
   }
 }
 
+['dragover','drop'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
 const drop = $('drop');
 ['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
@@ -141,7 +142,7 @@ $('dir').onchange = e => { accept(e.target.files); e.target.value = ''; };
 $('clear').onclick = () => { files = []; render(); };
 $('quit').onclick = async () => {
   await fetch('/api/quit', {method: 'POST'}).catch(() => {});
-  document.body.innerHTML = '<main><section><h2>Listo</h2>El conversor se cerró. Ya podés cerrar esta pestaña.</section></main>';
+  document.body.innerHTML = '<main><section><h2>Listo</h2>El conversor se cerró. Ya podés cerrar esta ventana.</section></main>';
 };
 
 $('convert').onclick = async () => {

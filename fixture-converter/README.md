@@ -15,18 +15,21 @@ También acepta `.zip` con fixtures adentro y carpetas enteras.
 
 ## Uso
 
-Es un solo `.exe` portable: no necesita instalación. Al abrirlo aparece una
-ventana de consola y se abre el panel en el navegador
-(<http://127.0.0.1:6456/>).
+Es un solo `.exe` portable: no necesita instalación. Al abrirlo aparece la
+ventana del programa (usa WebView2, que ya viene con Windows 10 y 11; si
+falta, el panel se abre en el navegador).
 
-1. Arrastrá archivos o carpetas al panel (o usá **Elegir archivos** / **Elegir carpeta**).
+1. Arrastrá archivos o carpetas a la ventana (o usá **Elegir archivos** / **Elegir carpeta**).
 2. Elegí el formato de destino.
-3. **Convertir** y después **Descargar** el `.zip` con el resultado.
+3. **Convertir** y después **Descargar** el `.zip` con el resultado (queda en Descargas).
 
-Cada archivo muestra un reporte con lo que no se pudo pasar exacto. Para
-cerrar el programa, tocá **Salir** en el panel o cerrá la ventana de consola.
+Cada archivo muestra un reporte con lo que no se pudo pasar exacto. Cerrar la
+ventana cierra el programa. Si lo abrís otra vez mientras está abierto, se
+trae al frente la ventana que ya estaba.
 
 ### Desde la consola
+
+Con argumentos no abre la ventana y escribe el resultado en la consola:
 
 ```
 lj-buddy-fixture-converter -to avolites -out salida "C:\mis fixtures"

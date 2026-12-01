@@ -49,7 +49,9 @@ func (s *store) get(id string) (download, bool) {
 	return d, ok
 }
 
-func Handler(version string, quit func()) http.Handler {
+// Handler builds the panel routes. show brings the window to the front and quit ends
+// the program.
+func Handler(version string, show, quit func()) http.Handler {
 	var once sync.Once
 	st := &store{zips: map[string]download{}}
 	mux := http.NewServeMux()
@@ -99,6 +101,14 @@ func Handler(version string, quit func()) http.Handler {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+d.name+`"`)
 		w.Write(d.data)
+	})
+	mux.HandleFunc("POST /api/show", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-LJ-Buddy") != "1" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		show()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

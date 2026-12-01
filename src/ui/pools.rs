@@ -73,12 +73,12 @@ impl Console {
                 },
                 lit: false,
             }),
-            PoolKind::Groups => self.show.groups.iter().find(|g| g.id == number as u32).map(|g| {
-                let members = self.show.group_members(g.id);
+            PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| {
+                let members = self.show.group_members(number as u32);
                 Slot { name: g.name.clone(), swatch: None, lit: !members.is_empty() && members.iter().all(|id| self.show.is_selected(*id)) }
             }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| Slot { name: e.name.clone(), swatch: None, lit: e.running() }),
-            PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: v.camera == self.camera }),
+            PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: self.current_view == Some(number) }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot { name: p.name.clone(), swatch: None, lit: number == self.page }),
             PoolKind::Sequences => self.show.sequences.get(&(number as u32)).map(|s| Slot {
                 name: s.name.clone(),
@@ -93,7 +93,7 @@ impl Console {
     pub(super) fn pool_count(&self, kind: PoolKind) -> usize {
         match kind {
             PoolKind::Preset(attribute) => self.show.pool(attribute).presets.len(),
-            PoolKind::Groups => self.show.groups.len(),
+            PoolKind::Groups => self.show.pool_groups.len(),
             PoolKind::Effects => self.show.effects.iter().filter(|e| e.id != DRAFT).count(),
             PoolKind::Views => self.show.views.len(),
             PoolKind::Pages => self.pages.len(),
@@ -244,11 +244,10 @@ impl Console {
                 let count = self.show.select(&ids);
                 self.message = Ok(format!("{name} added: {count} selected"));
             }
-            PoolKind::Groups => self.message = Err("Groups are created in Setup → Fixtures".into()),
+            PoolKind::Groups => self.message = Err("Select fixtures, press Store and tap here to make a group".into()),
             PoolKind::Effects if exists && self.effects_open => self.open_effect(number as u32),
             PoolKind::Effects if exists => self.message = self.show.toggle_effect(number as u32, now),
             PoolKind::Effects => {
-                self.show.discard_draft();
                 self.effect_edit = None;
                 self.effect_slot = Some(number as u32);
                 self.open_effects(true);
@@ -256,6 +255,8 @@ impl Console {
             }
             PoolKind::Views if exists => {
                 self.camera = self.show.views[&number].camera;
+                self.current_view = Some(number);
+                self.stage_edit = false;
                 self.message = Ok(format!("{name} on the stage view"));
             }
             PoolKind::Views => {
@@ -321,7 +322,13 @@ impl Console {
     }
 
     fn store_view(&mut self, number: u16) {
+        let new = !self.show.views.contains_key(&number);
         self.show.store_view(number, self.camera);
+        self.current_view = Some(number);
+        if !new {
+            self.message = Ok(format!("{} fixtures added to View {number}", self.show.selection.len()));
+            return;
+        }
         self.message = Ok(format!("Stored View {number}"));
         self.name_entry(Field::ViewName(number), format!("View {number}"), format!("View {number}"));
     }
@@ -381,7 +388,17 @@ impl Console {
                 self.store_view(number);
                 true
             }
-            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Move | Function::Copy, PoolKind::Groups) => {
+            (Function::Store, PoolKind::Groups) => {
+                let stored = self.show.store_group(number as u32, self.show.selection.clone());
+                if stored {
+                    self.message = Ok(format!("Stored {name} with {} fixtures", self.show.selection.len()));
+                    self.name_entry(Field::PoolGroupName(number as u32), name.clone(), self.show.pool_groups[&(number as u32)].name.clone());
+                } else {
+                    self.message = Err("Select fixtures to store a group".into());
+                }
+                stored
+            }
+            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) => {
                 self.message = Err(format!("{} does not work on {}s yet", function.name(), pool_name(kind)));
                 false
             }
@@ -406,7 +423,9 @@ impl Console {
                     PoolKind::Sequences => {
                         self.show.sequences.remove(&(number as u32));
                     }
-                    PoolKind::Groups => self.show.remove_group(number as u32),
+                    PoolKind::Groups => {
+                        self.show.pool_groups.remove(&(number as u32));
+                    }
                     PoolKind::Pages => {
                         if let Err(error) = self.remove_page(number) {
                             self.message = Err(error);
@@ -414,6 +433,7 @@ impl Console {
                         }
                     }
                 }
+                self.show.styles.remove(&style_key(kind, number));
                 self.message = Ok(format!("{name} deleted"));
                 true
             }
@@ -425,7 +445,7 @@ impl Console {
                     PoolKind::Views => Field::ViewName(number),
                     PoolKind::Pages => Field::PageName(number),
                     PoolKind::Sequences => Field::SequenceName(number as u32),
-                    _ => Field::GroupName(number as u32),
+                    PoolKind::Groups => Field::PoolGroupName(number as u32),
                 };
                 self.entry = Some(Entry::letters(field, format!("Name for {name}"), current));
                 true
@@ -456,6 +476,18 @@ impl Console {
                             self.copy_page(from, number, moving);
                             true
                         }
+                        PoolKind::Groups => {
+                            let (from, to) = (from as u32, number as u32);
+                            let group = self.show.pool_groups[&from].clone();
+                            let previous = self.show.pool_groups.insert(to, group);
+                            if moving {
+                                match previous {
+                                    Some(previous) => self.show.pool_groups.insert(from, previous),
+                                    None => self.show.pool_groups.remove(&from),
+                                };
+                            }
+                            true
+                        }
                         PoolKind::Views => {
                             let view = self.show.views.remove(&from).unwrap();
                             if let Some(previous) = self.show.views.insert(number, view.clone())
@@ -479,6 +511,9 @@ impl Console {
         if done {
             self.function = None;
             self.function_source = None;
+            if self.line.starts_with("Store") {
+                self.line.clear();
+            }
         }
     }
 }

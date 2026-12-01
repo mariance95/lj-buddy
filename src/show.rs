@@ -186,6 +186,54 @@ pub struct Fixture {
     pub tilt: f32,
     pub colour: Colour,
     pub stage: Pos2,
+    #[serde(default)]
+    pub shutter: f32,
+    #[serde(default = "half")]
+    pub zoom: f32,
+    #[serde(default = "half")]
+    pub focus: f32,
+    #[serde(default)]
+    pub gobo: f32,
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct PoolGroup {
+    pub name: String,
+    pub fixtures: Vec<u32>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Text(String),
+    Line,
+    Circle,
+    Square,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct StageShape {
+    pub kind: ShapeKind,
+    pub pos: Pos2,
+    pub size: egui::Vec2,
+    pub colour: [u8; 3],
+    pub width: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ViewLabels {
+    pub id: bool,
+    pub name: bool,
+    pub icon: bool,
+}
+
+impl Default for ViewLabels {
+    fn default() -> Self {
+        Self { id: true, name: true, icon: true }
+    }
 }
 
 impl Fixture {
@@ -194,7 +242,13 @@ impl Fixture {
             Channel::Dimmer => self.dimmer,
             Channel::Pan => self.pan,
             Channel::Tilt => self.tilt,
-            _ => 0.0,
+            Channel::Red => self.colour.rgb.r() as f32 / 255.0,
+            Channel::Green => self.colour.rgb.g() as f32 / 255.0,
+            Channel::Blue => self.colour.rgb.b() as f32 / 255.0,
+            Channel::Shutter => self.shutter,
+            Channel::Zoom => self.zoom,
+            Channel::Focus => self.focus,
+            Channel::Gobo => self.gobo,
         }
     }
 }
@@ -254,6 +308,8 @@ pub struct Show {
     pub sequences: BTreeMap<u32, Sequence>,
     #[serde(default)]
     pub styles: BTreeMap<String, Drawing>,
+    #[serde(default)]
+    pub pool_groups: BTreeMap<u32, PoolGroup>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -267,6 +323,7 @@ pub struct Touched {
     pub dimmer: bool,
     pub position: bool,
     pub colour: bool,
+    pub beam: bool,
 }
 
 fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
@@ -282,6 +339,10 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
                 if let Some(colour) = &values.colour {
                     look.colour = colour.rgb;
                 }
+                look.shutter = values.shutter.unwrap_or(look.shutter);
+                look.zoom = values.zoom.unwrap_or(look.zoom);
+                look.focus = values.focus.unwrap_or(look.focus);
+                look.gobo = values.gobo.unwrap_or(look.gobo);
             }
         }
         FaderMode::Temp => {
@@ -292,6 +353,12 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
                 let channel = |a: u8, b: u8| mix(a as f32, b as f32).round() as u8;
                 let (a, b) = (look.colour, colour.rgb);
                 look.colour = Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()));
+            }
+            look.zoom = values.zoom.map_or(look.zoom, |z| mix(look.zoom, z));
+            look.focus = values.focus.map_or(look.focus, |f| mix(look.focus, f));
+            if level > 0.5 {
+                look.shutter = values.shutter.unwrap_or(look.shutter);
+                look.gobo = values.gobo.unwrap_or(look.gobo);
             }
         }
     }
@@ -307,6 +374,10 @@ fn programmer_values(fixtures: &[Fixture], touched: &BTreeMap<u32, Touched>) -> 
                 pan: (t.position && f.kind == Kind::Spot).then_some(f.pan),
                 tilt: (t.position && f.kind == Kind::Spot).then_some(f.tilt),
                 colour: t.colour.then(|| f.colour.clone()),
+                shutter: t.beam.then_some(f.shutter),
+                zoom: t.beam.then_some(f.zoom),
+                focus: (t.beam && f.kind == Kind::Spot).then_some(f.focus),
+                gobo: (t.beam && f.kind == Kind::Spot).then_some(f.gobo),
             };
             (!values.is_empty()).then_some((f.id, values))
         })
@@ -338,6 +409,18 @@ impl Default for Camera {
 pub struct StageView {
     pub name: String,
     pub camera: Camera,
+    #[serde(default)]
+    pub fixtures: BTreeMap<u32, Pos2>,
+    #[serde(default)]
+    pub shapes: Vec<StageShape>,
+    #[serde(default)]
+    pub labels: ViewLabels,
+}
+
+impl StageView {
+    pub fn empty(name: String) -> Self {
+        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default() }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -349,6 +432,9 @@ pub struct Look {
     pub tilt: f32,
     pub colour: Color32,
     pub zoom: f32,
+    pub shutter: f32,
+    pub focus: f32,
+    pub gobo: f32,
     pub stage: Pos2,
 }
 
@@ -359,7 +445,7 @@ impl Show {
         let mut fixtures = Vec::new();
         let mut patch = Patch::new(1, 1);
         let mut add = |id: u32, group: u32, name: String, kind: Kind, dimmer: f32, colour: Colour, stage: Pos2| {
-            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage });
+            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0 });
             patch = patch.next(kind.footprint(), kind.footprint());
         };
         for i in 0..8u32 {
@@ -374,7 +460,7 @@ impl Show {
         for (i, x) in [0.3, 0.45, 0.55, 0.7].into_iter().enumerate() {
             add(21 + i as u32, 3, format!("Blinder {}", i + 1), Kind::Blinder, 0.0, colour("Warm", 255, 222, 170), pos2(x, TRUSSES[2].1));
         }
-        let groups = ["Spots", "Washes", "Blinders"].iter().enumerate().map(|(i, name)| Group { id: i as u32 + 1, name: (*name).into() }).collect();
+        let groups: Vec<Group> = ["Spots", "Washes", "Blinders"].iter().enumerate().map(|(i, name)| Group { id: i as u32 + 1, name: (*name).into() }).collect();
 
         let mut pools: Vec<Pool> = Attribute::ALL.iter().map(|&attribute| Pool { attribute, presets: BTreeMap::new() }).collect();
         let mut fill = |attribute: Attribute, presets: Vec<Preset>| {
@@ -415,10 +501,16 @@ impl Show {
             .into(),
         );
 
-        let views = [("Full stage", 1.0, 0.5, 0.5), ("Back truss", 2.0, 0.5, 0.22), ("Front truss", 2.0, 0.5, 0.82)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, zoom, x, y))| (i as u16 + 1, StageView { name: name.into(), camera: Camera { zoom, center: pos2(x, y) } }))
+        let mut full = StageView::empty("Full stage".into());
+        full.fixtures = fixtures.iter().map(|f| (f.id, f.stage)).collect();
+        for (label, y) in TRUSSES {
+            full.shapes.push(StageShape { kind: ShapeKind::Line, pos: pos2(0.08, y), size: egui::vec2(0.84, 0.0), colour: [90, 90, 90], width: 6.0 });
+            full.shapes.push(StageShape { kind: ShapeKind::Text(label.into()), pos: pos2(0.02, y - 0.06), size: egui::vec2(0.0, 0.03), colour: [140, 140, 140], width: 1.0 });
+        }
+        let views = BTreeMap::from([(1, full)]);
+        let pool_groups: BTreeMap<u32, PoolGroup> = groups
+            .iter()
+            .map(|g: &Group| (g.id, PoolGroup { name: g.name.clone(), fixtures: fixtures.iter().filter(|f| f.group == g.id).map(|f| f.id).collect() }))
             .collect();
         let mut show = Self {
             name: "Demo".into(),
@@ -432,12 +524,13 @@ impl Show {
             history: Vec::new(),
             sequences: BTreeMap::new(),
             styles: BTreeMap::new(),
+            pool_groups,
             programmer: BTreeMap::new(),
             highlight: false,
             blind: None,
         };
         for fixture in &show.fixtures {
-            show.programmer.insert(fixture.id, Touched { dimmer: true, position: false, colour: true });
+            show.programmer.insert(fixture.id, Touched { dimmer: true, colour: true, ..Default::default() });
         }
         show.normalize();
         show
@@ -449,6 +542,8 @@ impl Show {
         show.groups.clear();
         show.fixtures.clear();
         show.programmer.clear();
+        show.pool_groups.clear();
+        show.views.clear();
         for pool in &mut show.pools {
             pool.presets.clear();
         }
@@ -571,6 +666,10 @@ impl Show {
                 tilt: 0.5,
                 colour: colour("White", 255, 255, 255),
                 stage,
+                shutter: 0.0,
+                zoom: 0.5,
+                focus: 0.5,
+                gobo: 0.0,
             });
         }
         Ok(planned.into_iter().map(|(id, _)| id).collect())
@@ -657,22 +756,44 @@ impl Show {
     }
 
     pub fn set_channel(&mut self, channel: Channel, level: f32) -> usize {
-        let level = level.clamp(0.0, 1.0);
+        self.change_channel(channel, |_| level)
+    }
+
+    pub fn nudge_channel(&mut self, channel: Channel, delta: f32) -> usize {
+        self.change_channel(channel, |value| value + delta)
+    }
+
+    fn change_channel(&mut self, channel: Channel, change: impl Fn(f32) -> f32) -> usize {
         let changed: Vec<u32> = self
             .selected_mut()
             .filter(|f| channel.applies(f.kind))
-            .filter_map(|f| {
+            .map(|f| {
+                let level = change(f.channel(channel)).clamp(0.0, 1.0);
+                let byte = (level * 255.0).round() as u8;
+                let rgb = f.colour.rgb;
                 match channel {
                     Channel::Dimmer => f.dimmer = level,
                     Channel::Pan => f.pan = level,
                     Channel::Tilt => f.tilt = level,
-                    _ => return None,
+                    Channel::Red => f.colour = Colour { name: "Mixed".into(), rgb: Color32::from_rgb(byte, rgb.g(), rgb.b()) },
+                    Channel::Green => f.colour = Colour { name: "Mixed".into(), rgb: Color32::from_rgb(rgb.r(), byte, rgb.b()) },
+                    Channel::Blue => f.colour = Colour { name: "Mixed".into(), rgb: Color32::from_rgb(rgb.r(), rgb.g(), byte) },
+                    Channel::Shutter => f.shutter = level,
+                    Channel::Zoom => f.zoom = level,
+                    Channel::Focus => f.focus = level,
+                    Channel::Gobo => f.gobo = level,
                 }
-                Some(f.id)
+                f.id
             })
             .collect();
         for id in &changed {
-            self.touch(*id, channel == Channel::Dimmer, channel != Channel::Dimmer, false);
+            let touched = self.programmer.entry(*id).or_default();
+            match channel {
+                Channel::Dimmer => touched.dimmer = true,
+                Channel::Pan | Channel::Tilt => touched.position = true,
+                Channel::Red | Channel::Green | Channel::Blue => touched.colour = true,
+                _ => touched.beam = true,
+            }
         }
         changed.len()
     }
@@ -690,6 +811,7 @@ impl Show {
 
     pub fn clear_programmer(&mut self) {
         self.programmer.clear();
+        self.effects.retain(|e| e.id != DRAFT);
     }
 
     pub fn set_blind(&mut self, on: bool) {
@@ -704,7 +826,16 @@ impl Show {
     }
 
     pub fn group_members(&self, group: u32) -> Vec<u32> {
-        self.group_fixtures(group).map(|f| f.id).collect()
+        self.pool_groups.get(&group).map(|g| g.fixtures.iter().copied().filter(|id| self.fixture(*id).is_some()).collect()).unwrap_or_default()
+    }
+
+    pub fn store_group(&mut self, number: u32, fixtures: Vec<u32>) -> bool {
+        if fixtures.is_empty() {
+            return false;
+        }
+        let name = self.pool_groups.get(&number).map_or_else(|| format!("Group {number}"), |g| g.name.clone());
+        self.pool_groups.insert(number, PoolGroup { name, fixtures });
+        true
     }
 
     pub fn effect(&self, id: u32) -> Option<&Effect> {
@@ -749,10 +880,9 @@ impl Show {
         effect.id = slot;
         effect.name = format!("Effect {slot}");
         self.effects.retain(|e| e.id != slot);
+        effect.run = None;
         if from == DRAFT {
             self.discard_draft();
-        } else {
-            effect.run = None;
         }
         self.effects.push(effect);
         self.effects.sort_by_key(|e| e.id);
@@ -882,7 +1012,7 @@ impl Show {
             None => (&self.fixtures, &self.programmer),
         };
         let mut looks: Vec<Look> =
-            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, stage: f.stage }).collect();
+            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: f.stage }).collect();
         let apply = |looks: &mut Vec<Look>, layer: &Contribution| {
             for (id, values) in &layer.values {
                 if let Some(look) = looks.iter_mut().find(|l| l.id == *id) {
@@ -934,9 +1064,10 @@ impl Show {
                                     *slot = (*slot as f32 + (unit * 255.0 - *slot as f32) * level).round().clamp(0.0, 255.0) as u8;
                                     look.colour = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                                 }
-                                Channel::Shutter => look.dimmer *= 1.0 + (unit - 1.0) * level,
+                                Channel::Shutter => look.shutter += (unit - look.shutter) * level,
                                 Channel::Zoom => look.zoom += (unit - look.zoom) * level,
-                                Channel::Focus | Channel::Gobo => {}
+                                Channel::Focus => look.focus += (unit - look.focus) * level,
+                                Channel::Gobo => look.gobo += (unit - look.gobo) * level,
                             }
                         }
                     }
@@ -945,6 +1076,12 @@ impl Show {
                     look.tilt = look.tilt.clamp(0.0, 1.0);
                     look.zoom = look.zoom.clamp(0.0, 1.0);
                 }
+            }
+        }
+        for look in looks.iter_mut().filter(|l| l.shutter > 0.02) {
+            let rate = 1.0 + look.shutter as f64 * 14.0;
+            if (now * rate).fract() > 0.5 {
+                look.dimmer = 0.0;
             }
         }
         for (fixtures, level) in masters {
@@ -959,6 +1096,35 @@ impl Show {
             }
         }
         looks
+    }
+
+    pub fn dmx(&self, looks: &[Look]) -> BTreeMap<u16, Vec<u8>> {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let fine = |v: f32| {
+            let value = (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+            [(value >> 8) as u8, (value & 0xff) as u8]
+        };
+        let mut universes: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
+        for fixture in &self.fixtures {
+            let (Some(patch), Some(look)) = (fixture.patch, looks.iter().find(|l| l.id == fixture.id)) else { continue };
+            let [r, g, b] = [look.colour.r(), look.colour.g(), look.colour.b()];
+            let channels: Vec<u8> = match fixture.kind {
+                Kind::Spot => {
+                    let [pan, pan_fine] = fine(look.pan);
+                    let [tilt, tilt_fine] = fine(look.tilt);
+                    vec![byte(look.dimmer), pan, pan_fine, tilt, tilt_fine, r, g, b, byte(look.shutter), byte(look.zoom), byte(look.focus), byte(look.gobo), 0, 0, 0, 0]
+                }
+                Kind::Wash => vec![byte(look.dimmer), r, g, b, byte(look.shutter), byte(look.zoom), 0, 0],
+                Kind::Blinder => vec![byte(look.dimmer)],
+            };
+            let universe = universes.entry(patch.universe).or_insert_with(|| vec![0; UNIVERSE_SIZE as usize]);
+            for (offset, value) in channels.into_iter().enumerate() {
+                if let Some(slot) = universe.get_mut(patch.address as usize - 1 + offset) {
+                    *slot = value;
+                }
+            }
+        }
+        universes
     }
 
     pub fn pool(&self, attribute: Attribute) -> &Pool {
@@ -997,7 +1163,12 @@ impl Show {
     }
 
     pub fn store_view(&mut self, number: u16, camera: Camera) {
-        self.views.insert(number, StageView { name: format!("View {number}"), camera });
+        let positions: Vec<(u32, Pos2)> = self.fixtures.iter().filter(|f| self.selection.contains(&f.id)).map(|f| (f.id, f.stage)).collect();
+        let view = self.views.entry(number).or_insert_with(|| StageView::empty(format!("View {number}")));
+        view.camera = camera;
+        for (id, stage) in positions {
+            view.fixtures.entry(id).or_insert(stage);
+        }
     }
 
     pub fn rename_preset(&mut self, attribute: Attribute, number: u16, name: &str) {
@@ -1286,6 +1457,18 @@ mod tests {
         let master = show.live_with(0.0, &[mid], &[(vec![1], 0.5)]).iter().find(|l| l.id == 1).unwrap().dimmer;
         assert_eq!(master, 0.45, "group masters scale the result");
         assert_eq!(show.programmer_values()[&1].dimmer, Some(0.9));
+    }
+
+    #[test]
+    fn dmx_follows_the_patch() {
+        let show = Show::demo();
+        let looks = show.live(0.0);
+        let dmx = show.dmx(&looks);
+        assert_eq!(dmx[&1].len(), 512);
+        assert_eq!(dmx[&1][0], 204, "spot 1 dimmer at 80%");
+        assert_eq!(dmx[&1][1], 128, "pan coarse at home");
+        assert_eq!(dmx[&1][128], 255, "wash 11 starts at 129");
+        assert_eq!(dmx[&1][160], 0, "blinder 21 at 161 is out");
     }
 
     #[test]

@@ -23,13 +23,13 @@ impl Channel {
 
     pub fn name(self) -> &'static str {
         match self {
-            Channel::Dimmer => "Dimmer",
+            Channel::Dimmer => "Intensity",
             Channel::Pan => "Pan",
             Channel::Tilt => "Tilt",
             Channel::Red => "Red",
             Channel::Green => "Green",
             Channel::Blue => "Blue",
-            Channel::Shutter => "Shutter",
+            Channel::Shutter => "Strobe",
             Channel::Zoom => "Zoom",
             Channel::Focus => "Focus",
             Channel::Gobo => "Gobo",
@@ -38,10 +38,10 @@ impl Channel {
 
     pub fn group(self) -> Attribute {
         match self {
-            Channel::Dimmer => Attribute::Dimmer,
+            Channel::Dimmer | Channel::Shutter => Attribute::Dimmer,
             Channel::Pan | Channel::Tilt => Attribute::Position,
             Channel::Red | Channel::Green | Channel::Blue => Attribute::Colour,
-            Channel::Shutter | Channel::Zoom => Attribute::Beam,
+            Channel::Zoom => Attribute::Beam,
             Channel::Focus => Attribute::Focus,
             Channel::Gobo => Attribute::Gobo,
         }

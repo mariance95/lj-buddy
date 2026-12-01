@@ -40,11 +40,13 @@ pub(super) struct View3d {
     pub cones: bool,
     pub gobos: bool,
     pub haze: u8,
+    pub mode: u8,
+    pub target: V3,
 }
 
 impl Default for View3d {
     fn default() -> Self {
-        Self { yaw: 0.5, pitch: 0.32, distance: 14.0, wide: false, cones: true, gobos: false, haze: 1 }
+        Self { yaw: 0.5, pitch: 0.32, distance: 14.0, wide: false, cones: true, gobos: false, haze: 1, mode: 0, target: [0.0, 2.5, 0.0] }
     }
 }
 
@@ -59,7 +61,7 @@ struct Camera {
 
 impl Camera {
     fn new(view: &View3d, rect: Rect) -> Self {
-        let target = [0.0, 2.5, 0.0];
+        let target = view.target;
         let eye = add(target, scale([view.pitch.cos() * view.yaw.sin(), view.pitch.sin(), view.pitch.cos() * view.yaw.cos()], view.distance));
         let forward = normalize(sub(target, eye));
         let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
@@ -167,10 +169,16 @@ impl Console {
             if toggle(ui, view.haze > 0, haze) {
                 view.haze = (view.haze + 1) % 3;
             }
-            if ui.add(egui::Button::new(RichText::new("Reset").size(13.0)).min_size(vec2(60.0, 32.0))).clicked() {
-                view = View3d { wide: view.wide, cones: view.cones, gobos: view.gobos, haze: view.haze, ..View3d::default() };
+            ui.separator();
+            for (mode, name) in ["Orbit", "Pan", "Zoom"].into_iter().enumerate() {
+                if toggle(ui, view.mode == mode as u8, name) {
+                    view.mode = mode as u8;
+                }
             }
-            ui.label(RichText::new("Drag to orbit · wheel or two fingers to zoom · 1 square = 1 m").size(11.0).color(DIM));
+            if ui.add(egui::Button::new(RichText::new("Reset").size(13.0)).min_size(vec2(60.0, 32.0))).clicked() {
+                view = View3d { wide: view.wide, cones: view.cones, gobos: view.gobos, haze: view.haze, mode: view.mode, ..View3d::default() };
+            }
+            ui.label(RichText::new("1 square = 1 m").size(11.0).color(DIM));
         });
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "3D view"));
@@ -179,8 +187,18 @@ impl Console {
         painter.rect(rect, 4.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
         if response.dragged() {
             let delta = response.drag_delta();
-            view.yaw -= delta.x * 0.01;
-            view.pitch = (view.pitch + delta.y * 0.01).clamp(0.05, 1.5);
+            match view.mode {
+                0 => {
+                    view.yaw -= delta.x * 0.01;
+                    view.pitch = (view.pitch + delta.y * 0.01).clamp(0.05, 1.5);
+                }
+                1 => {
+                    let camera = Camera::new(&view, rect);
+                    let meters = view.distance / camera.focal;
+                    view.target = add(view.target, add(scale(camera.right, -delta.x * meters), scale(camera.up, delta.y * meters)));
+                }
+                _ => view.distance = (view.distance * (1.0 + delta.y * 0.005)).clamp(4.0, 60.0),
+            }
         }
         if response.hovered() {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -331,7 +349,7 @@ mod tests {
 
     #[test]
     fn spots_point_down_at_home_and_hulls_are_convex() {
-        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, stage: pos2(0.5, 0.5) };
+        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: pos2(0.5, 0.5) };
         let down = beam_direction(&look);
         assert!(down[1] < -0.99);
         assert_eq!(fixture_position(&look), [0.0, 6.0, 0.0]);

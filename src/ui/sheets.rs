@@ -23,6 +23,10 @@ impl Console {
             View::CueSheet if self.show.sequences.is_empty() => vec!["No sequence".into()],
             View::CueSheet => self.show.sequences.values().map(|s| s.name.clone()).collect(),
             View::SequenceSheet => vec!["All".into()],
+            View::DmxSheet => {
+                let universes = self.show.universes();
+                if universes.is_empty() { vec!["Universe 1".into()] } else { universes.iter().map(|u| format!("Universe {u}")).collect() }
+            }
             _ => Vec::new(),
         }
     }
@@ -57,6 +61,7 @@ impl Console {
                 None => empty_sheet(ui, &["CUE", "NAME", "RUN", "FADE", "DELAY"], "No cues yet"),
             },
             View::SequenceSheet => self.sequence_sheet(ui),
+            View::DmxSheet => self.dmx_sheet(ui, option),
             _ => {}
         });
     }
@@ -292,6 +297,39 @@ fn cue_sheet(ui: &mut Ui, sequence: &crate::playback::Sequence) {
 }
 
 impl Console {
+    fn dmx_sheet(&self, ui: &mut Ui, option: usize) {
+        let universe = self.show.universes().get(option).copied().unwrap_or(1);
+        let looks = self.live(ui.input(|i| i.time));
+        let values = self.show.dmx(&looks).remove(&universe).unwrap_or_else(|| vec![0; crate::show::UNIVERSE_SIZE as usize]);
+        TableBuilder::new(ui)
+            .striped(true)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(64.0))
+            .columns(Column::remainder().at_least(34.0), 10)
+            .header(20.0, |mut header| {
+                header.col(|ui| heading(ui, "CHANNEL"));
+                for column in 1..=10 {
+                    header.col(|ui| heading(ui, &format!("+{}", column - 1)));
+                }
+            })
+            .body(|body| {
+                body.rows(24.0, values.len().div_ceil(10), |mut row| {
+                    let first = row.index() * 10;
+                    row.col(|ui| {
+                        ui.label(RichText::new(format!("{universe}.{:03}", first + 1)).monospace().color(DIM));
+                    });
+                    for offset in 0..10 {
+                        row.col(|ui| {
+                            if let Some(value) = values.get(first + offset) {
+                                let colour = if *value > 0 { GREEN } else { DIM.gamma_multiply(0.6) };
+                                ui.label(RichText::new(value.to_string()).monospace().color(colour));
+                            }
+                        });
+                    }
+                });
+            });
+    }
+
     fn sequence_sheet(&self, ui: &mut Ui) {
         let sequences: Vec<_> = self.show.sequences.values().collect();
         if sequences.is_empty() {

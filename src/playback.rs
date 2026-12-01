@@ -13,6 +13,14 @@ pub struct Values {
     pub pan: Option<f32>,
     pub tilt: Option<f32>,
     pub colour: Option<Colour>,
+    #[serde(default)]
+    pub shutter: Option<f32>,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub focus: Option<f32>,
+    #[serde(default)]
+    pub gobo: Option<f32>,
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -26,7 +34,7 @@ fn mix_colour(a: Color32, b: Color32, t: f32) -> Color32 {
 
 impl Values {
     pub fn is_empty(&self) -> bool {
-        self.dimmer.is_none() && self.pan.is_none() && self.tilt.is_none() && self.colour.is_none()
+        self.dimmer.is_none() && self.pan.is_none() && self.tilt.is_none() && self.colour.is_none() && self.beam().iter().all(Option::is_none)
     }
 
     pub fn merge(&mut self, other: &Values) {
@@ -42,6 +50,15 @@ impl Values {
         if other.colour.is_some() {
             self.colour = other.colour.clone();
         }
+        for (mine, theirs) in [(&mut self.shutter, other.shutter), (&mut self.zoom, other.zoom), (&mut self.focus, other.focus), (&mut self.gobo, other.gobo)] {
+            if theirs.is_some() {
+                *mine = theirs;
+            }
+        }
+    }
+
+    pub fn beam(&self) -> [Option<f32>; 4] {
+        [self.shutter, self.zoom, self.focus, self.gobo]
     }
 
     pub fn fade(from: Option<&Values>, to: &Values, t: f32) -> Values {
@@ -54,6 +71,10 @@ impl Values {
                 Some(s) => Colour { name: c.name.clone(), rgb: mix_colour(s.rgb, c.rgb, t) },
                 None => c.clone(),
             }),
+            shutter: to.shutter,
+            zoom: to.zoom.map(|z| mix(start.zoom.unwrap_or(z), z, t)),
+            focus: to.focus.map(|f| mix(start.focus.unwrap_or(f), f, t)),
+            gobo: to.gobo,
         }
     }
 
@@ -67,6 +88,15 @@ impl Values {
         }
         if self.colour.is_some() {
             list.push(Attribute::Colour);
+        }
+        if self.zoom.is_some() {
+            list.push(Attribute::Beam);
+        }
+        if self.focus.is_some() {
+            list.push(Attribute::Focus);
+        }
+        if self.gobo.is_some() {
+            list.push(Attribute::Gobo);
         }
         list
     }
@@ -120,11 +150,13 @@ pub struct Cue {
     pub time: f32,
     pub fade: f32,
     pub delay: f32,
+    #[serde(default)]
+    pub effects: Vec<u32>,
 }
 
 impl Cue {
     pub fn new(number: u32, values: BTreeMap<u32, Values>) -> Self {
-        Self { number, name: format!("Cue {number}"), values, trigger: Trigger::Go, time: 1.0, fade: 0.0, delay: 0.0 }
+        Self { number, name: format!("Cue {number}"), values, trigger: Trigger::Go, time: 1.0, fade: 0.0, delay: 0.0, effects: Vec::new() }
     }
 }
 

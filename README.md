@@ -35,9 +35,17 @@ teclados propios.
   se edita en un cuadro X-Y con Circle, Figure 8, Square y formas propias.
   Los valores (Speed, Width, Phase, High, Low, Attack, Release) se tocan para
   escribirlos (con `Thru`), se arrastran o se mueven con la rueda del mouse.
+- **Wheels:** debajo de Command, 4 encoders (arriba/abajo de a 1, de costado de
+  a 10). Con Effects abierto manejan el efecto por páginas; con fixtures
+  seleccionados muestran sus atributos y cada atributo sus sub atributos.
+- **Stage View:** las vistas se crean con Store sobre el pool de Views y solo
+  muestran esos fixtures. Edit muestra una grilla y permite mover fixtures,
+  agregar textos, líneas, círculos y cuadrados; Setup elige qué mostrar (ID,
+  nombre, ícono).
+- **DMX sheet:** muestra la salida DMX de cada universo, 10 canales por fila.
 - **Setup:**
   - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
-  - **Fixtures:** grupos con sus fixtures, cada uno con ID y dirección
+  - **Fixtures:** layers con sus fixtures (no son los Groups del pool), cada uno con ID y dirección
     `universo.dirección`.
   - **Output:** cada universo se asigna a un adaptador de red con Art-Net o
     sACN y un destino.

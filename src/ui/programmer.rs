@@ -108,6 +108,34 @@ impl Console {
                     self.open_exec_editor(page, edit.exec, edit.cue);
                     parts.push(format!("editing Exec {page}.{}", edit.exec));
                 }
+                if let Some(store) = parsed.store {
+                    match store {
+                        command::StoreTarget::Pending => {
+                            self.function = Some(Function::Store);
+                            self.function_source = None;
+                            parts.push("Store: tap a group, pool place or executor".into());
+                        }
+                        command::StoreTarget::Group(number) => {
+                            self.checkpoint();
+                            if self.show.store_group(number, self.show.selection.clone()) {
+                                parts.push(format!("stored in Group {number}"));
+                            } else {
+                                parts.push("nothing selected to store".into());
+                            }
+                            self.function = None;
+                        }
+                        command::StoreTarget::Exec(page, exec) => {
+                            let current = self.page;
+                            if let Some(page) = page {
+                                self.page = page;
+                            }
+                            self.function = Some(Function::Store);
+                            self.exec_function(exec);
+                            self.page = current;
+                            parts.push(format!("stored in Exec {}.{exec}", page.unwrap_or(current)));
+                        }
+                    }
+                }
                 if let Some(page) = parsed.page {
                     self.go_page(page);
                     parts.push(format!("page {page}"));
@@ -125,19 +153,26 @@ impl Console {
     pub(super) fn press(&mut self, key: &str) {
         match key {
             "Enter" => self.run(),
-            "Clear" if self.function.is_some() => {
+            "Clear" if !self.line.trim().is_empty() && !["Store", "Edit"].contains(&self.line.trim()) => self.line.clear(),
+            "Clear" => {
                 self.disarm();
-                self.message = Ok("Function cancelled".into());
-            }
-            "Clear" if self.line.is_empty() && !self.show.selection.is_empty() => {
+                self.line.clear();
+                let now = self.now;
+                self.clear_taps.retain(|t| now - t < 0.6);
+                self.clear_taps.push(now);
                 self.show.selection.clear();
-                self.message = Ok("Selection cleared (Clear again empties the programmer)".into());
+                self.message = Ok("Selection cleared".into());
+                if self.clear_taps.len() >= 2 {
+                    self.show.clear_programmer();
+                    self.effect_edit = self.effect_edit.filter(|id| *id != crate::show::DRAFT);
+                    self.message = Ok("Selection and programmer cleared".into());
+                }
+                if self.clear_taps.len() >= 3 {
+                    self.close_windows();
+                    self.clear_taps.clear();
+                    self.message = Ok("Selection, programmer and windows cleared".into());
+                }
             }
-            "Clear" if self.line.is_empty() => {
-                self.show.clear_programmer();
-                self.message = Ok("Programmer cleared".into());
-            }
-            "Clear" => self.line.clear(),
             "Full" | "Out" => {
                 command::append(&mut self.line, key);
                 self.run();
@@ -145,6 +180,23 @@ impl Console {
             _ => command::append(&mut self.line, key),
         }
         self.focus_line = true;
+    }
+
+    pub(super) fn close_windows(&mut self) {
+        self.programmer_open = false;
+        self.open_effects(false);
+        self.pages_open = false;
+        self.wheels_open = false;
+        self.menu = None;
+        self.entry = None;
+        self.exec_editor = None;
+        self.style_editor = None;
+        self.picker = None;
+        self.save_menu = false;
+        self.attribute_picker = false;
+        self.stage_setup = false;
+        self.stage_edit = false;
+        self.setup_open = false;
     }
 
     fn disarm(&mut self) {
@@ -165,7 +217,14 @@ impl Console {
 
     fn function_key(&mut self, key: &str) {
         match key {
-            "Store" => self.arm(Function::Store),
+            "Store" => {
+                self.arm(Function::Store);
+                if self.function == Some(Function::Store) && self.line.trim().is_empty() {
+                    self.line = "Store".into();
+                } else if self.function.is_none() && self.line.starts_with("Store") {
+                    self.line.clear();
+                }
+            }
             "Move" => self.arm(Function::Move),
             "Copy" => self.arm(Function::Copy),
             "Delete" => self.arm(Function::Delete),
@@ -336,7 +395,7 @@ impl Console {
             .inner_margin(egui::Margin::same(12));
         egui::Area::new(Id::unique("command-drawer"))
             .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom()))
+            .fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor)))
             .constrain(true)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {

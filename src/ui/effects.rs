@@ -108,6 +108,16 @@ impl EffectParam {
         *slot = slot.shift(steps * self.step(), min, max);
     }
 
+    pub(super) fn text(self, layer: &Layer) -> String {
+        self.get(layer).label(self.unit())
+    }
+
+    pub(super) fn shift(self, layer: &mut Layer, amount: f32) {
+        let (min, max) = self.limits();
+        let slot = self.slot(layer);
+        *slot = slot.shift(amount, min, max);
+    }
+
     fn entry_text(self, layer: &Layer) -> String {
         let range = self.get(layer);
         if range.is_single() { format!("{}", range.from) } else { format!("{} Thru {}", range.from, range.to) }
@@ -143,13 +153,10 @@ fn draw_form(painter: &Painter, rect: Rect, form: Form, duty: f32, forms: &[Cust
 }
 
 fn draw_path(painter: &Painter, rect: Rect, path: Path, forms: &[CustomForm], stroke: Stroke) {
-    let half = rect.size().min_elem() / 2.0;
-    let points: Vec<Pos2> = (0..=64)
-        .map(|i| {
-            let (x, y) = path.sample(i as f32 / 64.0, forms);
-            rect.center() + vec2(x, -y) / 100.0 * half
-        })
-        .collect();
+    let half = rect.size().min_elem() / 2.0 - stroke.width;
+    let samples: Vec<(f32, f32)> = (0..=64).map(|i| path.sample(i as f32 / 64.0, forms)).collect();
+    let reach = samples.iter().map(|(x, y)| x.abs().max(y.abs())).fold(1.0, f32::max);
+    let points: Vec<Pos2> = samples.iter().map(|&(x, y)| rect.center() + vec2(x, -y) / reach * half).collect();
     painter.add(Shape::line(points, stroke));
 }
 
@@ -285,7 +292,7 @@ impl Console {
             .stroke(Stroke::new(1.0, GREEN))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
-        let area = egui::Area::new(Id::unique("effects-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom())).constrain(true).show(ctx, |ui| {
+        let area = egui::Area::new(Id::unique("effects-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
@@ -298,8 +305,16 @@ impl Console {
                         ui.add_space(6.0);
                         if let Some(target) = self.attribute_buttons(ui, &[]) {
                             self.show.new_draft(target);
-                            self.effect_edit = Some(DRAFT);
                             self.effect_layer = 0;
+                            match self.effect_slot.take() {
+                                Some(slot) => {
+                                    self.checkpoint();
+                                    self.show.store_effect(DRAFT, slot);
+                                    self.effect_edit = Some(slot);
+                                    self.effect_original = self.show.effect(slot).cloned();
+                                }
+                                None => self.effect_edit = Some(DRAFT),
+                            }
                         }
                     }
                 }
@@ -493,19 +508,6 @@ impl Console {
                 }
             }
         });
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let store = ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT)).fill(RED).min_size(vec2(140.0, 52.0)));
-                labeled(&store, "Store effect".into());
-                if store.clicked() {
-                    match self.effect_slot {
-                        Some(slot) if id == DRAFT => self.store_effect_into(slot),
-                        _ => self.effect_store_open = true,
-                    }
-                }
-            });
-        });
-
         effect.layers[selected] = layer;
         if self.effect_edit == Some(id)
             && effect != original

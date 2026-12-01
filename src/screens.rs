@@ -50,6 +50,7 @@ pub enum View {
     SequenceSheet,
     EffectSheet,
     PresetSheet,
+    DmxSheet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,6 +80,7 @@ impl View {
             View::SequenceSheet => "Sequence sheet",
             View::EffectSheet => "Effects sheet",
             View::PresetSheet => "Preset sheet",
+            View::DmxSheet => "DMX sheet",
         }
     }
 
@@ -138,7 +140,7 @@ pub fn categories() -> Vec<Category> {
             name: "Pools",
             views: Attribute::ALL.iter().map(|&a| View::Pool(a)).chain([View::GroupPool, View::EffectPool, View::PagePool, View::SequencePool, View::CameraPool]).collect(),
         },
-        Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet] },
+        Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
         Category { name: "Views", views: vec![View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![] },
     ]

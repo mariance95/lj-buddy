@@ -5,9 +5,8 @@ use super::pools::pool_tint;
 use crate::screens::{Page, PoolKind};
 use crate::theme::{BG, DIM, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
-const PAGE_COLUMNS: u16 = 5;
 const PAGE_ROWS: f32 = 8.0;
-const TILE: egui::Vec2 = vec2(110.0, 64.0);
+const TILE: egui::Vec2 = vec2(170.0, 60.0);
 
 impl Console {
     pub(super) fn go_page(&mut self, number: u16) {
@@ -69,10 +68,10 @@ impl Console {
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
         let mut chosen = None;
-        egui::Area::new(Id::unique("pages-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom())).constrain(true).show(ctx, |ui| {
+        egui::Area::new(Id::unique("pages-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
             frame.show(ui, |ui| {
                 let spacing = 6.0;
-                ui.set_width(PAGE_COLUMNS as f32 * (TILE.x + spacing));
+                ui.set_width(TILE.x + spacing);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("PAGES").monospace().color(tint));
                     ui.label(RichText::new(format!("on page {}", self.page)).color(DIM));
@@ -88,9 +87,7 @@ impl Console {
                             if response.clicked() {
                                 chosen = Some(number);
                             }
-                            if number % PAGE_COLUMNS == 0 {
-                                ui.end_row();
-                            }
+                            ui.end_row();
                         }
                     });
                 });
@@ -99,7 +96,19 @@ impl Console {
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pages-tab"))).rect_filled(tab, 0.0, tint);
         if let Some(number) = chosen {
-            self.go_page(number);
+            if self.function == Some(super::programmer::Function::Delete) && self.pages.contains_key(&number) {
+                self.checkpoint();
+                if number == self.page {
+                    self.pages.insert(number, crate::screens::Page::new(number));
+                    self.screens = self.pages[&number].screens.clone();
+                } else {
+                    self.pages.remove(&number);
+                }
+                self.function = None;
+                self.message = Ok(format!("Page {number} deleted"));
+            } else {
+                self.go_page(number);
+            }
         }
     }
 

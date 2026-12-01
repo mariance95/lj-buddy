@@ -11,7 +11,7 @@ use crate::effects::{CustomForm, Effect};
 use crate::output::Output;
 use crate::playback::{Cue, Sequence};
 use crate::screens::{FaderScreen, Grid, Page};
-use crate::show::{Drawing, Fixture, Group, HistoryEntry, Pool, StageView};
+use crate::show::{Drawing, Fixture, Group, HistoryEntry, Pool, PoolGroup, StageView};
 
 pub const EXTENSION: &str = "buddy";
 pub const SHOW: &str = "show";
@@ -49,6 +49,8 @@ pub struct Common {
 pub struct FixtureList {
     pub groups: Vec<Group>,
     pub fixtures: Vec<Fixture>,
+    #[serde(default)]
+    pub pool_groups: BTreeMap<u32, PoolGroup>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

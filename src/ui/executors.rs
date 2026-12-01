@@ -46,7 +46,7 @@ fn preset_values(value: &Value, kind: Kind) -> Values {
     let spot = kind == Kind::Spot;
     match value {
         Value::All { dimmer, pan, tilt, colour } => {
-            Values { dimmer: Some(*dimmer), pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), colour: Some(colour.clone()) }
+            Values { dimmer: Some(*dimmer), pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), colour: Some(colour.clone()), ..Default::default() }
         }
         Value::Dimmer(level) => Values { dimmer: Some(*level), ..Default::default() },
         Value::Position { pan, tilt } => Values { pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), ..Default::default() },
@@ -247,14 +247,26 @@ impl Console {
         let mut wanted: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
         for (number, page) in &self.pages {
             for (index, executor) in &page.executors {
-                if let Assignment::Effect(id) = executor.assignment {
-                    let state = self.exec_state(*number, *index);
-                    let level = state.level(self.fader_level(*number, *index));
-                    if state.shown() && level > 0.0 {
+                let state = self.exec_state(*number, *index);
+                let level = state.level(self.fader_level(*number, *index));
+                if !state.shown() || level <= 0.0 {
+                    continue;
+                }
+                match executor.assignment {
+                    Assignment::Effect(id) => {
                         wanted.insert(id, (level, state.rate));
                     }
+                    Assignment::Sequence(sequence) => {
+                        for id in self.show.sequences.get(&sequence).and_then(|s| s.cues.get(state.cue)).map(|c| c.effects.clone()).unwrap_or_default() {
+                            wanted.insert(id, (level, state.rate));
+                        }
+                    }
+                    _ => {}
                 }
             }
+        }
+        if self.show.effect(crate::show::DRAFT).is_some_and(|e| !e.running()) {
+            let _ = self.show.start_effect(crate::show::DRAFT, now);
         }
         for (id, (level, rate)) in &wanted {
             if self.show.effect(*id).is_some_and(|e| !e.running()) {
@@ -307,6 +319,18 @@ impl Console {
         self.playback.iter().any(|((page, index), state)| state.shown() && matches!(self.executor(*page, *index).assignment, Assignment::Sequence(_)))
     }
 
+    fn programmer_effects(&mut self) -> Vec<u32> {
+        if self.show.effect(crate::show::DRAFT).is_none() {
+            return Vec::new();
+        }
+        let slot = (1..).find(|n| self.show.effect(*n).is_none()).unwrap();
+        self.show.store_effect(crate::show::DRAFT, slot);
+        if self.effect_edit == Some(crate::show::DRAFT) {
+            self.effect_edit = None;
+        }
+        vec![slot]
+    }
+
     fn programmer_or_selection(&self) -> BTreeMap<u32, Values> {
         let values = self.show.programmer_values();
         if !values.is_empty() {
@@ -318,7 +342,7 @@ impl Console {
             .filter(|f| self.show.is_selected(f.id))
             .map(|f| {
                 let spot = f.kind == Kind::Spot;
-                (f.id, Values { dimmer: Some(f.dimmer), pan: spot.then_some(f.pan), tilt: spot.then_some(f.tilt), colour: Some(f.colour.clone()) })
+                (f.id, Values { dimmer: Some(f.dimmer), pan: spot.then_some(f.pan), tilt: spot.then_some(f.tilt), colour: Some(f.colour.clone()), ..Default::default() })
             })
             .collect()
     }
@@ -333,7 +357,7 @@ impl Console {
         match function {
             Function::Store => {
                 let values = self.programmer_or_selection();
-                if values.is_empty() {
+                if values.is_empty() && self.show.effect(crate::show::DRAFT).is_none() {
                     self.message = Err("The programmer is empty: select fixtures and set values first".into());
                     return true;
                 }
@@ -342,8 +366,11 @@ impl Console {
                         self.store_choice = Some((page, index));
                     }
                     _ => {
+                        let effects = self.programmer_effects();
                         let id = self.show.new_sequence(None);
-                        self.show.sequences.get_mut(&id).unwrap().add_cue(values);
+                        let sequence = self.show.sequences.get_mut(&id).unwrap();
+                        sequence.add_cue(values);
+                        sequence.cues[0].effects = effects;
                         self.executor_mut(page, index).assignment = Assignment::Sequence(id);
                         self.message = Ok(format!("Cue 1 stored in {label}"));
                         self.entry = Some(Entry::name(Field::SequenceName(id), format!("Name for Sequence {id}"), format!("Sequence {id}")));
@@ -387,6 +414,7 @@ impl Console {
             },
             Function::Edit => {
                 self.line.clear();
+                self.checkpoint();
                 self.open_exec_editor(page, index, None);
             }
             Function::Delete => {
@@ -401,6 +429,9 @@ impl Console {
         }
         self.function = None;
         self.function_source = None;
+        if self.line.starts_with("Store") {
+            self.line.clear();
+        }
         true
     }
 
@@ -446,6 +477,7 @@ impl Console {
             return;
         }
         let values = self.programmer_or_selection();
+        let effects = self.programmer_effects();
         let Assignment::Sequence(id) = self.executor(page, index).assignment else { return };
         let state = self.exec_state(page, index);
         let Some(sequence) = self.show.sequences.get_mut(&id) else { return };
@@ -455,14 +487,19 @@ impl Console {
                 for (fixture, value) in values {
                     sequence.cues[current].values.entry(fixture).or_default().merge(&value);
                 }
+                sequence.cues[current].effects.extend(effects);
                 format!("Merged into Cue {}", sequence.cues[current].number)
             }
             "Overwrite" => {
                 sequence.cues[current].values = values;
+                sequence.cues[current].effects = effects;
                 format!("Cue {} overwritten", sequence.cues[current].number)
             }
             _ => match sequence.add_cue(values) {
-                Some(number) => format!("Cue {number} added to Exec {page}.{index}"),
+                Some(number) => {
+                    sequence.cues.last_mut().unwrap().effects = effects;
+                    format!("Cue {number} added to Exec {page}.{index}")
+                }
                 None => "This executor already has the most cues it can hold".into(),
             },
         });

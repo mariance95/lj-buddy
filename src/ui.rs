@@ -8,7 +8,7 @@ use crate::effects::Channel;
 use crate::output::{self, Adapter, Output, UsbDevice};
 use crate::file::BackupSettings;
 use crate::screens::{self, FaderScreen, Grid, Page, PoolKind, SCREENS_PER_PAGE, Screen, View};
-use crate::show::{Camera, Kind, POOL_SIZE, Show, TRUSSES};
+use crate::show::{Camera, POOL_SIZE, Show};
 use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 mod banks;
@@ -21,7 +21,9 @@ mod pools;
 mod programmer;
 mod setup;
 mod sheets;
+mod stage;
 mod stage3d;
+mod wheels;
 
 use programmer::Function;
 use setup::{AddFixtures, Confirm, Entry, SetupTab};
@@ -193,6 +195,22 @@ pub struct Console {
     style_colour: usize,
     style_width: f32,
     view3d: stage3d::View3d,
+    now: f64,
+    clear_taps: Vec<f64>,
+    wheels_open: bool,
+    wheels_button: Rect,
+    wheels_rect: Rect,
+    wheel_page: usize,
+    wheel_attribute: Option<crate::show::Attribute>,
+    wheel_accum: egui::Vec2,
+    wheel_turn: [f32; 4],
+    current_view: Option<u16>,
+    stage_edit: bool,
+    stage_tool: stage::StageTool,
+    stage_selected: Option<stage::StageItem>,
+    stage_drag: Option<(stage::StageItem, egui::Vec2)>,
+    stage_setup: bool,
+    shape_colour: usize,
 }
 
 impl Console {
@@ -290,6 +308,22 @@ impl Console {
             style_colour: 0,
             style_width: 7.0,
             view3d: stage3d::View3d::default(),
+            now: 0.0,
+            clear_taps: Vec::new(),
+            wheels_open: false,
+            wheels_button: Rect::NOTHING,
+            wheels_rect: Rect::NOTHING,
+            wheel_page: 0,
+            wheel_attribute: None,
+            wheel_accum: egui::Vec2::ZERO,
+            wheel_turn: [0.0; 4],
+            current_view: None,
+            stage_edit: false,
+            stage_tool: stage::StageTool::Select,
+            stage_selected: None,
+            stage_drag: None,
+            stage_setup: false,
+            shape_colour: 0,
         }
     }
 
@@ -312,6 +346,7 @@ impl Console {
             || self.attribute_picker
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
+            || self.stage_setup
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -390,7 +425,11 @@ impl Console {
             ui.add_space(4.0);
             ui.separator();
             let room = (ui.available_width() - files::SAVE_WIDTH - 24.0).max(60.0);
-            egui::ScrollArea::horizontal().id_salt("fader-screens").max_width(room).show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("fader-screens")
+                .max_width(room)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
                 ui.horizontal(|ui| self.bank_buttons(ui));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.save_button(ui));
@@ -407,6 +446,11 @@ impl Console {
         if response.clicked() {
             if self.long_pressed {
                 self.long_pressed = false;
+            } else if self.function == Some(Function::Delete) {
+                self.checkpoint();
+                self.screens[index].panels.clear();
+                self.function = None;
+                self.message = Ok(format!("Screen {}.{} deleted", self.page, index + 1));
             } else {
                 self.select_screen(index);
             }
@@ -531,6 +575,11 @@ impl Console {
             self.menu = None;
         }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            let wheels = toggle_button(ui, "Wheels", self.wheels_open, width, ACCENT);
+            self.wheels_button = wheels.rect;
+            if wheels.clicked() {
+                self.wheels_open = !self.wheels_open;
+            }
             let command = toggle_button(ui, "Command", self.programmer_open, width, ACCENT);
             if command.clicked() {
                 self.programmer_open = !self.programmer_open;
@@ -750,80 +799,6 @@ impl Console {
         });
     }
 
-    fn stage(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (text, label, factor) in [("-", "Zoom out", 1.0 / 1.25), ("+", "Zoom in", 1.25)] {
-                let response = ui.add(egui::Button::new(RichText::new(text).size(18.0)).min_size(vec2(44.0, 34.0)));
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                if response.clicked() {
-                    self.camera.zoom = (self.camera.zoom * factor).clamp(0.5, 8.0);
-                }
-            }
-            if ui.add(egui::Button::new(RichText::new("Fit").size(14.0)).min_size(vec2(60.0, 34.0))).clicked() {
-                self.camera = Camera::default();
-            }
-            let current = self.show.views.iter().find(|(_, v)| v.camera == self.camera).map(|(n, v)| format!("View {n} · {}", v.name));
-            ui.label(RichText::new(current.unwrap_or_else(|| "Drag to move · Store it in the Views pool".into())).size(12.0).color(DIM));
-        });
-        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
-        let area = response.rect;
-        let painter = painter.with_clip_rect(area);
-        painter.rect(area, 4.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        if response.dragged() {
-            let delta = response.drag_delta();
-            self.camera.center -= vec2(delta.x / area.width(), delta.y / area.height()) / self.camera.zoom;
-        }
-        let camera = self.camera;
-        let at = |p: Pos2| area.center() + vec2((p.x - camera.center.x) * area.width(), (p.y - camera.center.y) * area.height()) * camera.zoom;
-
-        for (label, y) in TRUSSES {
-            let left = at(pos2(0.08, y));
-            let right = at(pos2(0.92, y));
-            let mut x = left.x;
-            while x < right.x {
-                painter.rect_filled(Rect::from_min_max(pos2(x, left.y - 3.0), pos2((x + 8.0).min(right.x), left.y + 3.0)), 1.0, Color32::from_gray(58));
-                x += 12.0;
-            }
-            painter.text(pos2(left.x.max(area.left() + 8.0), left.y - 14.0), Align2::LEFT_CENTER, label, FontId::monospace(9.0), DIM);
-        }
-
-        let mut nearest: Option<(u32, f32)> = None;
-        let pointer = response.interact_pointer_pos();
-        for look in self.live(ui.input(|i| i.time)) {
-            let center = at(look.stage);
-            let lit = look.colour.gamma_multiply(0.15 + look.dimmer * 0.85);
-            if look.dimmer > 0.0 {
-                painter.circle_filled(center, 10.0 + look.dimmer * 14.0, look.colour.gamma_multiply(0.12 * look.dimmer));
-            }
-            if look.kind == Kind::Spot {
-                let angle = (look.pan - 0.5) * std::f32::consts::PI * 1.5;
-                let reach = 10.0 + look.tilt * 26.0;
-                let tip = center + vec2(angle.sin(), angle.cos()) * reach;
-                painter.line_segment([center, tip], Stroke::new(3.0, look.colour.gamma_multiply(0.25 + look.dimmer * 0.75)));
-            }
-            let (shape, radius) = if look.kind == Kind::Blinder {
-                (Rect::from_center_size(center, vec2(34.0, 16.0)), CornerRadius::same(3))
-            } else {
-                (Rect::from_center_size(center, vec2(18.0, 18.0)), CornerRadius::same(9))
-            };
-            painter.rect(shape, radius, lit, Stroke::new(2.0, Color32::BLACK), StrokeKind::Outside);
-            if self.show.is_selected(look.id) {
-                painter.rect_stroke(shape.expand(4.0), radius, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
-            }
-            if let Some(pointer) = pointer {
-                let distance = shape.distance_to_pos(pointer);
-                if distance < 8.0 && nearest.is_none_or(|(_, best)| distance < best) {
-                    nearest = Some((look.id, distance));
-                }
-            }
-        }
-        if response.clicked()
-            && let Some((id, _)) = nearest
-        {
-            self.show.toggle(id);
-        }
-    }
-
     fn picker(&mut self, ctx: &egui::Context) {
         let Some(picker) = &mut self.picker else { return };
         let categories = screens::categories();
@@ -948,6 +923,12 @@ fn dropdown_arrow(painter: &egui::Painter, rect: Rect, colour: Color32) {
     painter.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
 }
 
+impl Console {
+    fn drawer_bottom(&self, anchor: Rect) -> f32 {
+        if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { anchor.bottom() }
+    }
+}
+
 fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
     let (fill, ink) = if on { (accent, BG) } else { (PANEL2, TEXT) };
     ui.add(egui::Button::new(RichText::new(text).strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0)))
@@ -963,6 +944,7 @@ fn level_bar(ui: &mut Ui, level: f32) {
 impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let now = ui.input(|i| i.time);
+        self.now = now;
         if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
             self.long_pressed = false;
         }
@@ -985,6 +967,7 @@ impl eframe::App for Console {
         });
         let ctx = ui.ctx().clone();
         self.menu(&ctx);
+        self.wheels_drawer(&ctx);
         self.command_drawer(&ctx);
         self.effects_drawer(&ctx);
         self.pages_drawer(&ctx);
@@ -993,6 +976,7 @@ impl eframe::App for Console {
         self.exec_editor_dialog(&ctx);
         self.effect_switch_dialog(&ctx);
         self.style_dialog(&ctx);
+        self.stage_setup_dialog(&ctx);
         self.store_choice_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
@@ -1416,7 +1400,7 @@ mod screen_tests {
         assert!(harness.query_by_label("Effect Gobo").is_some(), "spots bring gobo");
         assert!(harness.query_by_label("Effect Pan").is_none(), "pan and tilt go together");
         save(&mut harness, "20-effects-start");
-        tap(&mut harness, "Effect Dimmer");
+        tap(&mut harness, "Effect Intensity");
         assert_eq!(harness.state().effect_edit, Some(DRAFT));
         let effect = |harness: &Harness<'_, Console>| {
             let id = harness.state().effect_edit.unwrap();
@@ -1515,18 +1499,17 @@ mod screen_tests {
         drag(&mut harness, center, pad.center());
         assert!(layer(&harness).center.x.abs() < 3.0, "the center of a custom shape moves too: {:?}", layer(&harness).center);
         save(&mut harness, "22-position");
-        tap(&mut harness, "Layer Dimmer");
+        tap(&mut harness, "Layer Intensity");
         assert_eq!(harness.state().effect_layer, 0);
 
-        tap(&mut harness, "Store effect");
-        assert!(harness.state().effect_store_open);
-        tap(&mut harness, "Store slot 3");
-        assert_eq!(harness.state().effect_edit, Some(3));
+        assert!(harness.query_by_label("Store effect").is_none(), "Store lives in the Command panel");
+        assert!(harness.state().show.effect(DRAFT).unwrap().running(), "the effect in the programmer runs right away");
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Effect 3");
         tap(&mut harness, "Close");
-        assert_eq!(effect(&harness).name, "Effect 3");
-
-        tap(&mut harness, "Effects");
-        assert_eq!(harness.state().effect_edit, None);
+        assert_eq!(harness.state().show.effect(3).unwrap().name, "Effect 3");
+        assert!(harness.state().show.effect(DRAFT).is_none());
         harness.state_mut().show.selection.clear();
         tap(&mut harness, "Effect 3");
         assert_eq!(harness.state().show.effect(3).unwrap().run.as_ref().unwrap().fixtures, (1..=8).collect::<Vec<_>>());
@@ -1537,11 +1520,9 @@ mod screen_tests {
         harness.state_mut().show.select(&[21, 22]);
         tap(&mut harness, "Effect 5");
         assert_eq!(harness.state().effect_slot, Some(5));
-        tap(&mut harness, "Effect Dimmer");
-        tap(&mut harness, "Store effect");
-        assert!(!harness.state().effect_store_open, "an effect made from an empty pool place is stored right there");
-        type_in(&mut harness, "chase");
-        assert_eq!(harness.state().show.effect(5).unwrap().name, "Chase");
+        tap(&mut harness, "Effect Intensity");
+        assert_eq!(harness.state().effect_edit, Some(5), "an effect made from an empty pool place is stored right there");
+        assert_eq!(harness.state().show.effect(5).unwrap().fixtures, vec![21, 22]);
 
         tap(&mut harness, "Command");
         tap(&mut harness, "Delete");
@@ -1598,11 +1579,11 @@ mod screen_tests {
 
         open_menu(&mut harness, "Group 3");
         tap(&mut harness, "Delete");
-        assert_eq!(harness.state().show.groups.len(), 2);
-        assert!(harness.state().show.fixture(21).is_none());
+        assert_eq!(harness.state().show.pool_groups.len(), 2);
+        assert!(harness.state().show.fixture(21).is_some(), "pool groups only hold a selection");
         tap(&mut harness, "Command");
         tap(&mut harness, "Back!");
-        assert_eq!(harness.state().show.groups.len(), 3);
+        assert_eq!(harness.state().show.pool_groups.len(), 3);
         tap(&mut harness, "Delete");
         tap(&mut harness, "Style");
         assert_eq!(harness.state().function, Some(Function::DeleteStyle));
@@ -1659,6 +1640,125 @@ mod screen_tests {
         harness.drop_at(from + egui::vec2(80.0, 0.0));
         settle(&mut harness);
         assert!(harness.state().view3d.yaw < start, "dragging orbits the camera");
+    }
+
+    fn drag_between(harness: &mut Harness<'_, Console>, from: Pos2, to: Pos2) {
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        for i in 1..=6 {
+            harness.hover_at(from + (to - from) * (i as f32 / 6.0));
+            harness.step();
+        }
+        harness.drop_at(to);
+        settle(harness);
+    }
+
+    #[test]
+    fn delete_takes_screens_fader_screens_and_pages() {
+        let mut harness = harness();
+        layout(&mut harness);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Delete");
+        tap(&mut harness, "Screen 1");
+        assert!(harness.state().screens[0].panels.is_empty());
+        tap(&mut harness, "Back!");
+        assert_eq!(harness.state().screens[0].panels.len(), 6);
+        tap(&mut harness, "Delete");
+        tap(&mut harness, "Fader screen 1");
+        assert!(harness.state().fader_screens.is_empty());
+        tap(&mut harness, "Back!");
+        assert_eq!(harness.state().fader_screens.len(), 1);
+        harness.state_mut().go_page(2);
+        harness.state_mut().go_page(1);
+        tap(&mut harness, "Pages");
+        harness.state_mut().function = Some(Function::Delete);
+        save(&mut harness, "38-pages-column");
+        tap(&mut harness, "Go to page 2");
+        assert!(!harness.state().pages.contains_key(&2));
+    }
+
+    #[test]
+    fn store_command_and_clear_taps() {
+        let mut harness = harness();
+        tap(&mut harness, "Command");
+        for key in ["Store", "Fixture", "1", "Thru", "3", "Group", "5", "Enter"] {
+            tap(&mut harness, key);
+        }
+        assert_eq!(harness.state().show.pool_groups[&5].fixtures, vec![1, 2, 3]);
+        assert_eq!(harness.state().show.selection, vec![1, 2, 3]);
+        let state = harness.state_mut();
+        state.now = 10.0;
+        state.press("Clear");
+        assert!(state.show.selection.is_empty());
+        assert!(!state.show.programmer.is_empty(), "one Clear keeps the programmer");
+        state.show.select(&[4]);
+        state.now = 10.2;
+        state.press("Clear");
+        assert!(state.show.programmer.is_empty(), "two quick Clears empty the programmer");
+        state.now = 10.4;
+        state.press("Clear");
+        assert!(!state.programmer_open, "three close the windows");
+    }
+
+    #[test]
+    fn stage_views_are_edited_on_a_grid() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Views", "Stage view");
+        tap(&mut harness, "Edit");
+        assert!(harness.state().stage_edit);
+        let stage = harness.get_by_label("Stage").rect();
+        let at = |p: Pos2| stage.center() + egui::vec2((p.x - 0.5) * stage.width(), (p.y - 0.5) * stage.height());
+        tap(&mut harness, "Square");
+        let shapes = harness.state().show.views[&1].shapes.len();
+        click(&mut harness, at(pos2(0.61, 0.4)));
+        let view = harness.state().show.views[&1].clone();
+        assert_eq!(view.shapes.len(), shapes + 1);
+        let added = view.shapes.last().unwrap().pos;
+        assert!(((added.x / 0.025).round() * 0.025 - added.x).abs() < 1e-4, "new shapes snap to the grid");
+        let spot = view.fixtures[&1];
+        drag_between(&mut harness, at(spot), at(spot + egui::vec2(0.1, 0.13)));
+        let moved = harness.state().show.views[&1].fixtures[&1];
+        assert!((moved.x - (spot.x + 0.1)).abs() < 0.03 && ((moved.y / 0.025).round() * 0.025 - moved.y).abs() < 1e-4, "{moved:?}");
+        save(&mut harness, "39-stage-edit");
+    }
+
+    #[test]
+    fn wheels_follow_the_context() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Sheets", "DMX sheet");
+        assert!(harness.query_by_label("1.001").is_some());
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Wheels");
+        assert!(harness.query_by_label("Wheels Colour").is_some());
+        let wheel = harness.get_by_label("Wheel 1").rect().center();
+        drag_between(&mut harness, wheel, wheel - egui::vec2(0.0, 30.0));
+        let up = harness.state().show.fixture(1).unwrap().dimmer;
+        assert!((0.81..=0.851).contains(&up), "up adds 1% per step: {up}");
+        drag_between(&mut harness, wheel, wheel + egui::vec2(48.0, 0.0));
+        let sideways = harness.state().show.fixture(1).unwrap().dimmer;
+        assert!(sideways >= up + 0.099, "sideways adds 10%: {up} → {sideways}");
+        tap(&mut harness, "Wheels Position");
+        save(&mut harness, "40-wheels");
+
+        harness.state_mut().show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+        tap(&mut harness, "Effects");
+        tap(&mut harness, "Wheel page next");
+        let speed = harness.get_by_label("Wheel 1").rect().center();
+        drag_between(&mut harness, speed, speed - egui::vec2(0.0, 30.0));
+        let bpm = harness.state().show.effect(DRAFT).unwrap().layers[0].speed.from;
+        assert!((61.0..=65.0).contains(&bpm), "the wheels follow the effect pages: {bpm}");
+        save(&mut harness, "41-wheels-effects");
+
+        tap(&mut harness, "Effects");
+        tap(&mut harness, "Wheels");
+        open(&mut harness, (8, 0), "Views", "3D view");
+        tap(&mut harness, "Pan");
+        let view = harness.get_by_label("3D view").rect().center();
+        let target = harness.state().view3d.target;
+        drag_between(&mut harness, view, view + egui::vec2(60.0, 0.0));
+        assert_ne!(harness.state().view3d.target, target);
     }
 
     #[test]
@@ -1760,20 +1860,27 @@ mod screen_tests {
         assert!(harness.query_all_by_label("Amber").next().is_some());
         assert!(harness.query_by_label("No effects stored").is_some());
 
-        let pos = cell(&harness, 2, 4);
+        let pos = cell(&harness, 1, 4);
         click(&mut harness, pos);
-        assert_eq!(harness.state().camera.zoom, 2.0);
+        assert_eq!(harness.state().current_view, Some(1));
         tap(&mut harness, "Zoom in");
-        assert_eq!(harness.state().camera.zoom, 2.5);
+        assert_eq!(harness.state().camera.zoom, 1.25);
+        harness.state_mut().show.select(&[1, 2]);
         tap(&mut harness, "Command");
         tap(&mut harness, "Store");
         let pos = cell(&harness, 5, 4);
         click(&mut harness, pos);
         tap(&mut harness, "Close");
-        assert_eq!(harness.state().show.views[&5].name, "View 5");
-        assert_eq!(harness.state().show.views[&5].camera.zoom, 2.5);
+        let view = harness.state().show.views[&5].clone();
+        assert_eq!((view.name.as_str(), view.fixtures.len(), view.camera.zoom), ("View 5", 2, 1.25));
+        assert_eq!(harness.state().current_view, Some(5));
         tap(&mut harness, "Fit");
         assert_eq!(harness.state().camera.zoom, 1.0);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Stage setup");
+        tap(&mut harness, "Show Name");
+        assert!(!harness.state().show.views[&5].labels.name);
+        tap(&mut harness, "Close");
         save(&mut harness, "24-sheets-views");
     }
 
@@ -1977,7 +2084,7 @@ mod screen_tests {
         tap(&mut harness, "Setup");
         tap(&mut harness, "Fixtures");
         save(&mut harness, "12-setup-fixtures");
-        tap(&mut harness, "+ New group");
+        tap(&mut harness, "+ New layer");
         type_in(&mut harness, "front");
         let group = harness.state().setup_group.unwrap();
         assert_eq!(harness.state().show.groups.last().unwrap().name, "Front");

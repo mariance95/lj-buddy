@@ -15,6 +15,9 @@ impl Console {
 
     pub(super) fn bank_buttons(&mut self, ui: &mut Ui) {
         for screen in 0..self.fader_screens.len() {
+            if screen >= self.fader_screens.len() {
+                break;
+            }
             let bank = self.fader_screens[screen];
             let (rect, response) = ui.allocate_exact_size(BANK_BUTTON, Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Fader screen {}", screen + 1)));
@@ -24,6 +27,13 @@ impl Console {
             if response.clicked() {
                 if self.long_pressed {
                     self.long_pressed = false;
+                } else if self.function == Some(super::programmer::Function::Delete) {
+                    self.checkpoint();
+                    self.fader_screens.remove(screen);
+                    self.main = Main::Grid;
+                    self.function = None;
+                    self.message = Ok(format!("Fader screen {} deleted", screen + 1));
+                    return;
                 } else if let Some(source) = self.bank_moving.take() {
                     self.fader_screens.swap(source, screen);
                     self.main = Main::Bank(screen);

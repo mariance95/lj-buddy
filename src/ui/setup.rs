@@ -53,6 +53,8 @@ pub(super) enum Field {
     CueValue(u32, usize, CueParam),
     ViewName(u16),
     PageName(u16),
+    PoolGroupName(u32),
+    ShapeText(u16, usize),
     BackupMinutes,
     BackLevels,
     BackupLimit,
@@ -169,7 +171,7 @@ pub(super) fn non_empty(text: &str) -> Result<&str, String> {
     if text.is_empty() { Err("Type a name".into()) } else { Ok(text) }
 }
 
-const LETTER_ROWS: [&str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM.#/"];
+const LETTER_ROWS: [&str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM.=/"];
 const NUMBER_ROWS: [[&str; 3]; 4] = [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "Del"]];
 
 impl Console {
@@ -283,30 +285,30 @@ impl Console {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(240.0);
-                ui.label(RichText::new("GROUPS").monospace().color(DIM));
+                ui.label(RichText::new("LAYERS").monospace().color(DIM));
                 let groups = self.show.groups.clone();
                 egui::ScrollArea::vertical().id_salt("groups").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
                     for group in &groups {
                         let count = self.show.group_fixtures(group.id).count();
                         let text = RichText::new(format!("{}  ·  {count}", group.name)).size(15.0);
                         let response = ui.add(egui::Button::selectable(self.setup_group == Some(group.id), text).min_size(vec2(228.0, 52.0)));
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Group {}", group.name)));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Layer {}", group.name)));
                         if response.clicked() {
                             self.setup_group = Some(group.id);
                             self.confirm = None;
                         }
                     }
                 });
-                if big_button(ui, "+ New group", vec2(228.0, 52.0)).clicked() {
-                    let name = format!("Group {}", self.show.groups.len() + 1);
-                    self.entry = Some(Entry::letters(Field::NewGroup, "New group name", name));
+                if big_button(ui, "+ New layer", vec2(228.0, 52.0)).clicked() {
+                    let name = format!("Layer {}", self.show.groups.len() + 1);
+                    self.entry = Some(Entry::letters(Field::NewGroup, "New layer name (- or = make separators)", name));
                 }
             });
             ui.separator();
             ui.vertical(|ui| match self.setup_group {
                 Some(group) => self.group_detail(ui, group),
                 None => {
-                    ui.label(RichText::new("Create a group to add fixtures").color(DIM).size(15.0));
+                    ui.label(RichText::new("Create a layer to add fixtures").color(DIM).size(15.0));
                 }
             });
         });
@@ -317,14 +319,14 @@ impl Console {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&name).size(20.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.delete_button(ui, Confirm::Group(group), "Delete group", "Delete group".into(), vec2(140.0, 48.0)) {
+                if self.delete_button(ui, Confirm::Group(group), "Delete layer", "Delete layer".into(), vec2(140.0, 48.0)) {
                     self.show.remove_group(group);
                     self.setup_group = None;
-                    self.message = Ok(format!("Group \"{name}\" deleted with its fixtures"));
+                    self.message = Ok(format!("Layer \"{name}\" deleted with its fixtures"));
                     return;
                 }
                 if big_button(ui, "Rename", vec2(110.0, 48.0)).clicked() {
-                    self.entry = Some(Entry::letters(Field::GroupName(group), "Group name", name.clone()));
+                    self.entry = Some(Entry::letters(Field::GroupName(group), "Layer name", name.clone()));
                 }
                 if accent_button(ui, "+ Add fixtures", vec2(160.0, 48.0)).clicked() {
                     self.adding = Some(AddFixtures::new(&self.show, group));
@@ -877,6 +879,18 @@ impl Console {
                     CueParam::Time => cue.time = value,
                     CueParam::Fade => cue.fade = value,
                     CueParam::Delay => cue.delay = value,
+                }
+            }
+            Field::ShapeText(view, index) => {
+                let text = non_empty(&text)?.to_string();
+                if let Some(shape) = self.show.views.get_mut(&view).and_then(|v| v.shapes.get_mut(index)) {
+                    shape.kind = crate::show::ShapeKind::Text(text);
+                }
+            }
+            Field::PoolGroupName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(group) = self.show.pool_groups.get_mut(&number) {
+                    group.name = name;
                 }
             }
             Field::PageName(number) => {

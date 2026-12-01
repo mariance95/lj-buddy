@@ -6,7 +6,7 @@ use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::output::{self, Adapter, Output};
+use crate::output::{self, Adapter, Output, UsbDevice};
 use crate::screens::{self, Grid, Screen, View};
 use crate::show::{Attribute, Kind, POOL_SIZE, Show, TRUSSES, Value};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
@@ -93,6 +93,8 @@ pub struct Console {
     adapter_picker: Option<usize>,
     confirm: Option<Confirm>,
     adapters: Vec<Adapter>,
+    usb_picker: Option<usize>,
+    usb_devices: Vec<UsbDevice>,
 }
 
 impl Console {
@@ -128,6 +130,8 @@ impl Console {
             adapter_picker: None,
             confirm: None,
             adapters: output::adapters(),
+            usb_picker: None,
+            usb_devices: output::usb_devices(),
         }
     }
 
@@ -136,7 +140,7 @@ impl Console {
     }
 
     fn modal_open(&self) -> bool {
-        self.picker.is_some() || self.entry.is_some() || self.adding.is_some() || self.adapter_picker.is_some()
+        self.picker.is_some() || self.entry.is_some() || self.adding.is_some() || self.adapter_picker.is_some() || self.usb_picker.is_some()
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -944,6 +948,7 @@ impl eframe::App for Console {
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
         self.adapter_dialog(&ctx);
+        self.usb_dialog(&ctx);
         self.entry_dialog(&ctx);
     }
 
@@ -977,7 +982,7 @@ mod screen_tests {
     use egui_kittest::kittest::Queryable;
 
     use super::{Console, SCREEN_COUNT, Target};
-    use crate::output::Protocol;
+    use crate::output::{Protocol, UsbDevice};
     use crate::screens::{Area, Grid, View};
     use crate::show::{Attribute, Kind, Patch};
 
@@ -1364,12 +1369,32 @@ mod screen_tests {
         type_in(&mut harness, "12");
         assert_eq!(harness.state().settings.output.routes[1].universe, 12);
 
-        tap(&mut harness, "Universe 12 adapter");
+        tap(&mut harness, "Universe 12 interface");
         assert!(harness.state().adapter_picker.is_some());
         save(&mut harness, "15-adapters");
         tap(&mut harness, "No adapter");
         assert_eq!(harness.state().settings.output.routes[1].adapter, None);
+
+        let device = |port: &str, name: &str, dmx: bool| UsbDevice { port: port.into(), name: name.into(), serial: Some(format!("S{port}")), dmx };
+        let fakes = vec![device("COM4", "DMX USB PRO", true), device("COM9", "Arduino Uno", false)];
+        harness.state_mut().usb_devices = fakes.clone();
+        assert_eq!(harness.state().settings.output.routes[2].protocol, Protocol::Sacn);
+        tap(&mut harness, "Universe 2 protocol");
+        let route = &harness.state().settings.output.routes[2];
+        assert_eq!(route.protocol, Protocol::UsbDmx);
+        assert_eq!(route.usb.as_ref().map(|d| d.port.as_str()), Some("COM4"));
+        assert!(harness.query_by_label("Universe 2 destination").is_none());
         save(&mut harness, "16-output");
+
+        tap(&mut harness, "Universe 2 interface");
+        assert!(harness.state().usb_picker.is_some());
+        harness.state_mut().usb_devices = fakes;
+        harness.run();
+        save(&mut harness, "17-usb-picker");
+        tap(&mut harness, "COM9");
+        assert_eq!(harness.state().settings.output.routes[2].usb.as_ref().map(|d| d.port.as_str()), Some("COM9"));
+        tap(&mut harness, "Universe 2 protocol");
+        assert_eq!(harness.state().settings.output.routes[2].protocol, Protocol::ArtNet);
 
         let mut storage = Memory::default();
         eframe::App::save(harness.state_mut(), &mut storage);

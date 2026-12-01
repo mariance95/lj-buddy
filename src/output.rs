@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum Protocol {
     ArtNet,
     Sacn,
+    UsbDmx,
 }
 
 impl Protocol {
@@ -13,15 +14,53 @@ impl Protocol {
         match self {
             Protocol::ArtNet => "Art-Net",
             Protocol::Sacn => "sACN",
+            Protocol::UsbDmx => "USB-DMX",
         }
     }
 
-    pub fn other(self) -> Protocol {
+    pub fn next(self) -> Protocol {
         match self {
             Protocol::ArtNet => Protocol::Sacn,
-            Protocol::Sacn => Protocol::ArtNet,
+            Protocol::Sacn => Protocol::UsbDmx,
+            Protocol::UsbDmx => Protocol::ArtNet,
         }
     }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct UsbDevice {
+    pub port: String,
+    pub name: String,
+    pub serial: Option<String>,
+    pub dmx: bool,
+}
+
+impl UsbDevice {
+    pub fn same_device(&self, other: &UsbDevice) -> bool {
+        match (&self.serial, &other.serial) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.port == other.port,
+        }
+    }
+}
+
+const FTDI_VENDOR: u16 = 0x0403;
+
+pub fn usb_devices() -> Vec<UsbDevice> {
+    let mut found: Vec<UsbDevice> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|port| match port.port_type {
+            serialport::SerialPortType::UsbPort(info) => {
+                let label = info.product.clone().or(info.manufacturer.clone()).unwrap_or_else(|| format!("USB {:04x}:{:04x}", info.vid, info.pid));
+                let dmx = info.vid == FTDI_VENDOR || label.to_ascii_uppercase().contains("DMX");
+                Some(UsbDevice { port: port.port_name, name: label, serial: info.serial_number, dmx })
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by_key(|d| (!d.dmx, d.port.clone()));
+    found
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -56,11 +95,18 @@ pub struct Route {
     pub protocol: Protocol,
     pub adapter: Option<Adapter>,
     pub destination: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub usb: Option<UsbDevice>,
 }
 
 impl Route {
+    pub fn new(universe: u16, adapter: Option<Adapter>) -> Self {
+        Self { universe, protocol: Protocol::ArtNet, adapter, destination: None, usb: None }
+    }
+
     pub fn destination_label(&self) -> String {
         match (self.destination, self.protocol) {
+            (_, Protocol::UsbDmx) => "Direct to the interface".into(),
             (Some(ip), _) => ip.to_string(),
             (None, Protocol::Sacn) => format!("Multicast {}", sacn_multicast(self.universe)),
             (None, Protocol::ArtNet) => match &self.adapter {
@@ -84,7 +130,7 @@ pub struct Output {
 impl Output {
     pub fn add(&mut self, adapter: Option<Adapter>) -> u16 {
         let universe = self.next_universe();
-        self.routes.push(Route { universe, protocol: Protocol::ArtNet, adapter, destination: None });
+        self.routes.push(Route::new(universe, adapter));
         universe
     }
 
@@ -136,12 +182,23 @@ mod tests {
 
     #[test]
     fn default_destinations() {
-        let mut route = Route { universe: 300, protocol: Protocol::Sacn, adapter: Some(adapter()), destination: None };
+        let mut route = Route { protocol: Protocol::Sacn, ..Route::new(300, Some(adapter())) };
         assert_eq!(route.destination_label(), "Multicast 239.255.1.44");
         route.protocol = Protocol::ArtNet;
         assert_eq!(route.destination_label(), "Broadcast 192.168.1.255");
         route.destination = Some(Ipv4Addr::new(10, 0, 0, 7));
         assert_eq!(route.destination_label(), "10.0.0.7");
+    }
+
+    #[test]
+    fn usb_devices_match_by_serial_then_port() {
+        let device = |port: &str, serial: Option<&str>| UsbDevice { port: port.into(), name: "DMX USB PRO".into(), serial: serial.map(Into::into), dmx: true };
+        assert!(device("COM3", Some("EN1")).same_device(&device("COM7", Some("EN1"))));
+        assert!(!device("COM3", Some("EN1")).same_device(&device("COM3", Some("EN2"))));
+        assert!(device("COM3", None).same_device(&device("COM3", Some("EN2"))));
+        assert_eq!(Protocol::Sacn.next(), Protocol::UsbDmx);
+        assert_eq!(Protocol::UsbDmx.next(), Protocol::ArtNet);
+        let _ = usb_devices();
     }
 
     #[test]

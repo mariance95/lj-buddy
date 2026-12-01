@@ -3,7 +3,7 @@ use std::net::Ipv4Addr;
 use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use super::Console;
-use crate::output::{self, Adapter, Protocol, Route};
+use crate::output::{self, Adapter, Protocol, Route, UsbDevice};
 use crate::screens::Grid;
 use crate::show::{Kind, Patch, Show};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
@@ -408,12 +408,13 @@ impl Console {
 
     fn setup_output(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Output").size(20.0).strong());
-        ui.label(RichText::new("Each universe goes out through one of this computer's network adapters to an Art-Net or sACN destination. There is no limit of universes.").color(DIM));
+        ui.label(RichText::new("Each universe goes out through a network adapter (Art-Net or sACN) or straight through a USB-DMX interface. There is no limit of universes or interfaces.").color(DIM));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} network adapters found", self.adapters.len())).color(DIM));
-            if big_button(ui, "Refresh adapters", vec2(170.0, 44.0)).clicked() {
-                self.adapters = output::adapters();
+            let found = format!("{} network adapters · {} USB interfaces found", self.adapters.len(), self.usb_devices.len());
+            ui.label(RichText::new(found).color(DIM));
+            if big_button(ui, "Refresh interfaces", vec2(180.0, 44.0)).clicked() {
+                self.refresh_interfaces();
             }
         });
         let missing = self.settings.output.unrouted(&self.show.universes());
@@ -424,7 +425,7 @@ impl Console {
                 if big_button(ui, "Add them", vec2(120.0, 44.0)).clicked() {
                     let adapter = self.default_adapter();
                     for universe in missing {
-                        self.settings.output.routes.push(Route { universe, protocol: Protocol::ArtNet, adapter: adapter.clone(), destination: None });
+                        self.settings.output.routes.push(Route::new(universe, adapter.clone()));
                     }
                 }
             });
@@ -433,7 +434,7 @@ impl Console {
         let routes = self.settings.output.routes.clone();
         egui::ScrollArea::vertical().id_salt("routes").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
             egui::Grid::new("routes-grid").striped(true).spacing(vec2(10.0, 6.0)).min_row_height(48.0).show(ui, |ui| {
-                for title in ["UNIVERSE", "PROTOCOL", "NETWORK ADAPTER", "DESTINATION", ""] {
+                for title in ["UNIVERSE", "PROTOCOL", "INTERFACE", "DESTINATION", ""] {
                     ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
                 }
                 ui.end_row();
@@ -443,19 +444,40 @@ impl Console {
                     }
                     let protocol = value_button(ui, route.protocol.name(), format!("Universe {} protocol", route.universe), vec2(110.0, 48.0));
                     if protocol.clicked() {
-                        self.settings.output.routes[index].protocol = route.protocol.other();
+                        let next = route.protocol.next();
+                        let usb = route.usb.clone().or_else(|| self.usb_devices.iter().find(|d| d.dmx).cloned());
+                        let route = &mut self.settings.output.routes[index];
+                        route.protocol = next;
+                        if next == Protocol::UsbDmx {
+                            route.usb = usb;
+                        }
                     }
-                    let (text, ink) = match &route.adapter {
-                        Some(adapter) if self.adapters.contains(adapter) => (format!("{}  {}", adapter.name, adapter.ip), TEXT),
-                        Some(adapter) => (format!("{}  {} (not found)", adapter.name, adapter.ip), ERROR),
-                        None => ("Choose adapter".into(), ACCENT),
+                    let (text, ink) = if route.protocol == Protocol::UsbDmx {
+                        match &route.usb {
+                            Some(device) if self.usb_devices.iter().any(|d| d.same_device(device)) => (format!("{}  {}", device.name, device.port), TEXT),
+                            Some(device) => (format!("{}  {} (not connected)", device.name, device.port), ERROR),
+                            None => ("Choose USB interface".into(), ACCENT),
+                        }
+                    } else {
+                        match &route.adapter {
+                            Some(adapter) if self.adapters.contains(adapter) => (format!("{}  {}", adapter.name, adapter.ip), TEXT),
+                            Some(adapter) => (format!("{}  {} (not found)", adapter.name, adapter.ip), ERROR),
+                            None => ("Choose adapter".into(), ACCENT),
+                        }
                     };
                     let response = ui.add(egui::Button::new(RichText::new(text).size(14.0).color(ink)).min_size(vec2(280.0, 48.0)));
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Universe {} adapter", route.universe)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Universe {} interface", route.universe)));
                     if response.clicked() {
-                        self.adapter_picker = Some(index);
+                        if route.protocol == Protocol::UsbDmx {
+                            self.usb_devices = output::usb_devices();
+                            self.usb_picker = Some(index);
+                        } else {
+                            self.adapter_picker = Some(index);
+                        }
                     }
-                    if value_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
+                    if route.protocol == Protocol::UsbDmx {
+                        ui.add_sized(vec2(240.0, 48.0), egui::Label::new(RichText::new(route.destination_label()).color(DIM)));
+                    } else if value_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
                         let text = route.destination.map(|ip| ip.to_string()).unwrap_or_default();
                         self.entry = Some(Entry::numbers(Field::Destination(index), "Destination IP (empty = broadcast / multicast)", text));
                     }
@@ -519,6 +541,71 @@ impl Console {
             self.adapter_picker = None;
         } else if cancel || modal.should_close() {
             self.adapter_picker = None;
+        }
+    }
+
+    fn refresh_interfaces(&mut self) {
+        self.adapters = output::adapters();
+        self.usb_devices = output::usb_devices();
+    }
+
+    pub(super) fn usb_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.usb_picker else { return };
+        let Some(universe) = self.settings.output.routes.get(index).map(|r| r.universe) else {
+            self.usb_picker = None;
+            return;
+        };
+        let mut chosen: Option<Option<UsbDevice>> = None;
+        let mut cancel = false;
+        let mut refresh = false;
+        let modal = egui::Modal::new(Id::unique("usb-picker")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(format!("USB interface for universe {universe}")).size(18.0).strong());
+            ui.add_space(6.0);
+            for device in &self.usb_devices {
+                let used_by: Vec<String> = self
+                    .settings
+                    .output
+                    .routes
+                    .iter()
+                    .filter(|r| r.universe != universe && r.protocol == Protocol::UsbDmx && r.usb.as_ref().is_some_and(|u| u.same_device(device)))
+                    .map(|r| r.universe.to_string())
+                    .collect();
+                let mut text = format!("{}   {}", device.name, device.port);
+                if !used_by.is_empty() {
+                    text.push_str(&format!("   (universe {})", used_by.join(", ")));
+                }
+                let ink = if device.dmx { TEXT } else { DIM };
+                let response = ui.add(egui::Button::new(RichText::new(text).size(15.0).color(ink)).min_size(vec2(460.0, 52.0)));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, device.port.clone()));
+                if response.clicked() {
+                    chosen = Some(Some(device.clone()));
+                }
+            }
+            if self.usb_devices.is_empty() {
+                ui.label(RichText::new("No USB interfaces connected. Plug one in and tap Refresh.").color(ERROR));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if big_button(ui, "Refresh", vec2(140.0, 48.0)).clicked() {
+                    refresh = true;
+                }
+                if big_button(ui, "No interface", vec2(140.0, 48.0)).clicked() {
+                    chosen = Some(None);
+                }
+                if big_button(ui, "Cancel", vec2(140.0, 48.0)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if refresh {
+            self.usb_devices = output::usb_devices();
+        }
+        if let Some(device) = chosen {
+            self.settings.output.routes[index].usb = device;
+            self.usb_picker = None;
+        } else if cancel || modal.should_close() {
+            self.usb_picker = None;
         }
     }
 

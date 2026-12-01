@@ -1,9 +1,11 @@
+use serde::{Deserialize, Serialize};
+
 use crate::show::Attribute;
 
 pub const COLUMNS: u8 = 16;
 pub const ROWS: u8 = 8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum View {
     Pool(Attribute),
     Fixtures,
@@ -58,7 +60,7 @@ pub fn categories() -> Vec<Category> {
     ]
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Area {
     pub x: u8,
     pub y: u8,
@@ -80,14 +82,14 @@ impl Area {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Panel {
     pub view: View,
     pub area: Area,
     pub scroll: u16,
 }
 
-#[derive(Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Screen {
     pub panels: Vec<Panel>,
 }

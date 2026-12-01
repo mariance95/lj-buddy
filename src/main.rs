@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation| {
             theme::apply(&creation.egui_ctx);
-            Ok(Box::new(ui::Console::new()))
+            Ok(Box::new(ui::Console::new(creation.storage)))
         }),
     )
 }

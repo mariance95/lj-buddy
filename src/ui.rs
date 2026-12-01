@@ -9,8 +9,11 @@ use crate::screens::{self, COLUMNS, ROWS, Screen, View};
 use crate::show::{Attribute, Kind, POOL_SIZE, Show, TRUSSES, Value};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
-const SCREEN_COUNT: usize = 4;
+const SCREEN_COUNT: usize = 9;
 const HEADER: f32 = 22.0;
+const SCREEN_BUTTON: f32 = 52.0;
+const LONG_PRESS: f64 = 0.5;
+const STORAGE_KEY: &str = "screens";
 
 const KEYS: [[&str; 5]; 4] = [
     ["7", "8", "9", "Thru", "+"],
@@ -38,6 +41,11 @@ enum Action {
     Scroll(usize, i16),
 }
 
+struct ScreenMenu {
+    screen: usize,
+    anchor: Rect,
+}
+
 pub struct Console {
     show: Show,
     line: String,
@@ -47,19 +55,37 @@ pub struct Console {
     current: usize,
     picker: Option<Picker>,
     drag: Option<Drag>,
+    grid: Rect,
+    press: Option<(usize, f64)>,
+    long_pressed: bool,
+    menu: Option<ScreenMenu>,
+    clipboard: Option<Screen>,
+    moving: Option<usize>,
+    sheet_anchor: Option<usize>,
+    programmer_open: bool,
 }
 
 impl Console {
-    pub fn new() -> Self {
+    pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
+        let mut screens: Vec<Screen> = storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        screens.resize_with(SCREEN_COUNT, Screen::default);
         Self {
             show: Show::demo(),
             line: String::new(),
             message: Ok("Click an empty part of the screen to open a window".into()),
             focus_line: true,
-            screens: (0..SCREEN_COUNT).map(|_| Screen::default()).collect(),
+            screens,
             current: 0,
             picker: None,
             drag: None,
+            grid: Rect::NOTHING,
+            press: None,
+            long_pressed: false,
+            menu: None,
+            clipboard: None,
+            moving: None,
+            sheet_anchor: None,
+            programmer_open: false,
         }
     }
 
@@ -101,20 +127,50 @@ impl Console {
         self.focus_line = true;
     }
 
+    fn select_screen(&mut self, index: usize) {
+        if let Some(source) = self.moving.take() {
+            if source != index {
+                self.screens.swap(source, index);
+                self.message = Ok(format!("Screen {} moved to Screen {}", source + 1, index + 1));
+            }
+        }
+        self.current = index;
+        self.drag = None;
+    }
+
+    fn screen_menu_action(&mut self, screen: usize, action: &str) {
+        match action {
+            "Copy" => {
+                self.clipboard = Some(self.screens[screen].clone());
+                self.message = Ok(format!("Screen {} copied", screen + 1));
+            }
+            "Paste" => {
+                if let Some(copy) = &self.clipboard {
+                    self.screens[screen] = copy.clone();
+                    self.message = Ok(format!("Pasted into Screen {}", screen + 1));
+                }
+            }
+            "Move" => {
+                self.moving = Some(screen);
+                self.message = Ok(format!("Click the screen where Screen {} should go", screen + 1));
+            }
+            "Clear" => {
+                self.screens[screen].panels.clear();
+                self.message = Ok(format!("Screen {} cleared", screen + 1));
+            }
+            _ => {}
+        }
+        self.drag = None;
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("LJ").strong().size(18.0).color(ACCENT));
             ui.add_space(-6.0);
             ui.label(RichText::new("Buddy").strong().size(18.0));
-            ui.add_space(24.0);
+            ui.add_space(20.0);
             for index in 0..SCREEN_COUNT {
-                let active = index == self.current;
-                let text = RichText::new(format!("Screen {}", index + 1)).monospace().color(if active { BG } else { TEXT });
-                let button = egui::Button::new(text).fill(if active { ACCENT } else { PANEL2 }).min_size(vec2(92.0, 26.0));
-                if ui.add(button).clicked() {
-                    self.current = index;
-                    self.drag = None;
-                }
+                self.screen_button(ui, index);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format!("Show: {}", self.show.name)).monospace().color(DIM));
@@ -122,8 +178,122 @@ impl Console {
         });
     }
 
+    fn screen_button(&mut self, ui: &mut Ui, index: usize) {
+        let (rect, response) = ui.allocate_exact_size(vec2(SCREEN_BUTTON, SCREEN_BUTTON), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Screen {}", index + 1)));
+
+        let now = ui.input(|i| i.time);
+        if response.is_pointer_button_down_on() {
+            let started = match self.press {
+                Some((pressed, at)) if pressed == index => at,
+                _ => {
+                    self.press = Some((index, now));
+                    self.long_pressed = false;
+                    now
+                }
+            };
+            if now - started >= LONG_PRESS && !self.long_pressed {
+                self.long_pressed = true;
+                self.menu = Some(ScreenMenu { screen: index, anchor: rect });
+            }
+            ui.ctx().request_repaint();
+        } else if self.press.is_some_and(|(pressed, _)| pressed == index) {
+            self.press = None;
+        }
+        if response.clicked() {
+            if self.long_pressed {
+                self.long_pressed = false;
+            } else {
+                self.select_screen(index);
+            }
+        }
+
+        let active = index == self.current;
+        let painter = ui.painter();
+        let border = if self.moving == Some(index) {
+            Stroke::new(2.0, ERROR)
+        } else if active {
+            Stroke::new(2.0, ACCENT)
+        } else {
+            Stroke::new(1.0, if response.hovered() { DIM } else { LINE })
+        };
+        painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
+        painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, (index + 1).to_string(), FontId::monospace(11.0), if active { ACCENT } else { DIM });
+
+        let preview = Rect::from_center_size(rect.center() + vec2(0.0, 7.0), vec2(SCREEN_BUTTON - 10.0, (SCREEN_BUTTON - 10.0) / 2.0));
+        painter.rect_filled(preview, 2.0, BG);
+        let cell = vec2(preview.width() / COLUMNS as f32, preview.height() / ROWS as f32);
+        for panel in &self.screens[index].panels {
+            let a = panel.area;
+            let block = Rect::from_min_size(preview.min + vec2(a.x as f32 * cell.x, a.y as f32 * cell.y), vec2(a.w as f32 * cell.x, a.h as f32 * cell.y));
+            painter.rect_filled(block.shrink(0.5), 1.0, view_colour(panel.view));
+        }
+    }
+
+    fn screen_menu(&mut self, ctx: &egui::Context) {
+        let Some(menu) = &self.menu else { return };
+        let (screen, anchor) = (menu.screen, menu.anchor);
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique("screen-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor.left_bottom() + vec2(0.0, 6.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(120.0);
+                    ui.label(RichText::new(format!("Screen {}", screen + 1)).monospace().color(DIM));
+                    for action in ["Copy", "Paste", "Move", "Clear"] {
+                        let enabled = action != "Paste" || self.clipboard.is_some();
+                        let text = RichText::new(action).color(if action == "Clear" { ERROR } else { TEXT });
+                        if ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(120.0, 28.0))).clicked() {
+                            chosen = Some(action);
+                        }
+                    }
+                });
+            });
+        if let Some(action) = chosen {
+            self.screen_menu_action(screen, action);
+            self.menu = None;
+        } else if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            && !area.response.rect.contains(pos)
+            && !anchor.contains(pos)
+        {
+            self.menu = None;
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        if ui.add(egui::Button::new(RichText::new("Setup").strong()).min_size(vec2(width, 52.0))).clicked() {
+            self.message = Ok("Setup is empty for now".into());
+        }
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            let fill = if self.programmer_open { ACCENT } else { PANEL2 };
+            let ink = if self.programmer_open { BG } else { TEXT };
+            if ui.add(egui::Button::new(RichText::new("Command").strong().color(ink)).fill(fill).min_size(vec2(width, 52.0))).clicked() {
+                self.programmer_open = true;
+            }
+        });
+    }
+
+    fn floating_programmer(&mut self, ctx: &egui::Context) {
+        let mut open = self.programmer_open;
+        egui::Window::new("Programmer")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(340.0)
+            .default_pos(ctx.content_rect().right_bottom() - vec2(470.0, 420.0))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                self.programmer(ui);
+            });
+        self.programmer_open = open;
+    }
+
     fn screen(&mut self, ui: &mut Ui) {
         let (area, background) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        self.grid = area;
         let cell = vec2(area.width() / COLUMNS as f32, area.height() / ROWS as f32);
         let cell_rect = |x: u8, y: u8, w: u8, h: u8| {
             Rect::from_min_size(area.min + vec2(x as f32 * cell.x, y as f32 * cell.y), vec2(w as f32 * cell.x, h as f32 * cell.y))
@@ -158,20 +328,18 @@ impl Console {
             let a = panel.area;
             let rect = cell_rect(a.x, a.y, a.w, a.h).shrink(2.0);
             let id = Id::unique(("panel", self.current, index));
-            let (handle_rect, title) = match panel.view {
+            let handle = match panel.view {
                 View::Pool(attribute) => {
-                    let title = cell_rect(a.x, a.y, 1, 1).shrink(2.0);
                     self.pool(ui, id, rect, cell, panel, attribute, &mut actions);
-                    (title, title)
+                    cell_rect(a.x, a.y, 1, 1).shrink(2.0)
                 }
                 view => {
-                    let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
                     self.window(ui, id, rect, view);
-                    (header, header)
+                    Rect::from_min_size(rect.min, vec2(rect.width(), HEADER))
                 }
             };
 
-            let grab = ui.interact(handle_rect, id.with("grab"), Sense::click_and_drag());
+            let grab = ui.interact(handle, id.with("grab"), Sense::click_and_drag());
             if grab.drag_started()
                 && let Some(pos) = pointer
             {
@@ -203,13 +371,14 @@ impl Console {
             if resize.drag_started() {
                 self.drag = Some(Drag::Resize { panel: index });
             }
-            let _ = title;
 
             if let Some(pos) = hovered_pointer
                 && rect.contains(pos)
                 && matches!(panel.view, View::Pool(_))
             {
-                let delta: f32 = ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
+                let delta: f32 = ui.input(|i| {
+                    i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum()
+                });
                 if delta.abs() > 0.5 {
                     actions.push(Action::Scroll(index, if delta > 0.0 { -1 } else { 1 }));
                 }
@@ -302,16 +471,20 @@ impl Console {
             let hovered = response.hovered();
             match pool.presets.get(&number) {
                 Some(preset) => {
-                    let (fill, ink) = match &preset.value {
-                        Value::Colour(colour) => (colour.rgb, Color32::BLACK),
-                        _ => (if hovered { PANEL3 } else { PANEL2 }, TEXT),
-                    };
-                    painter.rect(slot, 4.0, fill, Stroke::new(1.0, if hovered { ACCENT } else { LINE }), StrokeKind::Inside);
-                    if !matches!(preset.value, Value::Colour(_)) {
-                        painter.rect_filled(Rect::from_min_size(slot.min, vec2(slot.width(), 3.0)), CornerRadius::same(2), attribute.tint());
+                    painter.rect(slot, 4.0, if hovered { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if hovered { ACCENT } else { LINE }), StrokeKind::Inside);
+                    painter.text(slot.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
+                    match &preset.value {
+                        Value::Colour(colour) => {
+                            let swatch = Rect::from_min_max(slot.left_top() + vec2(6.0, 17.0), slot.right_bottom() - vec2(6.0, 22.0));
+                            if swatch.height() > 4.0 {
+                                painter.rect(swatch, 3.0, colour.rgb, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
+                            }
+                        }
+                        _ => {
+                            painter.rect_filled(Rect::from_min_size(slot.min, vec2(slot.width(), 3.0)), CornerRadius::same(2), attribute.tint());
+                        }
                     }
-                    painter.text(slot.left_top() + vec2(5.0, 5.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), ink.gamma_multiply(0.7));
-                    painter.text(slot.left_bottom() + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &preset.name, FontId::proportional(12.0), ink);
+                    painter.text(slot.left_bottom() + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &preset.name, FontId::proportional(12.0), TEXT);
                     if response.clicked() {
                         actions.push(Action::Apply(attribute, number));
                     }
@@ -319,7 +492,7 @@ impl Console {
                 None => {
                     let stroke = Stroke::new(1.0, if hovered { ACCENT } else { Color32::from_gray(40) });
                     painter.rect(slot, 4.0, if hovered { PANEL2 } else { BG }, stroke, StrokeKind::Inside);
-                    painter.text(slot.left_top() + vec2(5.0, 5.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
+                    painter.text(slot.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                     if response.clicked() {
                         actions.push(Action::Store(attribute, number));
                     }
@@ -354,9 +527,12 @@ impl Console {
 
     fn fixtures(&mut self, ui: &mut Ui) {
         let mut clicked = None;
+        let mut started = None;
+        let mut rows: Vec<(usize, Rect)> = Vec::new();
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .striped(true)
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::exact(36.0))
             .column(Column::initial(100.0).at_least(70.0))
@@ -374,7 +550,8 @@ impl Console {
             })
             .body(|body| {
                 body.rows(24.0, self.show.fixtures.len(), |mut row| {
-                    let fixture = &self.show.fixtures[row.index()];
+                    let index = row.index();
+                    let fixture = &self.show.fixtures[index];
                     row.set_selected(self.show.is_selected(fixture.id));
                     row.col(|ui| {
                         ui.label(RichText::new(fixture.id.to_string()).monospace());
@@ -400,13 +577,37 @@ impl Console {
                         ui.painter().rect_filled(rect, 2.0, fixture.colour.rgb);
                         ui.label(&fixture.colour.name);
                     });
-                    if row.response().clicked() {
+                    let response = row.response();
+                    rows.push((index, response.rect));
+                    if response.clicked() {
                         clicked = Some(fixture.id);
+                    }
+                    if response.drag_started() {
+                        started = Some(index);
                     }
                 });
             });
+
         if let Some(id) = clicked {
             self.show.toggle(id);
+        }
+        if started.is_some() {
+            self.sheet_anchor = started;
+        }
+        let Some(anchor) = self.sheet_anchor else { return };
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.sheet_anchor = None;
+            return;
+        }
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else { return };
+        let hovered = rows.iter().find(|(_, rect)| pos.y >= rect.top() && pos.y < rect.bottom()).map(|&(index, _)| index).or_else(|| {
+            let (first, last) = (rows.first()?, rows.last()?);
+            if pos.y < first.1.top() { Some(first.0) } else if pos.y >= last.1.bottom() { Some(last.0) } else { None }
+        });
+        if let Some(current) = hovered {
+            let (from, to) = (anchor.min(current), anchor.max(current));
+            let ids: Vec<u32> = self.show.fixtures[from..=to].iter().map(|f| f.id).collect();
+            self.show.select(&ids);
         }
     }
 
@@ -528,12 +729,8 @@ impl Console {
                 ui.vertical(|ui| {
                     egui::Grid::new("views").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
                         for (i, &view) in categories[picker.category].views.iter().enumerate() {
-                            let colour = match view {
-                                View::Pool(attribute) => attribute.tint(),
-                                _ => PANEL3,
-                            };
                             let ink = if matches!(view, View::Pool(_)) { Color32::BLACK } else { TEXT };
-                            let button = egui::Button::new(RichText::new(view.name()).color(ink).strong()).fill(colour).min_size(vec2(108.0, 56.0));
+                            let button = egui::Button::new(RichText::new(view.name()).color(ink).strong()).fill(view_colour(view)).min_size(vec2(108.0, 56.0));
                             if ui.add(button).clicked() {
                                 chosen = Some(view);
                             }
@@ -590,6 +787,15 @@ impl Console {
     }
 }
 
+fn view_colour(view: View) -> Color32 {
+    match view {
+        View::Pool(attribute) => attribute.tint(),
+        View::Fixtures => Color32::from_gray(150),
+        View::Stage => Color32::from_rgb(70, 90, 120),
+        View::Programmer => Color32::from_rgb(150, 110, 30),
+    }
+}
+
 fn max_scroll(w: u8, h: u8) -> u16 {
     let visible = w as u32 * h as u32;
     let missing = (POOL_SIZE as u32 + 1).saturating_sub(visible);
@@ -606,14 +812,21 @@ fn level_bar(ui: &mut Ui, level: f32) {
 impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let gap = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(6));
-        egui::Panel::top("bar").exact_size(44.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 14.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("command")
             .exact_size(38.0)
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
+        egui::Panel::right("sidebar").exact_size(96.0).frame(gap).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().frame(gap).show(ui, |ui| self.screen(ui));
         let ctx = ui.ctx().clone();
+        self.screen_menu(&ctx);
+        self.floating_programmer(&ctx);
         self.picker(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, STORAGE_KEY, &self.screens);
     }
 }
 
@@ -633,21 +846,45 @@ mod tests {
 
 #[cfg(test)]
 mod screen_tests {
+    use std::collections::HashMap;
+
     use egui::{Pos2, pos2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::Console;
-    use crate::screens::{Area, View};
+    use super::{Console, SCREEN_COUNT};
+    use crate::screens::{Area, COLUMNS, ROWS, View};
     use crate::show::Attribute;
 
-    const WIDTH: f32 = 1600.0;
-    const HEIGHT: f32 = 900.0;
+    #[derive(Default)]
+    struct Memory(HashMap<String, String>);
 
-    fn cell(x: u8, y: u8) -> Pos2 {
-        let (left, top, right, bottom) = (6.0, 50.0, WIDTH - 6.0, HEIGHT - 44.0);
-        let (w, h) = ((right - left) / 16.0, (bottom - top) / 8.0);
-        pos2(left + (x as f32 + 0.5) * w, top + (y as f32 + 0.5) * h)
+    impl eframe::Storage for Memory {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    fn harness() -> Harness<'static, Console> {
+        let mut harness = Harness::builder().with_size([1600.0, 900.0]).with_pixels_per_point(1.0).build_eframe(|cc| {
+            crate::theme::apply(&cc.egui_ctx);
+            Console::new(None)
+        });
+        harness.run();
+        harness
+    }
+
+    fn cell(harness: &Harness<'_, Console>, x: u8, y: u8) -> Pos2 {
+        let grid = harness.state().grid;
+        let (w, h) = (grid.width() / COLUMNS as f32, grid.height() / ROWS as f32);
+        pos2(grid.left() + (x as f32 + 0.5) * w, grid.top() + (y as f32 + 0.5) * h)
     }
 
     fn click(harness: &mut Harness<'_, Console>, pos: Pos2) {
@@ -660,7 +897,8 @@ mod screen_tests {
     }
 
     fn open(harness: &mut Harness<'_, Console>, at: (u8, u8), category: &str, view: &str) {
-        click(harness, cell(at.0, at.1));
+        let pos = cell(harness, at.0, at.1);
+        click(harness, pos);
         assert!(harness.state().picker.is_some(), "picker should open at {at:?}");
         harness.get_by_label(category).click();
         harness.run();
@@ -669,37 +907,46 @@ mod screen_tests {
         assert!(harness.state().picker.is_none());
     }
 
+    fn hold(harness: &mut Harness<'_, Console>, label: &str) {
+        let pos = harness.get_by_label(label).rect().center();
+        harness.hover_at(pos);
+        harness.run();
+        harness.drag_at(pos);
+        for _ in 0..8 {
+            harness.step();
+        }
+        harness.drop_at(pos);
+        harness.run();
+    }
+
     fn save(harness: &mut Harness<'_, Console>, name: &str) {
         if let Ok(dir) = std::env::var("LJ_SHOTS") {
             harness.render().expect("render").save(format!("{dir}/{name}.png")).expect("save");
         }
     }
 
+    fn layout(harness: &mut Harness<'_, Console>) {
+        open(harness, (0, 0), "Pools", "Dimmer");
+        open(harness, (0, 2), "Pools", "Colour");
+        open(harness, (8, 0), "Fixtures", "Fixture sheet");
+        open(harness, (0, 4), "Fixtures", "Stage view");
+        open(harness, (8, 4), "Programming", "Programmer");
+        open(harness, (12, 4), "Pools", "Position");
+    }
+
     #[test]
     fn screens_open_pools_and_windows() {
-        let mut harness = Harness::builder()
-            .with_size([WIDTH, HEIGHT])
-            .with_pixels_per_point(1.0)
-            .build_eframe(|cc| {
-                crate::theme::apply(&cc.egui_ctx);
-                Console::new()
-            });
-        harness.run();
+        let mut harness = harness();
         save(&mut harness, "01-empty");
 
-        click(&mut harness, cell(3, 3));
+        let pos = cell(&harness, 3, 3);
+        click(&mut harness, pos);
         save(&mut harness, "02-picker");
         harness.get_by_label("Cancel").click();
         harness.run();
         assert!(harness.state().picker.is_none());
 
-        open(&mut harness, (0, 0), "Pools", "Dimmer");
-        open(&mut harness, (0, 2), "Pools", "Colour");
-        open(&mut harness, (8, 0), "Fixtures", "Fixture sheet");
-        open(&mut harness, (0, 4), "Fixtures", "Stage view");
-        open(&mut harness, (8, 4), "Programming", "Programmer");
-        open(&mut harness, (12, 4), "Pools", "Position");
-
+        layout(&mut harness);
         let areas: Vec<(View, Area)> = harness.state().screens[0].panels.iter().map(|p| (p.view, p.area)).collect();
         assert_eq!(
             areas,
@@ -714,14 +961,17 @@ mod screen_tests {
         );
 
         harness.state_mut().show.select(&[1, 2, 3, 4]);
-        click(&mut harness, cell(2, 2));
+        let pos = cell(&harness, 2, 2);
+        click(&mut harness, pos);
         assert!(harness.state().show.fixtures[..4].iter().all(|f| f.colour.name == "Red"));
         assert_eq!(harness.state().show.fixtures[4].colour.name, "Amber");
 
-        click(&mut harness, cell(7, 3));
+        let pos = cell(&harness, 7, 3);
+        click(&mut harness, pos);
         assert!(harness.state().show.pool(Attribute::Colour).presets.contains_key(&15));
 
-        click(&mut harness, cell(1, 0));
+        let pos = cell(&harness, 1, 0);
+        click(&mut harness, pos);
         assert!(harness.state().show.fixtures[..4].iter().all(|f| f.dimmer == 0.0));
         save(&mut harness, "03-layout");
 
@@ -732,7 +982,8 @@ mod screen_tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::NONE,
         };
-        harness.hover_at(cell(5, 1));
+        let pos = cell(&harness, 5, 1);
+        harness.hover_at(pos);
         harness.run();
         for _ in 0..3 {
             harness.event(wheel(-1.0));
@@ -745,7 +996,6 @@ mod screen_tests {
         }
         harness.run();
         assert_eq!(harness.state().screens[0].panels[0].scroll, 123);
-        save(&mut harness, "04-scrolled");
         harness.event(wheel(1.0));
         harness.run();
         assert_eq!(harness.state().screens[0].panels[0].scroll, 122);
@@ -754,5 +1004,94 @@ mod screen_tests {
         harness.run();
         assert_eq!(harness.state().current, 1);
         assert!(harness.state().screens[1].panels.is_empty());
+    }
+
+    #[test]
+    fn fixture_sheet_drag_selects_a_range() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Fixtures", "Fixture sheet");
+        let from = harness.get_by_label("Spot 2").rect().center();
+        let to = harness.get_by_label("Spot 6").rect().center();
+        harness.hover_at(from);
+        harness.run();
+        harness.drag_at(from);
+        harness.run();
+        for i in 1..=6 {
+            harness.hover_at(from + (to - from) * (i as f32 / 6.0));
+            harness.run();
+        }
+        harness.drop_at(to);
+        harness.run();
+        assert_eq!(harness.state().show.selection, vec![2, 3, 4, 5, 6]);
+        save(&mut harness, "05-sheet-drag");
+
+        let single = harness.get_by_label("Wash L1").rect().center();
+        click(&mut harness, single);
+        assert_eq!(harness.state().show.selection, vec![2, 3, 4, 5, 6, 11]);
+    }
+
+    #[test]
+    fn screen_menu_copy_paste_move_clear() {
+        let mut harness = harness();
+        layout(&mut harness);
+        assert_eq!(SCREEN_COUNT, 9);
+        assert!(harness.query_by_label("Screen 9").is_some());
+
+        hold(&mut harness, "Screen 1");
+        assert_eq!(harness.state().menu.as_ref().map(|m| m.screen), Some(0));
+        assert_eq!(harness.state().current, 0);
+        save(&mut harness, "06-screen-menu");
+        harness.get_by_label("Copy").click();
+        harness.run();
+        assert!(harness.state().menu.is_none());
+
+        hold(&mut harness, "Screen 3");
+        harness.get_by_label("Paste").click();
+        harness.run();
+        assert_eq!(harness.state().screens[2], harness.state().screens[0]);
+
+        hold(&mut harness, "Screen 3");
+        harness.get_by_label("Move").click();
+        harness.run();
+        harness.get_by_label("Screen 5").click();
+        harness.run();
+        assert!(harness.state().screens[2].panels.is_empty());
+        assert_eq!(harness.state().screens[4], harness.state().screens[0]);
+        assert_eq!(harness.state().current, 4);
+
+        hold(&mut harness, "Screen 5");
+        harness.get_all_by_label("Clear").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+        harness.run();
+        assert!(harness.state().screens[4].panels.is_empty());
+        assert_eq!(harness.state().screens[0].panels.len(), 6);
+        save(&mut harness, "07-after-clear");
+    }
+
+    #[test]
+    fn command_opens_floating_programmer() {
+        let mut harness = harness();
+        assert!(!harness.state().programmer_open);
+        harness.get_by_label("Command").click();
+        harness.run();
+        assert!(harness.state().programmer_open);
+        harness.get_by_label("Enter").click();
+        harness.run();
+        assert!(harness.state().programmer_open);
+        save(&mut harness, "08-programmer");
+        harness.get_by_label("Setup").click();
+        harness.run();
+        assert!(harness.state().programmer_open);
+    }
+
+    #[test]
+    fn screens_survive_a_restart() {
+        let mut storage = Memory::default();
+        let mut harness = harness();
+        layout(&mut harness);
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let restored = Console::new(Some(&storage));
+        assert_eq!(restored.screens.len(), SCREEN_COUNT);
+        assert_eq!(restored.screens[0], harness.state().screens[0]);
+        assert!(restored.screens[1].panels.is_empty());
     }
 }

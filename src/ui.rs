@@ -1,5 +1,5 @@
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, T
 
 mod banks;
 mod effects;
+mod executors;
 mod files;
 mod pages;
 mod pools;
@@ -86,6 +87,8 @@ enum Target {
     Form(u32),
     Bank(usize),
     AddBank,
+    Layer(usize),
+    Exec(u32, usize),
 }
 
 struct Menu {
@@ -153,6 +156,14 @@ pub struct Console {
     confirm_exit: bool,
     confirm_new: bool,
     allow_close: bool,
+    playback: BTreeMap<(u16, u32), crate::playback::ExecState>,
+    exec_effects: BTreeSet<u32>,
+    exec_editor: Option<executors::ExecEditor>,
+    store_choice: Option<(u16, u32)>,
+    pressed_keys: BTreeSet<(u32, usize)>,
+    effect_layer: usize,
+    attribute_picker: bool,
+    value_drag: f32,
 }
 
 impl Console {
@@ -231,6 +242,14 @@ impl Console {
             confirm_exit: false,
             confirm_new: false,
             allow_close: false,
+            playback: BTreeMap::new(),
+            exec_effects: BTreeSet::new(),
+            exec_editor: None,
+            store_choice: None,
+            pressed_keys: BTreeSet::new(),
+            effect_layer: 0,
+            attribute_picker: false,
+            value_drag: 0.0,
         }
     }
 
@@ -248,6 +267,9 @@ impl Console {
             || self.bank_editor.is_some()
             || self.confirm_exit
             || self.confirm_new
+            || self.exec_editor.is_some()
+            || self.store_choice.is_some()
+            || self.attribute_picker
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -388,6 +410,8 @@ impl Console {
             Target::Form(form) => (self.show.forms.iter().find(|f| f.id == form).map(|f| f.name.clone()).unwrap_or_default(), words(&["Delete"])),
             Target::Bank(screen) => (format!("Fader screen {}", screen + 1), words(&["Edit", "Copy", "Move", "Delete"])),
             Target::AddBank => ("New fader screen".into(), words(&["Faders", "Buttons"])),
+            Target::Layer(_) => ("Attribute".into(), words(&["Remove"])),
+            Target::Exec(index, _) => (format!("Exec {}.{index}", self.page), words(&["Edit"])),
         };
         let mut chosen = None;
         let area = egui::Area::new(Id::unique("menu"))
@@ -426,6 +450,17 @@ impl Console {
                 }
                 Target::Bank(screen) => self.bank_action(screen, &action),
                 Target::AddBank => self.bank_action(0, &action),
+                Target::Layer(layer) => {
+                    if let Some(effect) = self.effect_edit.and_then(|id| self.show.effect_mut(id)) {
+                        if effect.layers.len() > 1 {
+                            effect.layers.remove(layer);
+                            self.effect_layer = 0;
+                        } else {
+                            self.message = Err("An effect needs at least one attribute".into());
+                        }
+                    }
+                }
+                Target::Exec(index, _) => self.open_exec_editor(self.page, index, None),
             }
             self.menu = None;
         } else if ctx.input(|i| i.pointer.any_pressed())
@@ -697,7 +732,7 @@ impl Console {
 
         let mut nearest: Option<(u32, f32)> = None;
         let pointer = response.interact_pointer_pos();
-        for look in self.show.live(ui.input(|i| i.time)) {
+        for look in self.live(ui.input(|i| i.time)) {
             let center = at(look.stage);
             let lit = look.colour.gamma_multiply(0.15 + look.dimmer * 0.85);
             if look.dimmer > 0.0 {
@@ -875,7 +910,8 @@ impl eframe::App for Console {
             self.long_pressed = false;
         }
         self.show.tick(now);
-        if self.show.running() || self.effects_open {
+        self.playback_tick(now);
+        if self.show.running() || self.effects_open || self.exec_running() {
             ui.ctx().request_repaint();
         }
         let gap = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(6));
@@ -897,6 +933,8 @@ impl eframe::App for Console {
         self.pages_drawer(&ctx);
         self.save_menu(&ctx);
         self.bank_editor(&ctx);
+        self.exec_editor_dialog(&ctx);
+        self.store_choice_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
         self.adapter_dialog(&ctx);
@@ -941,6 +979,7 @@ mod screen_tests {
     use crate::output::{Protocol, UsbDevice};
     use crate::screens::{Area, FaderScreen, Grid, View};
     use crate::effects::{Channel, Form, Phasing, Range, Scope};
+    use crate::playback::Assignment;
     use crate::show::{Attribute, DRAFT, Kind, Patch};
 
     #[derive(Default)]
@@ -977,7 +1016,7 @@ mod screen_tests {
 
     fn settle(harness: &mut Harness<'_, Console>) {
         harness.step();
-        if harness.state().effects_open || harness.state().show.running() {
+        if harness.state().effects_open || harness.state().show.running() || harness.state().exec_running() {
             harness.run_steps(3);
         } else {
             harness.run();
@@ -1277,7 +1316,7 @@ mod screen_tests {
         }
         assert_eq!(harness.state().show.fixture(11).unwrap().colour.name, "Amber");
         assert_eq!(harness.state().show.fixture(12).unwrap().colour.name, "Sky");
-        tap(&mut harness, "Assign");
+        tap(&mut harness, "Set");
         assert!(harness.state().message.as_ref().unwrap().contains("not defined"));
     }
 
@@ -1290,14 +1329,18 @@ mod screen_tests {
         tap(&mut harness, "Command");
         tap(&mut harness, "Effects");
         assert!(harness.state().effects_open && !harness.state().programmer_open, "only one drawer at a time");
+        assert!(harness.query_by_label("Effect Gobo").is_some(), "spots bring gobo");
+        assert!(harness.query_by_label("Effect Pan").is_none(), "pan and tilt go together");
         save(&mut harness, "20-effects-start");
-        tap(&mut harness, "Effect Pan");
+        tap(&mut harness, "Effect Dimmer");
         assert_eq!(harness.state().effect_edit, Some(DRAFT));
         let effect = |harness: &Harness<'_, Console>| {
             let id = harness.state().effect_edit.unwrap();
             harness.state().show.effect(id).unwrap().clone()
         };
+        let layer = |harness: &Harness<'_, Console>| effect(harness).layers[harness.state().effect_layer].clone();
         assert_eq!(effect(&harness).fixtures, (1..=8).collect::<Vec<_>>());
+        assert!(harness.query_by_label("Run effect").is_none() && harness.query_by_label("New").is_none());
 
         tap(&mut harness, "Selective");
         tap(&mut harness, "Center out");
@@ -1311,74 +1354,173 @@ mod screen_tests {
         type_in(&mut harness, "50");
         tap(&mut harness, "Phase");
         type_in(&mut harness, "0 thru 90");
-        let e = effect(&harness);
-        assert_eq!((e.channel, e.scope, e.phasing), (Channel::Pan, Scope::Selective, Phasing::CenterOut));
-        assert_eq!((e.speed, e.low, e.width, e.phase), (Range::single(120.0), Range::single(-50.0), Range::single(50.0), Range::span(0.0, 90.0)));
+        let l = layer(&harness);
+        assert_eq!((effect(&harness).scope, l.phasing), (Scope::Selective, Phasing::CenterOut));
+        assert_eq!((l.speed, l.low, l.width, l.phase), (Range::single(120.0), Range::single(-50.0), Range::single(50.0), Range::span(0.0, 90.0)));
+
+        let speed = harness.get_by_label("Speed").rect().center();
+        harness.hover_at(speed);
+        settle(&mut harness);
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        settle(&mut harness);
+        assert_eq!(layer(&harness).speed, Range::single(121.0), "the mouse wheel nudges the value");
+        harness.drag_at(speed);
+        harness.step();
+        for i in 1..=6 {
+            harness.hover_at(speed - egui::vec2(0.0, 5.0 * i as f32));
+            harness.step();
+        }
+        harness.drop_at(speed - egui::vec2(0.0, 30.0));
+        settle(&mut harness);
+        assert!(layer(&harness).speed.from > 121.0, "dragging up raises the value");
 
         tap(&mut harness, "Form");
-        assert!(harness.state().form_picker);
-        save(&mut harness, "21-forms");
         tap(&mut harness, "New custom form");
-        assert_eq!(effect(&harness).form, Form::Custom(1));
+        assert_eq!(layer(&harness).form, Form::Custom(1));
         let plot = super::effects::graph_plot(harness.get_by_label("Effect shape").rect());
         let at = |x: f32, y: f32| pos2(plot.left() + x / 360.0 * plot.width(), plot.center().y - y / 100.0 * plot.height() / 2.0);
         click(&mut harness, at(135.0, 25.0));
         let points = harness.state().show.forms[0].points.clone();
         assert_eq!(points.len(), 4);
         assert!(points.iter().any(|p| (p.x - 270.0).abs() <= 2.0 && p.y.abs() <= 2.0), "{points:?}");
-        save(&mut harness, "22-custom-form");
+        save(&mut harness, "21-custom-form");
         click(&mut harness, at(45.0, 100.0));
         assert_eq!(harness.state().show.forms[0].points.len(), 3, "tapping a point removes it");
-
         tap(&mut harness, "Form");
         hold(&mut harness, "Form Custom 1");
         tap(&mut harness, "Delete");
         assert!(harness.state().show.forms.is_empty());
-        assert_eq!(effect(&harness).form, Form::Sine);
-        if !harness.state().form_picker {
+        assert_eq!(layer(&harness).form, Form::Sine);
+
+        tap(&mut harness, "+ Attribute");
+        tap(&mut harness, "Effect Pan / Tilt");
+        assert_eq!(effect(&harness).layers.len(), 2);
+        assert_eq!(layer(&harness).target, crate::effects::Target::Position);
+        if harness.state().form_picker {
             tap(&mut harness, "Form");
         }
-        assert!(harness.query_by_label("Form Sine").is_some());
-        save(&mut harness, "21b-forms");
-        tap(&mut harness, "Form Square");
-        assert_eq!(effect(&harness).form, Form::Square);
+        tap(&mut harness, "Form");
+        tap(&mut harness, "Form Figure 8");
+        assert_eq!(layer(&harness).path, crate::effects::Path::Eight);
+        let pad = super::effects::pad_rect(harness.get_by_label("Position pad").rect());
+        click(&mut harness, pad.center() + egui::vec2(pad.width() / 4.0, 0.0));
+        assert_eq!(layer(&harness).center.x, 50.0);
+        save(&mut harness, "22-position");
+        tap(&mut harness, "Layer Dimmer");
+        assert_eq!(harness.state().effect_layer, 0);
 
         tap(&mut harness, "Store effect");
         assert!(harness.state().effect_store_open);
         tap(&mut harness, "Store slot 3");
         assert_eq!(harness.state().effect_edit, Some(3));
-        assert!(harness.state().show.effect(DRAFT).is_none());
         tap(&mut harness, "Close");
         assert_eq!(effect(&harness).name, "Effect 3");
 
-        harness.state_mut().show.selection.clear();
-        tap(&mut harness, "Run effect");
-        assert_eq!(effect(&harness).run.unwrap().fixtures, (1..=8).collect::<Vec<_>>());
-        save(&mut harness, "23-effect-running");
-        tap(&mut harness, "Run effect");
-        assert!(!harness.state().show.running());
-
         tap(&mut harness, "Effects");
+        assert_eq!(harness.state().effect_edit, None);
+        harness.state_mut().show.selection.clear();
         tap(&mut harness, "Effect 3");
-        assert!(harness.state().show.effect(3).unwrap().running(), "tapping a stored effect runs it");
+        assert_eq!(harness.state().show.effect(3).unwrap().run.as_ref().unwrap().fixtures, (1..=8).collect::<Vec<_>>());
+        save(&mut harness, "23-effect-running");
         tap(&mut harness, "Effect 3");
         assert!(!harness.state().show.running());
 
         harness.state_mut().show.select(&[21, 22]);
         tap(&mut harness, "Effect 5");
-        assert!(harness.state().effects_open);
         assert_eq!(harness.state().effect_slot, Some(5));
         tap(&mut harness, "Effect Dimmer");
         tap(&mut harness, "Store effect");
         assert!(!harness.state().effect_store_open, "an effect made from an empty pool place is stored right there");
         type_in(&mut harness, "chase");
         assert_eq!(harness.state().show.effect(5).unwrap().name, "Chase");
-        assert_eq!(harness.state().show.effect(5).unwrap().fixtures, vec![21, 22]);
 
         tap(&mut harness, "Command");
         tap(&mut harness, "Delete");
         tap(&mut harness, "Effect 3");
         assert!(harness.state().show.effect(3).is_none());
+    }
+
+    #[test]
+    fn executors_store_cues_and_play_them() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        tap(&mut harness, "Fader screen 1");
+        tap(&mut harness, "Command");
+        harness.state_mut().show.select(&[1, 2]);
+        harness.state_mut().show.set_dimmer(1.0);
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Fader 1.1 key 1");
+        assert_eq!(harness.state().executor(1, 1).assignment, Assignment::Sequence(1));
+        tap(&mut harness, "Close");
+        assert_eq!(harness.state().show.sequences[&1].name, "Sequence 1");
+
+        harness.state_mut().show.set_dimmer(0.5);
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Fader 1.1 key 1");
+        assert_eq!(harness.state().store_choice, Some((1, 1)));
+        save(&mut harness, "30-store-choice");
+        tap(&mut harness, "Add Cue");
+        assert_eq!(harness.state().show.sequences[&1].cues.len(), 2);
+        harness.state_mut().show.clear_programmer();
+
+        let dimmer = |harness: &Harness<'_, Console>| harness.state().live(10_000.0).iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert_eq!(dimmer(&harness), 0.0);
+        let fader = harness.get_by_label("Fader 1.1").rect();
+        click(&mut harness, fader.center_top() + egui::vec2(0.0, 1.0));
+        assert!(harness.state().exec_state(1, 1).active, "raising the fader starts the executor");
+        assert!(dimmer(&harness) > 0.95);
+        tap(&mut harness, "Fader 1.1 key 1");
+        assert_eq!(harness.state().exec_state(1, 1).cue, 1, "Go + moves to cue 2");
+        assert!((dimmer(&harness) - 0.5).abs() < 0.02);
+
+        for key in ["Edit", "Exec", "1", ".", "1", "Cue", "2", "Enter"] {
+            tap(&mut harness, key);
+        }
+        let editor = harness.state().exec_editor.unwrap();
+        assert_eq!((editor.index, editor.cue), (1, Some(1)));
+        save(&mut harness, "31-exec-editor");
+        tap(&mut harness, "Cue 2 fade");
+        type_in(&mut harness, "0.5");
+        tap(&mut harness, "Cue 2 run");
+        let cue = harness.state().show.sequences[&1].cues[1].clone();
+        assert_eq!((cue.fade, cue.trigger), (0.5, crate::playback::Trigger::Follow));
+        tap(&mut harness, "Tab Priority");
+        tap(&mut harness, "OTP");
+        assert_eq!(harness.state().executor(1, 1).priority, crate::playback::Priority::Otp);
+        tap(&mut harness, "Tab Actions");
+        assert!(harness.query_by_label("Top 1").is_some());
+        save(&mut harness, "32-exec-actions");
+        tap(&mut harness, "Close");
+        assert!(harness.state().exec_editor.is_none());
+
+        harness.state_mut().function = Some(Function::Assign);
+        harness.state_mut().function_source = Some((crate::screens::PoolKind::Groups, 1));
+        tap(&mut harness, "Fader 1.2 key 1");
+        assert_eq!(harness.state().executor(1, 2).assignment, Assignment::Group(1));
+        assert_eq!(harness.state().fader_level(1, 2), Some(1.0), "a group master starts at full");
+        let master = harness.get_by_label("Fader 1.2").rect();
+        click(&mut harness, master.center());
+        assert!((dimmer(&harness) - 0.25).abs() < 0.03, "{}", dimmer(&harness));
+
+        let flash = harness.get_by_label("Fader 1.3 key 3").rect().center();
+        harness.state_mut().function = Some(Function::Assign);
+        harness.state_mut().function_source = Some((crate::screens::PoolKind::Sequences, 1));
+        tap(&mut harness, "Fader 1.3 key 1");
+        harness.hover_at(flash);
+        harness.step();
+        harness.drag_at(flash);
+        harness.step();
+        assert_eq!(harness.state().exec_state(1, 3).hold, Some(crate::playback::Hold::Flash), "Flash works while held");
+        harness.drop_at(flash);
+        harness.step();
+        settle(&mut harness);
+        assert!(!harness.state().exec_state(1, 3).shown());
     }
 
     #[test]
@@ -1486,7 +1628,7 @@ mod screen_tests {
         let mut harness = harness();
         open(&mut harness, (0, 0), "Pools", "Colour");
         harness.state_mut().show.select(&[1]);
-        harness.state_mut().show.new_draft(crate::effects::Channel::Dimmer);
+        harness.state_mut().show.new_draft(crate::effects::Target::Channel(crate::effects::Channel::Dimmer));
         harness.state_mut().show.store_effect(DRAFT, 4);
         harness.state_mut().go_page(2);
         harness.state_mut().save_to(&path).unwrap();

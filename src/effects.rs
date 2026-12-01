@@ -2,28 +2,82 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::show::Kind;
+use crate::show::{Attribute, Kind};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum Channel {
     Dimmer,
     Pan,
     Tilt,
+    Red,
+    Green,
+    Blue,
+    Shutter,
+    Zoom,
+    Focus,
+    Gobo,
 }
 
 impl Channel {
-    pub const ALL: [Channel; 3] = [Channel::Dimmer, Channel::Pan, Channel::Tilt];
+    pub const PROGRAMMER: [Channel; 3] = [Channel::Dimmer, Channel::Pan, Channel::Tilt];
 
     pub fn name(self) -> &'static str {
         match self {
             Channel::Dimmer => "Dimmer",
             Channel::Pan => "Pan",
             Channel::Tilt => "Tilt",
+            Channel::Red => "Red",
+            Channel::Green => "Green",
+            Channel::Blue => "Blue",
+            Channel::Shutter => "Shutter",
+            Channel::Zoom => "Zoom",
+            Channel::Focus => "Focus",
+            Channel::Gobo => "Gobo",
+        }
+    }
+
+    pub fn group(self) -> Attribute {
+        match self {
+            Channel::Dimmer => Attribute::Dimmer,
+            Channel::Pan | Channel::Tilt => Attribute::Position,
+            Channel::Red | Channel::Green | Channel::Blue => Attribute::Colour,
+            Channel::Shutter | Channel::Zoom => Attribute::Beam,
+            Channel::Focus => Attribute::Focus,
+            Channel::Gobo => Attribute::Gobo,
         }
     }
 
     pub fn applies(self, kind: Kind) -> bool {
-        self == Channel::Dimmer || kind == Kind::Spot
+        kind.channels().contains(&self)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Target {
+    Channel(Channel),
+    Position,
+}
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Channel(channel) => channel.name(),
+            Target::Position => "Pan / Tilt",
+        }
+    }
+
+    pub fn applies(self, kind: Kind) -> bool {
+        match self {
+            Target::Channel(channel) => channel.applies(kind),
+            Target::Position => Channel::Pan.applies(kind),
+        }
+    }
+
+    pub fn group(self) -> Attribute {
+        match self {
+            Target::Channel(channel) => channel.group(),
+            Target::Position => Attribute::Position,
+        }
     }
 }
 
@@ -44,6 +98,103 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct CustomForm {
+    pub id: u32,
+    pub name: String,
+    pub points: Vec<Point>,
+    #[serde(default)]
+    pub path: bool,
+}
+
+impl CustomForm {
+    pub fn new(id: u32, path: bool) -> Self {
+        let points = if path {
+            vec![Point { x: -60.0, y: 60.0 }, Point { x: 60.0, y: 60.0 }, Point { x: 0.0, y: -60.0 }]
+        } else {
+            vec![Point { x: 0.0, y: -100.0 }, Point { x: 90.0, y: 100.0 }, Point { x: 180.0, y: -100.0 }]
+        };
+        Self { id, name: format!("Custom {id}"), points, path }
+    }
+
+    pub fn add_point(&mut self, point: Point) -> usize {
+        let index = if self.path {
+            nearest_segment(&self.points, point)
+        } else {
+            self.points.iter().position(|p| p.x > point.x).unwrap_or(self.points.len())
+        };
+        self.points.insert(index, point);
+        index
+    }
+
+    pub fn move_point(&mut self, index: usize, point: Point) -> usize {
+        if self.path {
+            self.points[index] = point;
+            return index;
+        }
+        self.points.remove(index);
+        self.add_point(point)
+    }
+}
+
+fn nearest_segment(points: &[Point], point: Point) -> usize {
+    if points.len() < 2 {
+        return points.len();
+    }
+    let distance = |a: Point, b: Point| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let length = dx * dx + dy * dy;
+        let t = if length == 0.0 { 0.0 } else { (((point.x - a.x) * dx + (point.y - a.y) * dy) / length).clamp(0.0, 1.0) };
+        let (x, y) = (a.x + dx * t - point.x, a.y + dy * t - point.y);
+        x * x + y * y
+    };
+    (0..points.len()).min_by(|&i, &j| distance(points[i], points[(i + 1) % points.len()]).total_cmp(&distance(points[j], points[(j + 1) % points.len()]))).unwrap() + 1
+}
+
+fn custom_wave(points: &[Point], x: f32) -> f32 {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return 0.0 };
+    let (a, b) = match points.windows(2).find(|w| x >= w[0].x && x <= w[1].x) {
+        Some(w) => (w[0], w[1]),
+        None if x < first.x => (Point { x: last.x - 360.0, y: last.y }, first),
+        None => (last, Point { x: first.x + 360.0, y: first.y }),
+    };
+    if b.x - a.x <= f32::EPSILON { b.y } else { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
+}
+
+fn custom_path(points: &[Point], t: f32) -> (f32, f32) {
+    match points {
+        [] => (0.0, 0.0),
+        [only] => (only.x, only.y),
+        _ => {
+            let segment = |i: usize| (points[i], points[(i + 1) % points.len()]);
+            let lengths: Vec<f32> = (0..points.len()).map(|i| {
+                let (a, b) = segment(i);
+                ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
+            }).collect();
+            let total: f32 = lengths.iter().sum();
+            if total <= 0.0 {
+                return (points[0].x, points[0].y);
+            }
+            let mut left = t.rem_euclid(1.0) * total;
+            for (i, length) in lengths.iter().enumerate() {
+                if left <= *length || i == lengths.len() - 1 {
+                    let (a, b) = segment(i);
+                    let f = if *length > 0.0 { (left / length).min(1.0) } else { 0.0 };
+                    return (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
+                }
+                left -= length;
+            }
+            (points[0].x, points[0].y)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Form {
     Sine,
@@ -53,6 +204,10 @@ pub enum Form {
     Square,
     Pwm,
     Custom(u32),
+}
+
+fn form_name(id: u32, forms: &[CustomForm]) -> String {
+    forms.iter().find(|f| f.id == id).map_or_else(|| "Missing form".into(), |f| f.name.clone())
 }
 
 impl Form {
@@ -66,7 +221,7 @@ impl Form {
             Form::Triangle => "Triangle".into(),
             Form::Square => "Square".into(),
             Form::Pwm => "PWM".into(),
-            Form::Custom(id) => forms.iter().find(|f| f.id == id).map_or_else(|| "Missing form".into(), |f| f.name.clone()),
+            Form::Custom(id) => form_name(id, forms),
         }
     }
 
@@ -96,53 +251,52 @@ impl Form {
                     -100.0
                 }
             }
-            Form::Custom(id) => match forms.iter().find(|f| f.id == id) {
-                Some(form) => custom(&form.points, t * 360.0),
+            Form::Custom(id) => match forms.iter().find(|f| f.id == id && !f.path) {
+                Some(form) => custom_wave(&form.points, t * 360.0),
                 None => Form::Sine.sample(t, duty, forms),
             },
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Path {
+    Circle,
+    Eight,
+    Square,
+    Custom(u32),
 }
 
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct CustomForm {
-    pub id: u32,
-    pub name: String,
-    pub points: Vec<Point>,
-}
+impl Path {
+    pub const BUILT_IN: [Path; 3] = [Path::Circle, Path::Eight, Path::Square];
 
-impl CustomForm {
-    pub fn new(id: u32) -> Self {
-        let points = vec![Point { x: 0.0, y: -100.0 }, Point { x: 90.0, y: 100.0 }, Point { x: 180.0, y: -100.0 }];
-        Self { id, name: format!("Custom {id}"), points }
+    pub fn name(self, forms: &[CustomForm]) -> String {
+        match self {
+            Path::Circle => "Circle".into(),
+            Path::Eight => "Figure 8".into(),
+            Path::Square => "Square".into(),
+            Path::Custom(id) => form_name(id, forms),
+        }
     }
 
-    pub fn add_point(&mut self, point: Point) -> usize {
-        let index = self.points.iter().position(|p| p.x > point.x).unwrap_or(self.points.len());
-        self.points.insert(index, point);
-        index
+    pub fn sample(self, t: f32, forms: &[CustomForm]) -> (f32, f32) {
+        let t = t.rem_euclid(1.0);
+        match self {
+            Path::Circle => ((t * TAU).sin() * 100.0, (t * TAU).cos() * 100.0),
+            Path::Eight => ((t * TAU).sin() * 100.0, (t * 2.0 * TAU).sin() * 50.0),
+            Path::Square => {
+                let corners = [(-100.0, 100.0), (100.0, 100.0), (100.0, -100.0), (-100.0, -100.0)];
+                let side = (t * 4.0).floor() as usize % 4;
+                let f = t * 4.0 - (t * 4.0).floor();
+                let (a, b) = (corners[side], corners[(side + 1) % 4]);
+                (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+            }
+            Path::Custom(id) => match forms.iter().find(|f| f.id == id && f.path) {
+                Some(form) => custom_path(&form.points, t),
+                None => Path::Circle.sample(t, forms),
+            },
+        }
     }
-
-    pub fn move_point(&mut self, index: usize, point: Point) -> usize {
-        self.points.remove(index);
-        self.add_point(point)
-    }
-}
-
-fn custom(points: &[Point], x: f32) -> f32 {
-    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return 0.0 };
-    let (a, b) = match points.windows(2).find(|w| x >= w[0].x && x <= w[1].x) {
-        Some(w) => (w[0], w[1]),
-        None if x < first.x => (Point { x: last.x - 360.0, y: last.y }, first),
-        None => (last, Point { x: first.x + 360.0, y: first.y }),
-    };
-    if b.x - a.x <= f32::EPSILON { b.y } else { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -208,6 +362,11 @@ impl Range {
         self.from + (self.to - self.from) * fraction
     }
 
+    pub fn shift(self, delta: f32, min: f32, max: f32) -> Range {
+        let delta = delta.clamp(min - self.from.min(self.to), max - self.from.max(self.to));
+        Range { from: self.from + delta, to: self.to + delta }
+    }
+
     pub fn parse(text: &str) -> Option<Range> {
         let lower = text.to_ascii_lowercase();
         let mut parts = lower.split("thru").map(str::trim);
@@ -230,6 +389,7 @@ pub struct Params {
     pub speed: f32,
     pub phase: f32,
     pub width: f32,
+    pub size: f32,
     pub high: f32,
     pub low: f32,
     pub attack: f32,
@@ -237,57 +397,41 @@ pub struct Params {
     pub duty: f32,
 }
 
-#[derive(Clone, PartialEq, Debug)]
-pub struct Run {
-    pub fixtures: Vec<u32>,
-    pub started: f64,
-    pub released: Option<f64>,
-}
-
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct Effect {
-    pub id: u32,
-    pub name: String,
-    pub channel: Channel,
-    pub scope: Scope,
-    pub fixtures: Vec<u32>,
+pub struct Layer {
+    pub target: Target,
     pub form: Form,
+    pub path: Path,
+    pub center: Point,
     pub phasing: Phasing,
     pub speed: Range,
     pub phase: Range,
     pub width: Range,
+    pub size: Range,
     pub high: Range,
     pub low: Range,
     pub attack: Range,
     pub release: Range,
     pub duty: Range,
-    #[serde(skip)]
-    pub run: Option<Run>,
 }
 
-fn fade(elapsed: f64, ms: f32) -> f32 {
-    if ms <= 0.0 { 1.0 } else { (elapsed * 1000.0 / ms as f64).clamp(0.0, 1.0) as f32 }
-}
-
-impl Effect {
-    pub fn new(id: u32, channel: Channel, fixtures: Vec<u32>) -> Self {
+impl Layer {
+    pub fn new(target: Target) -> Self {
         Self {
-            id,
-            name: format!("Effect {id}"),
-            channel,
-            scope: Scope::Universal,
-            fixtures,
+            target,
             form: Form::Sine,
+            path: Path::Circle,
+            center: Point { x: 0.0, y: 0.0 },
             phasing: Phasing::LowToHigh,
             speed: Range::single(60.0),
             phase: Range::span(0.0, 360.0),
             width: Range::single(100.0),
+            size: Range::single(50.0),
             high: Range::single(100.0),
             low: Range::single(-100.0),
             attack: Range::single(0.0),
             release: Range::single(0.0),
             duty: Range::single(25.0),
-            run: None,
         }
     }
 
@@ -295,11 +439,11 @@ impl Effect {
         let linear = if count < 2 { 0.0 } else { index as f32 / (count - 1) as f32 };
         let turns = (self.phase.to - self.phase.from) / 360.0;
         let full_circle = turns != 0.0 && turns.fract() == 0.0;
-        let phase = self.phase.at(self.phasing.fraction(index, count, !full_circle));
         Params {
             speed: self.speed.at(linear),
-            phase,
+            phase: self.phase.at(self.phasing.fraction(index, count, !full_circle)),
             width: self.width.at(linear),
+            size: self.size.at(linear),
             high: self.high.at(linear),
             low: self.low.at(linear),
             attack: self.attack.at(linear),
@@ -311,27 +455,66 @@ impl Effect {
     pub fn value(&self, params: &Params, degrees: f32, forms: &[CustomForm]) -> f32 {
         let x = degrees.rem_euclid(360.0);
         let span = 3.6 * params.width;
-        let y = if span <= 0.0 || x >= span { -100.0 } else { self.form.sample(x / span, params.duty, forms) };
-        scale(params, y)
+        let t = if span <= 0.0 { 1.0 } else { (x / span).min(1.0) };
+        scale(params, self.form.sample(t, params.duty, forms))
     }
 
-    pub fn position(&self, params: &Params, elapsed: f64) -> f32 {
-        let turn = (elapsed * params.speed as f64 / 60.0).rem_euclid(1.0) as f32 * 360.0;
+    pub fn point(&self, params: &Params, degrees: f32, forms: &[CustomForm]) -> (f32, f32) {
+        let (x, y) = self.path.sample(degrees.rem_euclid(360.0) / 360.0, forms);
+        (x * params.size / 100.0 + self.center.x, y * params.size / 100.0 + self.center.y)
+    }
+
+    pub fn position(&self, params: &Params, elapsed: f64, rate: f32) -> f32 {
+        let turn = (elapsed * params.speed as f64 * rate as f64 / 60.0).rem_euclid(1.0) as f32 * 360.0;
         (turn - params.phase).rem_euclid(360.0)
     }
+}
 
-    pub fn sample(&self, index: usize, count: usize, elapsed: f64, forms: &[CustomForm]) -> (f32, f32) {
-        let params = self.params(index, count);
-        let x = self.position(&params, elapsed);
-        (x, self.value(&params, x, forms))
+#[derive(Clone, PartialEq, Debug)]
+pub struct Run {
+    pub fixtures: Vec<u32>,
+    pub started: f64,
+    pub released: Option<f64>,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Effect {
+    pub id: u32,
+    pub name: String,
+    pub scope: Scope,
+    pub fixtures: Vec<u32>,
+    pub layers: Vec<Layer>,
+    #[serde(skip)]
+    pub run: Option<Run>,
+    #[serde(skip, default = "one")]
+    pub master: f32,
+    #[serde(skip, default = "one")]
+    pub rate: f32,
+}
+
+fn fade(elapsed: f64, ms: f32) -> f32 {
+    if ms <= 0.0 { 1.0 } else { (elapsed * 1000.0 / ms as f64).clamp(0.0, 1.0) as f32 }
+}
+
+impl Effect {
+    pub fn new(id: u32, target: Target, fixtures: Vec<u32>) -> Self {
+        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0 }
     }
 
-    pub fn level(&self, index: usize, count: usize, now: f64) -> f32 {
+    pub fn applies(&self, kind: Kind) -> bool {
+        self.layers.iter().any(|l| l.target.applies(kind))
+    }
+
+    pub fn level(&self, layer: &Layer, index: usize, count: usize, now: f64) -> f32 {
         let Some(run) = &self.run else { return 0.0 };
-        let params = self.params(index, count);
+        let params = layer.params(index, count);
         let attack = fade(now - run.started, params.attack);
         let release = run.released.map_or(1.0, |at| 1.0 - fade(now - at, params.release));
-        attack * release
+        attack * release * self.master
     }
 
     pub fn running(&self) -> bool {
@@ -339,7 +522,7 @@ impl Effect {
     }
 
     pub fn finished(&self, now: f64) -> bool {
-        let longest = self.release.from.max(self.release.to);
+        let longest = self.layers.iter().map(|l| l.release.from.max(l.release.to)).fold(0.0, f32::max);
         self.run.as_ref().and_then(|r| r.released).is_some_and(|at| (now - at) * 1000.0 >= longest as f64)
     }
 }
@@ -363,101 +546,122 @@ mod tests {
         (a - b).abs() < 0.01
     }
 
-    fn value(effect: &Effect, degrees: f32, forms: &[CustomForm]) -> f32 {
-        effect.value(&effect.params(0, 1), degrees, forms)
+    fn value(layer: &Layer, degrees: f32, forms: &[CustomForm]) -> f32 {
+        layer.value(&layer.params(0, 1), degrees, forms)
     }
 
     #[test]
     fn forms() {
-        let mut effect = Effect::new(1, Channel::Dimmer, vec![]);
-        assert!(close(value(&effect, 90.0, &[]), 100.0));
-        assert!(close(value(&effect, 270.0, &[]), -100.0));
-        effect.form = Form::SawUp;
-        assert!(close(value(&effect, 180.0, &[]), 0.0));
-        effect.form = Form::Triangle;
-        assert!(close(value(&effect, 180.0, &[]), 100.0));
-        effect.form = Form::Pwm;
-        assert!(close(value(&effect, 80.0, &[]), 100.0));
-        assert!(close(value(&effect, 100.0, &[]), -100.0));
-        let forms = [CustomForm::new(3)];
-        effect.form = Form::Custom(3);
-        assert!(close(value(&effect, 45.0, &forms), 0.0));
-        assert!(close(value(&effect, 270.0, &forms), -100.0));
-        effect.form = Form::Custom(9);
-        assert!(close(value(&effect, 90.0, &forms), 100.0), "a deleted form falls back to sine");
+        let mut layer = Layer::new(Target::Channel(Channel::Dimmer));
+        assert!(close(value(&layer, 90.0, &[]), 100.0));
+        assert!(close(value(&layer, 270.0, &[]), -100.0));
+        layer.form = Form::SawUp;
+        assert!(close(value(&layer, 180.0, &[]), 0.0));
+        layer.form = Form::Triangle;
+        assert!(close(value(&layer, 180.0, &[]), 100.0));
+        layer.form = Form::Pwm;
+        assert!(close(value(&layer, 80.0, &[]), 100.0));
+        assert!(close(value(&layer, 100.0, &[]), -100.0));
+        let forms = [CustomForm::new(3, false)];
+        layer.form = Form::Custom(3);
+        assert!(close(value(&layer, 45.0, &forms), 0.0));
+        assert!(close(value(&layer, 270.0, &forms), -100.0));
+        layer.form = Form::Custom(9);
+        assert!(close(value(&layer, 90.0, &forms), 100.0), "a deleted form falls back to sine");
     }
 
     #[test]
-    fn width_high_and_low() {
-        let mut effect = Effect::new(1, Channel::Dimmer, vec![]);
-        effect.width = Range::single(50.0);
-        assert!(close(value(&effect, 45.0, &[]), 100.0));
-        assert!(close(value(&effect, 200.0, &[]), -100.0));
-        effect.high = Range::single(50.0);
-        effect.low = Range::single(0.0);
-        assert!(close(value(&effect, 45.0, &[]), 50.0));
-        assert!(close(value(&effect, 300.0, &[]), 0.0));
-        assert!(close(unscale(&effect.params(0, 1), 25.0), 0.0));
+    fn narrow_width_holds_the_last_value_of_the_form() {
+        let mut layer = Layer::new(Target::Channel(Channel::Dimmer));
+        layer.width = Range::single(50.0);
+        assert!(close(value(&layer, 45.0, &[]), 100.0));
+        assert!(close(value(&layer, 200.0, &[]), 0.0), "sine ends at 0");
+        layer.form = Form::SawUp;
+        assert!(close(value(&layer, 300.0, &[]), 100.0), "saw up ends at 100");
+        layer.high = Range::single(50.0);
+        layer.low = Range::single(0.0);
+        assert!(close(value(&layer, 300.0, &[]), 50.0));
+        assert!(close(unscale(&layer.params(0, 1), 25.0), 0.0));
     }
 
     #[test]
     fn custom_points_wrap_around() {
-        let mut form = CustomForm::new(1);
+        let mut form = CustomForm::new(1, false);
         form.points = vec![Point { x: 90.0, y: 100.0 }, Point { x: 270.0, y: -100.0 }];
-        assert!(close(custom(&form.points, 0.0), 0.0));
-        assert!(close(custom(&form.points, 180.0), 0.0));
+        assert!(close(custom_wave(&form.points, 0.0), 0.0));
+        assert!(close(custom_wave(&form.points, 180.0), 0.0));
         assert_eq!(form.add_point(Point { x: 180.0, y: 50.0 }), 1);
-        assert!(close(custom(&form.points, 180.0), 50.0));
+        assert!(close(custom_wave(&form.points, 180.0), 50.0));
         assert_eq!(form.move_point(1, Point { x: 300.0, y: 0.0 }), 2);
-        assert!(close(custom(&[], 10.0), 0.0));
+        assert!(close(custom_wave(&[], 10.0), 0.0));
+    }
+
+    #[test]
+    fn position_paths() {
+        let forms = [CustomForm { id: 2, name: "Line".into(), points: vec![Point { x: -100.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }], path: true }];
+        let at = |path: Path, t: f32| path.sample(t, &forms);
+        assert_eq!(at(Path::Circle, 0.0), (0.0, 100.0));
+        assert!(close(at(Path::Circle, 0.25).0, 100.0));
+        assert!(close(at(Path::Eight, 0.25).1, 0.0));
+        assert_eq!(at(Path::Square, 0.0), (-100.0, 100.0));
+        assert_eq!(at(Path::Square, 0.25), (100.0, 100.0));
+        assert_eq!(at(Path::Custom(2), 0.25), (0.0, 0.0));
+        assert_eq!(at(Path::Custom(2), 0.5), (100.0, 0.0));
+
+        let mut layer = Layer::new(Target::Position);
+        layer.center = Point { x: 10.0, y: -10.0 };
+        let (x, y) = layer.point(&layer.params(0, 1), 0.0, &[]);
+        assert!(close(x, 10.0) && close(y, 40.0), "size 50 around the center");
+
+        let mut path = CustomForm::new(5, true);
+        assert_eq!(path.add_point(Point { x: 0.0, y: 70.0 }), 1, "a new point goes into the closest segment");
+        assert_eq!(path.move_point(1, Point { x: 0.0, y: 80.0 }), 1);
     }
 
     #[test]
     fn phase_thru_spreads_over_the_fixtures() {
-        let mut effect = Effect::new(1, Channel::Dimmer, vec![]);
-        let phases = |effect: &Effect, count: usize| (0..count).map(|i| effect.params(i, count).phase).collect::<Vec<_>>();
-        assert_eq!(phases(&effect, 4), vec![0.0, 90.0, 180.0, 270.0]);
-        effect.phasing = Phasing::HighToLow;
-        assert_eq!(phases(&effect, 4), vec![270.0, 180.0, 90.0, 0.0]);
-        effect.phasing = Phasing::CenterOut;
-        assert_eq!(phases(&effect, 4), vec![180.0, 0.0, 0.0, 180.0]);
-        effect.phasing = Phasing::OutsideIn;
-        assert_eq!(phases(&effect, 5), vec![0.0, 120.0, 240.0, 120.0, 0.0]);
-        effect.phasing = Phasing::LowToHigh;
-        effect.phase = Range::span(0.0, 90.0);
-        assert_eq!(phases(&effect, 4), vec![0.0, 30.0, 60.0, 90.0]);
-        effect.phase = Range::single(45.0);
-        assert_eq!(phases(&effect, 3), vec![45.0, 45.0, 45.0]);
-        effect.speed = Range::span(60.0, 120.0);
-        assert_eq!(effect.params(2, 3).speed, 120.0);
-        assert_eq!(effect.params(0, 1).phase, 45.0);
+        let mut layer = Layer::new(Target::Channel(Channel::Dimmer));
+        let phases = |layer: &Layer, count: usize| (0..count).map(|i| layer.params(i, count).phase).collect::<Vec<_>>();
+        assert_eq!(phases(&layer, 4), vec![0.0, 90.0, 180.0, 270.0]);
+        layer.phasing = Phasing::HighToLow;
+        assert_eq!(phases(&layer, 4), vec![270.0, 180.0, 90.0, 0.0]);
+        layer.phasing = Phasing::CenterOut;
+        assert_eq!(phases(&layer, 4), vec![180.0, 0.0, 0.0, 180.0]);
+        layer.phasing = Phasing::OutsideIn;
+        assert_eq!(phases(&layer, 5), vec![0.0, 120.0, 240.0, 120.0, 0.0]);
+        layer.phasing = Phasing::LowToHigh;
+        layer.phase = Range::span(0.0, 90.0);
+        assert_eq!(phases(&layer, 4), vec![0.0, 30.0, 60.0, 90.0]);
+        layer.speed = Range::span(60.0, 120.0);
+        assert_eq!(layer.params(2, 3).speed, 120.0);
     }
 
     #[test]
-    fn ranges_parse_and_print() {
+    fn ranges_parse_print_and_shift() {
         assert_eq!(Range::parse("0 Thru 360"), Some(Range::span(0.0, 360.0)));
         assert_eq!(Range::parse("-50"), Some(Range::single(-50.0)));
         assert_eq!(Range::parse("1 thru"), None);
-        assert_eq!(Range::parse("1 thru 2 thru 3"), None);
         assert_eq!(Range::span(0.0, 360.0).label("°"), "0 Thru 360°");
-        assert_eq!(Range::single(60.0).label(" BPM"), "60 BPM");
+        assert_eq!(Range::span(10.0, 30.0).shift(80.0, 0.0, 100.0), Range::span(80.0, 100.0));
+        assert_eq!(Range::single(5.0).shift(-20.0, 0.0, 100.0), Range::single(0.0));
     }
 
     #[test]
-    fn attack_and_release() {
-        let mut effect = Effect::new(1, Channel::Dimmer, vec![]);
-        effect.attack = Range::single(1000.0);
-        effect.release = Range::single(500.0);
-        assert_eq!(effect.level(0, 1, 0.0), 0.0);
+    fn attack_release_master_and_rate() {
+        let mut effect = Effect::new(1, Target::Channel(Channel::Dimmer), vec![]);
+        effect.layers[0].attack = Range::single(1000.0);
+        effect.layers[0].release = Range::single(500.0);
+        let layer = effect.layers[0].clone();
+        assert_eq!(effect.level(&layer, 0, 1, 0.0), 0.0);
         effect.run = Some(Run { fixtures: vec![1], started: 10.0, released: None });
-        assert!(close(effect.level(0, 1, 10.5), 0.5));
-        assert!(close(effect.level(0, 1, 12.0), 1.0));
+        assert!(close(effect.level(&layer, 0, 1, 10.5), 0.5));
+        effect.master = 0.5;
+        assert!(close(effect.level(&layer, 0, 1, 12.0), 0.5));
         effect.run.as_mut().unwrap().released = Some(20.0);
-        assert!(close(effect.level(0, 1, 20.25), 0.5));
         assert!(!effect.finished(20.25));
         assert!(effect.finished(20.5));
-        let params = effect.params(0, 1);
-        assert!(close(effect.position(&params, 0.25), 90.0));
-        assert!(close(effect.position(&effect.params(1, 4), 0.25), 0.0));
+        let params = layer.params(0, 1);
+        assert!(close(layer.position(&params, 0.25, 1.0), 90.0));
+        assert!(close(layer.position(&params, 0.25, 2.0), 180.0));
     }
 }

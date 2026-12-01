@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use egui::{Color32, Pos2, pos2};
 use serde::{Deserialize, Serialize};
 
-use crate::effects::{Channel, CustomForm, Effect, Run, Scope};
+use crate::effects::{Channel, CustomForm, Effect, Form, Path, Run, Scope, Target};
+use crate::playback::{Contribution, FaderMode, Priority, Sequence, Values};
 
 pub const UNIVERSE_SIZE: u16 = 512;
 
@@ -30,6 +31,25 @@ impl Kind {
             Kind::Spot => "Spot",
             Kind::Wash => "Wash",
             Kind::Blinder => "Blinder",
+        }
+    }
+
+    pub fn channels(self) -> &'static [Channel] {
+        match self {
+            Kind::Spot => &[
+                Channel::Dimmer,
+                Channel::Pan,
+                Channel::Tilt,
+                Channel::Red,
+                Channel::Green,
+                Channel::Blue,
+                Channel::Shutter,
+                Channel::Zoom,
+                Channel::Focus,
+                Channel::Gobo,
+            ],
+            Kind::Wash => &[Channel::Dimmer, Channel::Red, Channel::Green, Channel::Blue, Channel::Shutter, Channel::Zoom],
+            Kind::Blinder => &[Channel::Dimmer],
         }
     }
 
@@ -174,6 +194,7 @@ impl Fixture {
             Channel::Dimmer => self.dimmer,
             Channel::Pan => self.pan,
             Channel::Tilt => self.tilt,
+            _ => 0.0,
         }
     }
 }
@@ -217,10 +238,65 @@ pub struct Show {
     pub views: BTreeMap<u16, StageView>,
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
+    #[serde(default)]
+    pub sequences: BTreeMap<u32, Sequence>,
+    #[serde(skip)]
+    pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
     pub highlight: bool,
     #[serde(skip)]
-    pub blind: Option<Vec<Fixture>>,
+    pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Touched {
+    pub dimmer: bool,
+    pub position: bool,
+    pub colour: bool,
+}
+
+fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
+    let mix = |from: f32, to: f32| from + (to - from) * level;
+    match mode {
+        FaderMode::Crossfade => {
+            if let Some(dimmer) = values.dimmer {
+                look.dimmer = dimmer * level;
+            }
+            if level > 0.0 {
+                look.pan = values.pan.unwrap_or(look.pan);
+                look.tilt = values.tilt.unwrap_or(look.tilt);
+                if let Some(colour) = &values.colour {
+                    look.colour = colour.rgb;
+                }
+            }
+        }
+        FaderMode::Temp => {
+            look.dimmer = values.dimmer.map_or(look.dimmer, |d| mix(look.dimmer, d));
+            look.pan = values.pan.map_or(look.pan, |p| mix(look.pan, p));
+            look.tilt = values.tilt.map_or(look.tilt, |t| mix(look.tilt, t));
+            if let Some(colour) = &values.colour {
+                let channel = |a: u8, b: u8| mix(a as f32, b as f32).round() as u8;
+                let (a, b) = (look.colour, colour.rgb);
+                look.colour = Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()));
+            }
+        }
+    }
+}
+
+fn programmer_values(fixtures: &[Fixture], touched: &BTreeMap<u32, Touched>) -> BTreeMap<u32, Values> {
+    fixtures
+        .iter()
+        .filter_map(|f| {
+            let t = touched.get(&f.id)?;
+            let values = Values {
+                dimmer: t.dimmer.then_some(f.dimmer),
+                pan: (t.position && f.kind == Kind::Spot).then_some(f.pan),
+                tilt: (t.position && f.kind == Kind::Spot).then_some(f.tilt),
+                colour: t.colour.then(|| f.colour.clone()),
+            };
+            (!values.is_empty()).then_some((f.id, values))
+        })
+        .collect()
 }
 
 pub const DRAFT: u32 = 0;
@@ -258,6 +334,7 @@ pub struct Look {
     pub pan: f32,
     pub tilt: f32,
     pub colour: Color32,
+    pub zoom: f32,
     pub stage: Pos2,
 }
 
@@ -339,9 +416,14 @@ impl Show {
             forms: Vec::new(),
             views,
             history: Vec::new(),
+            sequences: BTreeMap::new(),
+            programmer: BTreeMap::new(),
             highlight: false,
             blind: None,
         };
+        for fixture in &show.fixtures {
+            show.programmer.insert(fixture.id, Touched { dimmer: true, position: false, colour: true });
+        }
         show.normalize();
         show
     }
@@ -351,6 +433,7 @@ impl Show {
         show.name = name.into();
         show.groups.clear();
         show.fixtures.clear();
+        show.programmer.clear();
         for pool in &mut show.pools {
             pool.presets.clear();
         }
@@ -560,18 +643,49 @@ impl Show {
 
     pub fn set_channel(&mut self, channel: Channel, level: f32) -> usize {
         let level = level.clamp(0.0, 1.0);
-        self.selected_mut()
+        let changed: Vec<u32> = self
+            .selected_mut()
             .filter(|f| channel.applies(f.kind))
-            .map(|f| match channel {
-                Channel::Dimmer => f.dimmer = level,
-                Channel::Pan => f.pan = level,
-                Channel::Tilt => f.tilt = level,
+            .filter_map(|f| {
+                match channel {
+                    Channel::Dimmer => f.dimmer = level,
+                    Channel::Pan => f.pan = level,
+                    Channel::Tilt => f.tilt = level,
+                    _ => return None,
+                }
+                Some(f.id)
             })
-            .count()
+            .collect();
+        for id in &changed {
+            self.touch(*id, channel == Channel::Dimmer, channel != Channel::Dimmer, false);
+        }
+        changed.len()
+    }
+
+    fn touch(&mut self, id: u32, dimmer: bool, position: bool, colour: bool) {
+        let touched = self.programmer.entry(id).or_default();
+        touched.dimmer |= dimmer;
+        touched.position |= position;
+        touched.colour |= colour;
+    }
+
+    pub fn programmer_values(&self) -> BTreeMap<u32, Values> {
+        programmer_values(&self.fixtures, &self.programmer)
+    }
+
+    pub fn clear_programmer(&mut self) {
+        self.programmer.clear();
     }
 
     pub fn set_blind(&mut self, on: bool) {
-        self.blind = on.then(|| self.fixtures.clone());
+        self.blind = on.then(|| (self.fixtures.clone(), self.programmer.clone()));
+    }
+
+    pub fn new_sequence(&mut self, name: Option<String>) -> u32 {
+        let id = self.sequences.keys().max().copied().unwrap_or(0) + 1;
+        let name = name.unwrap_or_else(|| format!("Sequence {id}"));
+        self.sequences.insert(id, Sequence { id, name, cues: Vec::new() });
+        id
     }
 
     pub fn group_members(&self, group: u32) -> Vec<u32> {
@@ -586,9 +700,24 @@ impl Show {
         self.effects.iter_mut().find(|e| e.id == id)
     }
 
-    pub fn new_draft(&mut self, channel: Channel) {
+    pub fn available_targets(&self) -> Vec<Target> {
+        let mut channels: Vec<Channel> = self.fixtures.iter().flat_map(|f| f.kind.channels().iter().copied()).collect();
+        channels.sort();
+        channels.dedup();
+        let mut targets = Vec::new();
+        for channel in channels {
+            match channel {
+                Channel::Pan => targets.push(Target::Position),
+                Channel::Tilt => {}
+                _ => targets.push(Target::Channel(channel)),
+            }
+        }
+        targets
+    }
+
+    pub fn new_draft(&mut self, target: Target) {
         self.effects.retain(|e| e.id != DRAFT);
-        let mut draft = Effect::new(DRAFT, channel, self.selection.clone());
+        let mut draft = Effect::new(DRAFT, target, self.selection.clone());
         draft.name = "New effect".into();
         self.effects.push(draft);
     }
@@ -647,17 +776,20 @@ impl Show {
         self.effects.retain(|e| e.id != id);
     }
 
-    pub fn add_form(&mut self) -> u32 {
+    pub fn add_form(&mut self, path: bool) -> u32 {
         let id = self.forms.iter().map(|f| f.id).max().unwrap_or(0) + 1;
-        self.forms.push(CustomForm::new(id));
+        self.forms.push(CustomForm::new(id, path));
         id
     }
 
     pub fn remove_form(&mut self, id: u32) {
         self.forms.retain(|f| f.id != id);
-        for effect in &mut self.effects {
-            if effect.form == crate::effects::Form::Custom(id) {
-                effect.form = crate::effects::Form::Sine;
+        for layer in self.effects.iter_mut().flat_map(|e| e.layers.iter_mut()) {
+            if layer.form == Form::Custom(id) {
+                layer.form = Form::Sine;
+            }
+            if layer.path == Path::Custom(id) {
+                layer.path = Path::Circle;
             }
         }
     }
@@ -668,7 +800,7 @@ impl Show {
 
     pub fn effect_targets(&self, id: u32) -> Vec<u32> {
         let Some(effect) = self.effect(id) else { return Vec::new() };
-        let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.channel.applies(f.kind));
+        let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.applies(f.kind));
         match effect.scope {
             Scope::Universal => {
                 let picked: Vec<u32> = self.selection.iter().copied().filter(fits).collect();
@@ -682,7 +814,7 @@ impl Show {
         let fixtures = self.effect_targets(id);
         let effect = self.effect_mut(id).ok_or("Unknown effect")?;
         if fixtures.is_empty() {
-            return Err(format!("No fixtures with {} for {}", effect.channel.name(), effect.name));
+            return Err(format!("No fixtures fit {}", effect.name));
         }
         let count = fixtures.len();
         effect.run = Some(Run { fixtures, started: now, released: None });
@@ -724,28 +856,85 @@ impl Show {
         }
     }
 
+    #[cfg(test)]
     pub fn live(&self, now: f64) -> Vec<Look> {
-        let base = self.blind.as_ref().unwrap_or(&self.fixtures);
+        self.live_with(now, &[], &[])
+    }
+
+    pub fn live_with(&self, now: f64, layers: &[Contribution], masters: &[(Vec<u32>, f32)]) -> Vec<Look> {
+        let (base, touched) = match &self.blind {
+            Some((fixtures, touched)) => (fixtures, touched),
+            None => (&self.fixtures, &self.programmer),
+        };
         let mut looks: Vec<Look> =
-            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: f.dimmer, pan: f.pan, tilt: f.tilt, colour: f.colour.rgb, stage: f.stage }).collect();
+            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, stage: f.stage }).collect();
+        let apply = |looks: &mut Vec<Look>, layer: &Contribution| {
+            for (id, values) in &layer.values {
+                if let Some(look) = looks.iter_mut().find(|l| l.id == *id) {
+                    blend(look, values, layer.mode, layer.level);
+                }
+            }
+        };
+        let mut ordered: Vec<&Contribution> = layers.iter().filter(|l| l.priority != Priority::Otp).collect();
+        ordered.sort_by_key(|l| l.priority);
+        for layer in ordered {
+            apply(&mut looks, layer);
+        }
+        if !layers.iter().any(|l| l.priority == Priority::Otp && l.level > 0.0) {
+            let programmer = Contribution { priority: Priority::High, mode: FaderMode::Crossfade, level: 1.0, values: programmer_values(base, touched) };
+            apply(&mut looks, &programmer);
+        }
+        for layer in layers.iter().filter(|l| l.priority == Priority::Otp) {
+            apply(&mut looks, layer);
+        }
+
         for effect in &self.effects {
             let Some(run) = &effect.run else { continue };
             let count = run.fixtures.len();
-            for (index, id) in run.fixtures.iter().enumerate() {
-                let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
-                if !effect.channel.applies(look.kind) {
-                    continue;
+            for layer in &effect.layers {
+                for (index, id) in run.fixtures.iter().enumerate() {
+                    let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
+                    if !layer.target.applies(look.kind) {
+                        continue;
+                    }
+                    let level = effect.level(layer, index, count, now);
+                    let params = layer.params(index, count);
+                    let degrees = layer.position(&params, now - run.started, effect.rate);
+                    match layer.target {
+                        Target::Position => {
+                            let (x, y) = layer.point(&params, degrees, &self.forms);
+                            look.pan += x / 200.0 * level;
+                            look.tilt += y / 200.0 * level;
+                        }
+                        Target::Channel(channel) => {
+                            let value = layer.value(&params, degrees, &self.forms);
+                            let unit = (value + 100.0) / 200.0;
+                            match channel {
+                                Channel::Dimmer => look.dimmer += (unit - look.dimmer) * level,
+                                Channel::Pan => look.pan += value / 200.0 * level,
+                                Channel::Tilt => look.tilt += value / 200.0 * level,
+                                Channel::Red | Channel::Green | Channel::Blue => {
+                                    let mut rgb = [look.colour.r(), look.colour.g(), look.colour.b()];
+                                    let slot = &mut rgb[channel as usize - Channel::Red as usize];
+                                    *slot = (*slot as f32 + (unit * 255.0 - *slot as f32) * level).round().clamp(0.0, 255.0) as u8;
+                                    look.colour = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                                }
+                                Channel::Shutter => look.dimmer *= 1.0 + (unit - 1.0) * level,
+                                Channel::Zoom => look.zoom += (unit - look.zoom) * level,
+                                Channel::Focus | Channel::Gobo => {}
+                            }
+                        }
+                    }
+                    look.dimmer = look.dimmer.clamp(0.0, 1.0);
+                    look.pan = look.pan.clamp(0.0, 1.0);
+                    look.tilt = look.tilt.clamp(0.0, 1.0);
+                    look.zoom = look.zoom.clamp(0.0, 1.0);
                 }
-                let level = effect.level(index, count, now);
-                let (_, value) = effect.sample(index, count, now - run.started, &self.forms);
-                match effect.channel {
-                    Channel::Dimmer => look.dimmer += ((value + 100.0) / 200.0 - look.dimmer) * level,
-                    Channel::Pan => look.pan += value / 200.0 * level,
-                    Channel::Tilt => look.tilt += value / 200.0 * level,
-                }
-                look.dimmer = look.dimmer.clamp(0.0, 1.0);
-                look.pan = look.pan.clamp(0.0, 1.0);
-                look.tilt = look.tilt.clamp(0.0, 1.0);
+            }
+        }
+        for (fixtures, level) in masters {
+            for look in looks.iter_mut().filter(|l| fixtures.contains(&l.id)) {
+                look.dimmer *= level.clamp(0.0, 1.0);
             }
         }
         if self.highlight {
@@ -804,6 +993,16 @@ impl Show {
 
     pub fn apply(&mut self, attribute: Attribute, number: u16) -> Option<usize> {
         let preset = self.pool(attribute).presets.get(&number)?.clone();
+        let (dimmer, position, colour) = match &preset.value {
+            Value::All { .. } => (true, true, true),
+            Value::Dimmer(_) => (true, false, false),
+            Value::Position { .. } => (false, true, false),
+            Value::Colour(_) => (false, false, true),
+            Value::Empty => (false, false, false),
+        };
+        for id in self.selection.clone() {
+            self.touch(id, dimmer, position, colour);
+        }
         let changed = match preset.value {
             Value::All { dimmer, pan, tilt, colour } => self
                 .selected_mut()
@@ -972,46 +1171,63 @@ mod tests {
     fn universal_effects_follow_the_selection_selective_ones_keep_theirs() {
         let mut show = Show::demo();
         show.select(&[1, 2, 3]);
-        show.new_draft(Channel::Dimmer);
+        show.new_draft(Target::Channel(Channel::Dimmer));
         assert!(show.store_effect(DRAFT, 5));
         assert!(show.effect(DRAFT).is_none());
         show.select(&[5, 6]);
         assert_eq!(show.effect_targets(5), vec![5, 6]);
         show.selection.clear();
         assert_eq!(show.effect_targets(5).len(), show.fixtures.len());
-        show.effect_mut(5).unwrap().channel = Channel::Pan;
+        show.effect_mut(5).unwrap().layers[0].target = Target::Position;
         assert_eq!(show.effect_targets(5), (1..=8).collect::<Vec<_>>());
 
         show.select(&[1, 11]);
-        show.new_draft(Channel::Dimmer);
+        show.new_draft(Target::Channel(Channel::Dimmer));
         show.effect_mut(DRAFT).unwrap().scope = Scope::Selective;
         show.select(&[2]);
         assert_eq!(show.effect_targets(DRAFT), vec![1, 11]);
         assert!(show.copy_effect(5, 9));
         assert!(show.move_effect(9, 5));
-        assert_eq!(show.effect(9).unwrap().channel, Channel::Pan);
+        assert_eq!(show.effect(9).unwrap().layers[0].target, Target::Position);
         show.remove_effect(9);
         assert_eq!(show.effects.iter().map(|e| e.id).collect::<Vec<_>>(), vec![DRAFT, 5]);
     }
 
     #[test]
-    fn deleting_a_custom_form_falls_back_to_sine() {
+    fn only_attributes_the_fixtures_have() {
+        let mut show = Show::empty("Small");
+        let group = show.add_group("Front");
+        show.add_fixtures(group, Kind::Blinder, 2, 1, None).unwrap();
+        assert_eq!(show.available_targets(), vec![Target::Channel(Channel::Dimmer)]);
+        show.add_fixtures(group, Kind::Spot, 1, 10, None).unwrap();
+        let targets = show.available_targets();
+        assert!(targets.contains(&Target::Position) && targets.contains(&Target::Channel(Channel::Gobo)));
+        assert!(!targets.contains(&Target::Channel(Channel::Pan)));
+    }
+
+    #[test]
+    fn deleting_a_custom_form_falls_back_to_the_first_one() {
         let mut show = Show::demo();
-        show.new_draft(Channel::Dimmer);
-        let form = show.add_form();
-        show.effect_mut(DRAFT).unwrap().form = crate::effects::Form::Custom(form);
-        show.remove_form(form);
-        assert_eq!(show.effect(DRAFT).unwrap().form, crate::effects::Form::Sine);
+        show.new_draft(Target::Channel(Channel::Dimmer));
+        let wave = show.add_form(false);
+        let path = show.add_form(true);
+        let draft = show.effect_mut(DRAFT).unwrap();
+        draft.layers[0].form = Form::Custom(wave);
+        draft.layers[0].path = Path::Custom(path);
+        show.remove_form(wave);
+        show.remove_form(path);
+        assert_eq!(show.effect(DRAFT).unwrap().layers[0].form, Form::Sine);
+        assert_eq!(show.effect(DRAFT).unwrap().layers[0].path, Path::Circle);
     }
 
     #[test]
     fn running_effects_change_the_live_look_only() {
         let mut show = Show::demo();
         show.select(&[21, 22]);
-        show.new_draft(Channel::Dimmer);
+        show.new_draft(Target::Channel(Channel::Dimmer));
         let id = DRAFT;
-        show.effect_mut(id).unwrap().form = crate::effects::Form::Square;
-        show.effect_mut(id).unwrap().release = crate::effects::Range::single(1000.0);
+        show.effect_mut(id).unwrap().layers[0].form = Form::Square;
+        show.effect_mut(id).unwrap().layers[0].release = crate::effects::Range::single(1000.0);
         assert_eq!(show.start_effect(id, 0.0), Ok(2));
         let look = show.live(0.1);
         assert_eq!(look.iter().find(|l| l.id == 21).unwrap().dimmer, 1.0);
@@ -1031,6 +1247,30 @@ mod tests {
         assert_eq!(show.live(3.0).iter().find(|l| l.id == 22).unwrap().dimmer, 0.0);
         show.set_blind(false);
         assert_eq!(show.live(3.0).iter().find(|l| l.id == 22).unwrap().dimmer, 0.6);
+    }
+
+    #[test]
+    fn priorities_layer_executors_and_the_programmer() {
+        let mut show = Show::demo();
+        let cue = |level: f32| BTreeMap::from([(1, Values { dimmer: Some(level), ..Default::default() })]);
+        let layer = |priority, mode, level, values| Contribution { priority, mode, level, values };
+        let dimmer = |show: &Show, layers: &[Contribution]| show.live_with(0.0, layers, &[]).iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert_eq!(dimmer(&show, &[]), 0.8, "the programmer shows by itself");
+        let mid = layer(Priority::Mid, FaderMode::Crossfade, 1.0, cue(0.3));
+        assert_eq!(dimmer(&show, std::slice::from_ref(&mid)), 0.8, "the programmer is High");
+        show.clear_programmer();
+        assert_eq!(dimmer(&show, std::slice::from_ref(&mid)), 0.3);
+        let low = layer(Priority::Low, FaderMode::Crossfade, 1.0, cue(1.0));
+        assert_eq!(dimmer(&show, &[mid.clone(), low]), 0.3, "Mid wins over Low");
+        let temp = layer(Priority::High, FaderMode::Temp, 0.5, cue(1.0));
+        assert_eq!(dimmer(&show, &[mid.clone(), temp]), 0.65, "a Temp fader blends over what is below");
+        show.select(&[1]);
+        show.set_dimmer(0.9);
+        let otp = layer(Priority::Otp, FaderMode::Crossfade, 1.0, cue(0.2));
+        assert_eq!(dimmer(&show, &[mid.clone(), otp]), 0.2, "OTP hides the programmer");
+        let master = show.live_with(0.0, &[mid], &[(vec![1], 0.5)]).iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert_eq!(master, 0.45, "group masters scale the result");
+        assert_eq!(show.programmer_values()[&1].dimmer, Some(0.9));
     }
 
     #[test]

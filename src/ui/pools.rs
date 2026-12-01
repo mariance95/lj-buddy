@@ -50,7 +50,13 @@ impl Console {
             PoolKind::Effects => self.show.effect(number as u32).map(|e| Slot { name: e.name.clone(), swatch: None, lit: e.running() }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: v.camera == self.camera }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot { name: p.name.clone(), swatch: None, lit: number == self.page }),
-            PoolKind::Sequences => None,
+            PoolKind::Sequences => self.show.sequences.get(&(number as u32)).map(|s| Slot {
+                name: s.name.clone(),
+                swatch: None,
+                lit: self.pages.iter().any(|(page, p)| {
+                    p.executors.iter().any(|(index, e)| e.assignment == crate::playback::Assignment::Sequence(number as u32) && self.exec_state(*page, *index).shown())
+                }),
+            }),
         }
     }
 
@@ -61,7 +67,7 @@ impl Console {
             PoolKind::Effects => self.show.effects.iter().filter(|e| e.id != DRAFT).count(),
             PoolKind::Views => self.show.views.len(),
             PoolKind::Pages => self.pages.len(),
-            PoolKind::Sequences => 0,
+            PoolKind::Sequences => self.show.sequences.len(),
         }
     }
 
@@ -171,6 +177,7 @@ impl Console {
             PoolKind::Effects if exists && self.effects_open => {
                 self.effect_edit = Some(number as u32);
                 self.effect_slot = None;
+                self.effect_layer = 0;
             }
             PoolKind::Effects if exists => self.message = self.show.toggle_effect(number as u32, now),
             PoolKind::Effects => {
@@ -186,7 +193,11 @@ impl Console {
             }
             PoolKind::Views => self.store_view(number),
             PoolKind::Pages => self.go_page(number),
-            PoolKind::Sequences => self.message = Err("Sequences are not available yet".into()),
+            PoolKind::Sequences if exists => {
+                let sequence = &self.show.sequences[&(number as u32)];
+                self.message = Ok(format!("{} has {} cues. Use Assign to put it on an executor.", sequence.name, sequence.cues.len()));
+            }
+            PoolKind::Sequences => self.message = Err("Store cues on an executor to make a sequence".into()),
         }
     }
 
@@ -223,6 +234,15 @@ impl Console {
         let name = format!("{} {number}", pool_name(kind));
         let exists = self.slot(kind, number).is_some();
         let done = match (function, kind) {
+            (Function::Assign, _) if exists => {
+                self.function_source = Some((kind, number));
+                self.message = Ok(format!("Assign {name}: now tap the executor"));
+                false
+            }
+            (Function::Assign | Function::Edit, _) => {
+                self.message = Err(format!("{} works with executors: tap a pool item, then the executor", function.name()));
+                false
+            }
             (Function::Store, PoolKind::Preset(attribute)) => {
                 self.store_preset(attribute, number);
                 self.entry.is_some()
@@ -235,7 +255,7 @@ impl Console {
                 self.store_view(number);
                 true
             }
-            (_, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Delete | Function::Move | Function::Copy, PoolKind::Groups) => {
+            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Delete | Function::Move | Function::Copy, PoolKind::Groups) => {
                 self.message = Err(format!("{} does not work on {}s yet", function.name(), pool_name(kind)));
                 false
             }
@@ -257,6 +277,9 @@ impl Console {
                     PoolKind::Views => {
                         self.show.views.remove(&number);
                     }
+                    PoolKind::Sequences => {
+                        self.show.sequences.remove(&(number as u32));
+                    }
                     PoolKind::Pages => {
                         if let Err(error) = self.remove_page(number) {
                             self.message = Err(error);
@@ -275,6 +298,7 @@ impl Console {
                     PoolKind::Effects => Field::EffectName(number as u32),
                     PoolKind::Views => Field::ViewName(number),
                     PoolKind::Pages => Field::PageName(number),
+                    PoolKind::Sequences => Field::SequenceName(number as u32),
                     _ => Field::GroupName(number as u32),
                 };
                 self.entry = Some(Entry::letters(field, format!("Name for {name}"), current));

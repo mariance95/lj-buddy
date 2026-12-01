@@ -4,6 +4,7 @@ mod command;
 mod effects;
 mod file;
 mod output;
+mod playback;
 mod screens;
 mod show;
 mod theme;

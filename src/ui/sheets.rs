@@ -20,7 +20,9 @@ impl Console {
             View::Fixtures => std::iter::once("All".to_string()).chain(self.show.groups.iter().map(|g| g.name.clone())).collect(),
             View::PresetSheet => Attribute::ALL.iter().map(|a| a.name().to_string()).collect(),
             View::EffectSheet => vec!["All".into(), "Running".into()],
-            View::CueSheet | View::SequenceSheet => vec!["No sequence".into()],
+            View::CueSheet if self.show.sequences.is_empty() => vec!["No sequence".into()],
+            View::CueSheet => self.show.sequences.values().map(|s| s.name.clone()).collect(),
+            View::SequenceSheet => vec!["All".into()],
             _ => Vec::new(),
         }
     }
@@ -50,8 +52,11 @@ impl Console {
             View::Fixtures => self.fixtures(ui, option),
             View::PresetSheet => self.preset_sheet(ui, Attribute::ALL[option]),
             View::EffectSheet => self.effect_sheet(ui, option == 1),
-            View::CueSheet => empty_sheet(ui, &["CUE", "NAME", "FADE", "DELAY", "TRIGGER"], "No cues yet"),
-            View::SequenceSheet => empty_sheet(ui, &["SEQUENCE", "NAME", "CUES", "PLAYBACK", "STATE"], "No sequences yet"),
+            View::CueSheet => match self.show.sequences.values().nth(option) {
+                Some(sequence) => cue_sheet(ui, sequence),
+                None => empty_sheet(ui, &["CUE", "NAME", "RUN", "FADE", "DELAY"], "No cues yet"),
+            },
+            View::SequenceSheet => self.sequence_sheet(ui),
             _ => {}
         });
     }
@@ -235,13 +240,13 @@ impl Console {
                     let cells = [
                         effect.id.to_string(),
                         effect.name.clone(),
-                        effect.channel.name().into(),
+                        effect.layers.iter().map(|l| l.target.name()).collect::<Vec<_>>().join(", "),
                         effect.scope.name().into(),
-                        effect.form.name(&self.show.forms),
-                        effect.speed.label(" BPM"),
-                        effect.phase.label("°"),
-                        effect.width.label("%"),
-                        format!("{} / {}", effect.high.label(""), effect.low.label("")),
+                        effect.layers.first().map(|l| if l.target == crate::effects::Target::Position { l.path.name(&self.show.forms) } else { l.form.name(&self.show.forms) }).unwrap_or_default(),
+                        effect.layers.first().map(|l| l.speed.label(" BPM")).unwrap_or_default(),
+                        effect.layers.first().map(|l| l.phase.label("°")).unwrap_or_default(),
+                        effect.layers.first().map(|l| l.width.label("%")).unwrap_or_default(),
+                        effect.layers.first().map(|l| format!("{} / {}", l.high.label(""), l.low.label(""))).unwrap_or_default(),
                         self.show.effect_targets(effect.id).len().to_string(),
                     ];
                     for (i, text) in cells.into_iter().enumerate() {
@@ -254,6 +259,82 @@ impl Console {
                         let (text, colour) = if effect.running() { ("Running", GREEN) } else { ("Off", DIM) };
                         ui.label(RichText::new(text).monospace().color(colour));
                     });
+                });
+            });
+    }
+}
+
+fn cue_sheet(ui: &mut Ui, sequence: &crate::playback::Sequence) {
+    TableBuilder::new(ui)
+        .striped(true)
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::exact(60.0))
+        .column(Column::initial(140.0).at_least(90.0))
+        .columns(Column::initial(80.0), 4)
+        .column(Column::remainder().at_least(80.0))
+        .header(20.0, |mut header| {
+            for title in ["CUE", "NAME", "RUN", "TIME", "FADE", "DELAY", "FIXTURES"] {
+                header.col(|ui| heading(ui, title));
+            }
+        })
+        .body(|body| {
+            body.rows(30.0, sequence.cues.len(), |mut row| {
+                let cue = &sequence.cues[row.index()];
+                let time = if cue.trigger == crate::playback::Trigger::Time { format!("{}s", cue.time) } else { "—".into() };
+                let cells = [cue.number.to_string(), cue.name.clone(), cue.trigger.name().into(), time, format!("{}s", cue.fade), format!("{}s", cue.delay), cue.values.len().to_string()];
+                for (i, text) in cells.into_iter().enumerate() {
+                    row.col(|ui| {
+                        ui.label(RichText::new(text).monospace().color(if i == 1 { TEXT } else { DIM }));
+                    });
+                }
+            });
+        });
+}
+
+impl Console {
+    fn sequence_sheet(&self, ui: &mut Ui) {
+        let sequences: Vec<_> = self.show.sequences.values().collect();
+        if sequences.is_empty() {
+            ui.label(RichText::new("No sequences yet. Store the programmer on an executor to make one.").color(DIM));
+            return;
+        }
+        TableBuilder::new(ui)
+            .striped(true)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(80.0))
+            .column(Column::initial(160.0).at_least(90.0))
+            .column(Column::initial(70.0))
+            .column(Column::initial(160.0))
+            .column(Column::remainder().at_least(90.0))
+            .header(20.0, |mut header| {
+                for title in ["SEQUENCE", "NAME", "CUES", "EXECUTORS", "STATE"] {
+                    header.col(|ui| heading(ui, title));
+                }
+            })
+            .body(|body| {
+                body.rows(30.0, sequences.len(), |mut row| {
+                    let sequence = sequences[row.index()];
+                    let mut execs = Vec::new();
+                    let mut running = None;
+                    for (page, p) in &self.pages {
+                        for (index, executor) in &p.executors {
+                            if executor.assignment == crate::playback::Assignment::Sequence(sequence.id) {
+                                execs.push(format!("{page}.{index}"));
+                                let state = self.exec_state(*page, *index);
+                                if state.shown() {
+                                    running = sequence.cues.get(state.cue).map(|c| c.number);
+                                }
+                            }
+                        }
+                    }
+                    let state = running.map_or("Off".to_string(), |cue| format!("Cue {cue}"));
+                    let cells = [sequence.id.to_string(), sequence.name.clone(), sequence.cues.len().to_string(), execs.join(", "), state];
+                    for (i, text) in cells.into_iter().enumerate() {
+                        row.col(|ui| {
+                            let colour = if i == 4 && running.is_some() { GREEN } else if i == 1 { TEXT } else { DIM };
+                            ui.label(RichText::new(text).monospace().color(colour));
+                        });
+                    }
                 });
             });
     }

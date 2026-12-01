@@ -4,6 +4,7 @@ use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, Response, RichText,
 
 use super::Console;
 use super::effects::EffectParam;
+use super::executors::CueParam;
 use crate::output::{self, Adapter, Protocol, Route, UsbDevice};
 use crate::screens::Grid;
 use crate::show::{Attribute, Kind, Patch, Show};
@@ -44,7 +45,10 @@ pub(super) enum Field {
     Destination(usize),
     PresetName(Attribute, u16),
     EffectName(u32),
-    EffectValue(u32, EffectParam),
+    EffectValue(u32, usize, EffectParam),
+    SequenceName(u32),
+    CueName(u32, usize),
+    CueValue(u32, usize, CueParam),
     ViewName(u16),
     PageName(u16),
     BackupMinutes,
@@ -835,7 +839,30 @@ impl Console {
                 let name = non_empty(&text)?.to_string();
                 self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
             }
-            Field::EffectValue(id, param) => param.set(self.show.effect_mut(id).ok_or("Unknown effect")?, &text)?,
+            Field::EffectValue(id, layer, param) => {
+                let layer = self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer)).ok_or("Unknown effect")?;
+                param.set(layer, &text)?;
+            }
+            Field::SequenceName(id) => {
+                let name = non_empty(&text)?.to_string();
+                self.show.sequences.get_mut(&id).ok_or("Unknown sequence")?.name = name;
+            }
+            Field::CueName(id, cue) => {
+                let name = non_empty(&text)?.to_string();
+                self.show.sequences.get_mut(&id).and_then(|s| s.cues.get_mut(cue)).ok_or("Unknown cue")?.name = name;
+            }
+            Field::CueValue(id, cue, param) => {
+                let value: f32 = text.parse().map_err(|_| "Type the seconds, like 0.5".to_string())?;
+                if !(0.0..=3600.0).contains(&value) {
+                    return Err("Use 0 to 3600 seconds".into());
+                }
+                let cue = self.show.sequences.get_mut(&id).and_then(|s| s.cues.get_mut(cue)).ok_or("Unknown cue")?;
+                match param {
+                    CueParam::Time => cue.time = value,
+                    CueParam::Fade => cue.fade = value,
+                    CueParam::Delay => cue.delay = value,
+                }
+            }
             Field::PageName(number) => {
                 let name = non_empty(&text)?.to_string();
                 if let Some(page) = self.pages.get_mut(&number) {

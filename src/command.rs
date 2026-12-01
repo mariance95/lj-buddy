@@ -11,6 +11,14 @@ pub struct Command {
     pub selection: Option<Vec<u32>>,
     pub level: Option<Level>,
     pub page: Option<u16>,
+    pub edit: Option<EditExec>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct EditExec {
+    pub page: Option<u16>,
+    pub exec: u32,
+    pub cue: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -40,6 +48,9 @@ enum Word<'a> {
     Group,
     Preset,
     Page,
+    Edit,
+    Exec,
+    Cue,
     Thru,
     At,
     Full,
@@ -56,6 +67,9 @@ fn word(text: &str) -> Word<'_> {
         "group" | "g" => Word::Group,
         "preset" | "p" => Word::Preset,
         "page" => Word::Page,
+        "edit" => Word::Edit,
+        "exec" | "executor" => Word::Exec,
+        "cue" => Word::Cue,
         "thru" | "t" => Word::Thru,
         "at" | "@" => Word::At,
         "full" => Word::Full,
@@ -179,6 +193,9 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::Group => "Group",
         Word::Preset => "Preset",
         Word::Page => "Page",
+        Word::Edit => "Edit",
+        Word::Exec => "Exec",
+        Word::Cue => "Cue",
         Word::Thru => "Thru",
         Word::At => "At",
         Word::Full => "Full",
@@ -191,6 +208,27 @@ fn unexpected(word: Word<'_>) -> Error {
 
 pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, Error> {
     let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups };
+    if parser.peek() == Some(Word::Edit) {
+        parser.next();
+        if parser.next() != Some(Word::Exec) {
+            return Err(Error::ExpectedNumber("Edit Exec".into()));
+        }
+        let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Exec".into())) };
+        let (page, exec) = match text.split_once('.') {
+            Some((page, exec)) => (Some(page.parse::<u16>().map_err(|_| Error::Unexpected(text.into()))?), exec),
+            None => (None, text),
+        };
+        let exec: u32 = exec.parse().map_err(|_| Error::Unexpected(text.into()))?;
+        let cue = match parser.next() {
+            None => None,
+            Some(Word::Cue) => Some(parser.id("Cue")?),
+            Some(other) => return Err(unexpected(other)),
+        };
+        if let Some(extra) = parser.next() {
+            return Err(unexpected(extra));
+        }
+        return Ok(Command { selection: None, level: None, page: None, edit: Some(EditExec { page, exec, cue }) });
+    }
     if parser.peek() == Some(Word::Page) {
         parser.next();
         let page = parser.id("Page")?;
@@ -198,7 +236,7 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
             return Err(unexpected(extra));
         }
         let page = u16::try_from(page).ok().filter(|p| *p >= 1).ok_or(Error::Unexpected(page.to_string()))?;
-        return Ok(Command { selection: None, level: None, page: Some(page) });
+        return Ok(Command { selection: None, level: None, page: Some(page), edit: None });
     }
     let selection = match parser.peek() {
         None => return Err(Error::Empty),
@@ -209,7 +247,7 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
     if let Some(extra) = parser.next() {
         return Err(unexpected(extra));
     }
-    Ok(Command { selection, level, page: None })
+    Ok(Command { selection, level, page: None, edit: None })
 }
 
 pub fn append(line: &mut String, key: &str) {
@@ -243,7 +281,7 @@ mod tests {
 
     #[test]
     fn presets_by_type_and_number() {
-        assert_eq!(ok("Fixture 1 Thru 10 At Preset 4.1"), Command { selection: Some((1..=10).collect()), level: Some(Level::Preset(4, 1)), page: None });
+        assert_eq!(ok("Fixture 1 Thru 10 At Preset 4.1"), Command { selection: Some((1..=10).collect()), level: Some(Level::Preset(4, 1)), page: None, edit: None });
         assert_eq!(ok("Preset 0.12").level, Some(Level::Preset(0, 12)));
         assert_eq!(ok("2 p 2.3").level, Some(Level::Preset(2, 3)));
         assert_eq!(parse("At Preset 4"), Err(Error::BadPreset));
@@ -251,8 +289,16 @@ mod tests {
     }
 
     #[test]
+    fn edit_exec_and_cue() {
+        assert_eq!(ok("Edit Exec 1.1 Cue 1").edit, Some(EditExec { page: Some(1), exec: 1, cue: Some(1) }));
+        assert_eq!(ok("edit exec 12").edit, Some(EditExec { page: None, exec: 12, cue: None }));
+        assert!(parse("Edit 1").is_err());
+        assert!(parse("Edit Exec 1.1 Cue").is_err());
+    }
+
+    #[test]
     fn pages() {
-        assert_eq!(ok("Page 2"), Command { selection: None, level: None, page: Some(2) });
+        assert_eq!(ok("Page 2"), Command { selection: None, level: None, page: Some(2), edit: None });
         assert_eq!(parse("Page"), Err(Error::ExpectedNumber("Page".into())));
         assert_eq!(parse("Page 0"), Err(Error::Unexpected("0".into())));
         assert_eq!(parse("Page 2 At 5"), Err(Error::Unexpected("At".into())));
@@ -260,7 +306,7 @@ mod tests {
 
     #[test]
     fn groups_select_their_fixtures() {
-        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(Level::Value(0.5)), page: None });
+        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(Level::Value(0.5)), page: None, edit: None });
         assert_eq!(ok("Group 1 Thru 2 - 2").selection, Some(vec![1, 3, 11, 12]));
         assert_eq!(ok("g 2 + Fixture 5").selection, Some(vec![11, 12, 5]));
         assert_eq!(parse("Group"), Err(Error::ExpectedNumber("Group".into())));
@@ -268,12 +314,12 @@ mod tests {
 
     #[test]
     fn range_with_level() {
-        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(Level::Value(0.8)), page: None });
+        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(Level::Value(0.8)), page: None, edit: None });
     }
 
     #[test]
     fn shorthand_and_case() {
-        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(Level::Value(0.5)), page: None });
+        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(Level::Value(0.5)), page: None, edit: None });
     }
 
     #[test]
@@ -284,7 +330,7 @@ mod tests {
 
     #[test]
     fn level_only_applies_to_current_selection() {
-        assert_eq!(ok("At 25"), Command { selection: None, level: Some(Level::Value(0.25)), page: None });
+        assert_eq!(ok("At 25"), Command { selection: None, level: Some(Level::Value(0.25)), page: None, edit: None });
         assert_eq!(ok("Out").level, Some(Level::Value(0.0)));
         assert_eq!(ok("At Full").level, Some(Level::Value(1.0)));
     }

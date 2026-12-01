@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::playback::Executor;
 use crate::show::Attribute;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -185,11 +186,13 @@ pub struct Page {
     pub screens: Vec<Screen>,
     #[serde(default)]
     pub levels: BTreeMap<u32, f32>,
+    #[serde(default)]
+    pub executors: BTreeMap<u32, Executor>,
 }
 
 impl Page {
     pub fn new(number: u16) -> Self {
-        Self { name: format!("Page {number}"), screens: vec![Screen::default(); SCREENS_PER_PAGE], levels: BTreeMap::new() }
+        Self { name: format!("Page {number}"), screens: vec![Screen::default(); SCREENS_PER_PAGE], levels: BTreeMap::new(), executors: BTreeMap::new() }
     }
 }
 

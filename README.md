@@ -36,11 +36,11 @@ teclados propios.
   siguiente opción, mantener muestra todas).
 - **Views:** Stage view, con zoom y arrastre; cada vista se guarda en el pool
   de Views.
-- **Effects:** panel verde acoplado. Se crea eligiendo un atributo con
-  fixtures seleccionados o tocando un lugar vacío del pool de Effects. Formas
-  con miniatura (y formas propias que se pueden borrar), phase con íconos y
-  todos los valores con slider y teclado, que acepta `Thru` para repartirlos
-  entre los fixtures.
+- **Effects:** panel verde acoplado. Un efecto puede tener varios atributos
+  (solo los que tienen los fixtures del show), cada uno con su forma; Pan/Tilt
+  se edita en un cuadro X-Y con Circle, Figure 8, Square y formas propias.
+  Los valores (Speed, Width, Phase, High, Low, Attack, Release) se tocan para
+  escribirlos (con `Thru`), se arrastran o se mueven con la rueda del mouse.
 - **Setup:**
   - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
   - **Fixtures:** grupos con sus fixtures, cada uno con ID y dirección
@@ -50,10 +50,13 @@ teclados propios.
 - **Pages:** cada página tiene sus Screens (1.1 a 1.9, 2.1 a 2.9…). Se cambia
   desde el botón Pages (grilla de 5x8), el pool de Pages o con `Page 2 Enter`.
   Elegir un lugar vacío crea esa página.
-- **Faders y botones:** arriba, al lado de las Screens. El + agrega una screen
-  de Faders (12 en 3 grupos de 4, con 3 botones arriba y 2 abajo) o de
-  Botones (6 grupos de 16). Se numeran por página y siguen de una screen a la
-  otra (1.1–1.12, 1.13…). Manteniendo apretada una: Edit, Copy, Move, Delete.
+- **Executors:** cada fader y botón (1.1, 1.2…) es un executor. Con Store se
+  guarda el programador como cue (si ya hay cues: Merge, Overwrite o Add Cue);
+  con más de un cue es una secuencia. Con Assign se le pone un grupo (master),
+  un efecto, una secuencia o un preset. Acciones: Go +, Go -, Temp, Flash,
+  Toggle, Rate 1, Learn, Full y Black. Clic derecho o mantener apretado abre la
+  edición: Actions (Crossfader o Temp fader), Priority (Low, Mid, High, OTP) y
+  Cues (Run Go +/Follow/Time, Fade y Delay). `Edit Exec 1.1 Cue 2` abre el cue.
 - **Guardado:** botón Save arriba a la derecha. Un toque abre New, Open, Save
   y Save as; dos toques hacen un backup rápido. El show es un archivo
   `.buddy` (un zip) con `show/` en JSON separado en common, connection,

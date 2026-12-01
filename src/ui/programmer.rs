@@ -13,6 +13,8 @@ pub(super) enum Function {
     Copy,
     Delete,
     Label,
+    Assign,
+    Edit,
 }
 
 impl Function {
@@ -23,6 +25,8 @@ impl Function {
             Function::Copy => "Copy",
             Function::Delete => "Delete",
             Function::Label => "Label",
+            Function::Assign => "Assign",
+            Function::Edit => "Edit",
         }
     }
 
@@ -33,12 +37,14 @@ impl Function {
             Function::Copy => "Copy: tap the pool item to copy, then the place for the copy",
             Function::Delete => "Delete: tap a pool item to delete it",
             Function::Label => "Label: tap a pool item to name it",
+            Function::Assign => "Assign: tap a group, effect, sequence or preset, then the executor",
+            Function::Edit => "Edit: tap an executor to edit it, or type Exec 1.1 Enter",
         }
     }
 }
 
 pub(super) const FUNCTION_KEYS: [&str; 16] =
-    ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group", "Page", "", "", ""];
+    ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group", "Page", "Edit", "Exec", "Cue"];
 
 const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
 
@@ -80,6 +86,12 @@ impl Console {
                     }
                     None => {}
                 }
+                if let Some(edit) = parsed.edit {
+                    let page = edit.page.unwrap_or(self.page);
+                    self.function = None;
+                    self.open_exec_editor(page, edit.exec, edit.cue);
+                    parts.push(format!("editing Exec {page}.{}", edit.exec));
+                }
                 if let Some(page) = parsed.page {
                     self.go_page(page);
                     parts.push(format!("page {page}"));
@@ -101,9 +113,13 @@ impl Console {
                 self.disarm();
                 self.message = Ok("Function cancelled".into());
             }
-            "Clear" if self.line.is_empty() => {
+            "Clear" if self.line.is_empty() && !self.show.selection.is_empty() => {
                 self.show.selection.clear();
-                self.message = Ok("Selection cleared".into());
+                self.message = Ok("Selection cleared (Clear again empties the programmer)".into());
+            }
+            "Clear" if self.line.is_empty() => {
+                self.show.clear_programmer();
+                self.message = Ok("Programmer cleared".into());
             }
             "Clear" => self.line.clear(),
             "Full" | "Out" => {
@@ -138,6 +154,14 @@ impl Console {
             "Copy" => self.arm(Function::Copy),
             "Delete" => self.arm(Function::Delete),
             "Label" => self.arm(Function::Label),
+            "Assign" => self.arm(Function::Assign),
+            "Edit" => {
+                if self.line.trim().is_empty() {
+                    self.arm(Function::Edit);
+                }
+                command::append(&mut self.line, key);
+            }
+            "Exec" | "Cue" => command::append(&mut self.line, key),
             "Highlight" => {
                 self.show.highlight = !self.show.highlight;
                 self.message = Ok(if self.show.highlight { "Highlight on: selected fixtures at full white" } else { "Highlight off" }.into());
@@ -179,7 +203,7 @@ impl Console {
                     if key.is_empty() {
                         continue;
                     }
-                    let pending = matches!(key, "Assign" | "Set");
+                    let pending = key == "Set";
                     let (fill, ink) = if key == "Store" {
                         (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
                     } else if self.key_lit(key) {
@@ -199,7 +223,7 @@ impl Console {
         if self.attribute_bank {
             let third = ((full - 2.0 * GAP) / 3.0).max(20.0);
             ui.horizontal(|ui| {
-                for channel in Channel::ALL {
+                for channel in Channel::PROGRAMMER {
                     let button = egui::Button::selectable(self.channel == channel, RichText::new(channel.name()).size(14.0));
                     let response = ui.add_sized([third, 40.0], button);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Attribute {}", channel.name())));

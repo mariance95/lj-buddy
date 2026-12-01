@@ -45,8 +45,8 @@ impl Console {
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone() },
-            sequences: Vec::new(),
-            cues: Vec::new(),
+            sequences: file::Document::split_sequences(&self.show.sequences).0,
+            cues: file::Document::split_sequences(&self.show.sequences).1,
             presets: self.show.pools.clone(),
             effects: EffectList { effects: self.show.effects.iter().filter(|e| e.id != DRAFT).cloned().collect(), forms: self.show.forms.clone() },
             history: self.show.history.clone(),
@@ -54,6 +54,7 @@ impl Console {
     }
 
     pub(super) fn apply_document(&mut self, document: Document) {
+        let sequences = document.join_sequences();
         let Document { common, connection, fixtures, presets, effects, history, .. } = document;
         let mut show = Show::empty(&common.name);
         show.groups = fixtures.groups;
@@ -63,6 +64,7 @@ impl Console {
         show.forms = effects.forms;
         show.views = common.views;
         show.history = history;
+        show.sequences = sequences;
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;
@@ -74,6 +76,7 @@ impl Console {
         self.fader_screens = common.fader_screens;
         self.backups = common.backups;
         self.main = Main::Grid;
+        self.playback.clear();
         self.current = 0;
         self.effect_edit = None;
         self.effect_slot = None;

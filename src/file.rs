@@ -9,6 +9,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::effects::{CustomForm, Effect};
 use crate::output::Output;
+use crate::playback::{Cue, Sequence};
 use crate::screens::{FaderScreen, Grid, Page};
 use crate::show::{Fixture, Group, HistoryEntry, Pool, StageView};
 
@@ -54,13 +55,19 @@ pub struct EffectList {
     pub forms: Vec<CustomForm>,
 }
 
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SequenceInfo {
+    pub id: u32,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     pub common: Common,
     pub connection: Output,
     pub fixtures: FixtureList,
-    pub sequences: Vec<serde_json::Value>,
-    pub cues: Vec<serde_json::Value>,
+    pub sequences: Vec<SequenceInfo>,
+    pub cues: BTreeMap<u32, Vec<Cue>>,
     pub presets: Vec<Pool>,
     pub effects: EffectList,
     pub history: Vec<HistoryEntry>,
@@ -78,6 +85,16 @@ fn part<T: DeserializeOwned>(parts: &Parts, name: &str) -> Result<T, String> {
 }
 
 impl Document {
+    pub fn split_sequences(sequences: &BTreeMap<u32, Sequence>) -> (Vec<SequenceInfo>, BTreeMap<u32, Vec<Cue>>) {
+        let info = sequences.values().map(|s| SequenceInfo { id: s.id, name: s.name.clone() }).collect();
+        let cues = sequences.values().map(|s| (s.id, s.cues.clone())).collect();
+        (info, cues)
+    }
+
+    pub fn join_sequences(&self) -> BTreeMap<u32, Sequence> {
+        self.sequences.iter().map(|s| (s.id, Sequence { id: s.id, name: s.name.clone(), cues: self.cues.get(&s.id).cloned().unwrap_or_default() })).collect()
+    }
+
     pub fn to_parts(&self) -> Parts {
         let mut parts = Parts::new();
         parts.insert("common".into(), json(&self.common));

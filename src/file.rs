@@ -1,0 +1,262 @@
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use zip::write::SimpleFileOptions;
+
+use crate::effects::{CustomForm, Effect};
+use crate::output::Output;
+use crate::screens::{FaderScreen, Grid, Page};
+use crate::show::{Fixture, Group, HistoryEntry, Pool, StageView};
+
+pub const EXTENSION: &str = "buddy";
+pub const SHOW: &str = "show";
+pub const LAST_SAVE: &str = "backup";
+const AUTOSAVE: &str = "autosave";
+pub const HEAVY_BACKUPS: u32 = 10;
+pub const MAX_BACKUPS: u32 = 100;
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct BackupSettings {
+    pub minutes: u32,
+    pub limit: u32,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self { minutes: 15, limit: 10 }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Common {
+    pub name: String,
+    pub grid: Grid,
+    pub page: u16,
+    pub pages: BTreeMap<u16, Page>,
+    pub fader_screens: Vec<FaderScreen>,
+    pub views: BTreeMap<u16, StageView>,
+    pub backups: BackupSettings,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FixtureList {
+    pub groups: Vec<Group>,
+    pub fixtures: Vec<Fixture>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EffectList {
+    pub effects: Vec<Effect>,
+    pub forms: Vec<CustomForm>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub common: Common,
+    pub connection: Output,
+    pub fixtures: FixtureList,
+    pub sequences: Vec<serde_json::Value>,
+    pub cues: Vec<serde_json::Value>,
+    pub presets: Vec<Pool>,
+    pub effects: EffectList,
+    pub history: Vec<HistoryEntry>,
+}
+
+pub type Parts = BTreeMap<String, Vec<u8>>;
+
+fn json<T: Serialize>(value: &T) -> Vec<u8> {
+    serde_json::to_vec_pretty(value).expect("show data is always serializable")
+}
+
+fn part<T: DeserializeOwned>(parts: &Parts, name: &str) -> Result<T, String> {
+    let bytes = parts.get(name).ok_or_else(|| format!("{name}.json is missing"))?;
+    serde_json::from_slice(bytes).map_err(|e| format!("{name}.json: {e}"))
+}
+
+impl Document {
+    pub fn to_parts(&self) -> Parts {
+        let mut parts = Parts::new();
+        parts.insert("common".into(), json(&self.common));
+        parts.insert("connection".into(), json(&self.connection));
+        parts.insert("fixtures".into(), json(&self.fixtures));
+        parts.insert("sequences".into(), json(&self.sequences));
+        parts.insert("cues".into(), json(&self.cues));
+        parts.insert("presets".into(), json(&self.presets));
+        parts.insert("effects".into(), json(&self.effects));
+        parts.insert("history".into(), json(&self.history));
+        parts
+    }
+
+    pub fn from_parts(parts: &Parts) -> Result<Self, String> {
+        Ok(Self {
+            common: part(parts, "common")?,
+            connection: part(parts, "connection")?,
+            fixtures: part(parts, "fixtures")?,
+            sequences: part(parts, "sequences").unwrap_or_default(),
+            cues: part(parts, "cues").unwrap_or_default(),
+            presets: part(parts, "presets")?,
+            effects: part(parts, "effects").unwrap_or_default(),
+            history: part(parts, "history").unwrap_or_default(),
+        })
+    }
+}
+
+fn read_entries(path: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    let mut entries = BTreeMap::new();
+    if !path.exists() {
+        return Ok(entries);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(path)?).map_err(io::Error::other)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(io::Error::other)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().map_err(io::Error::other)?.into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        entries.insert(name, bytes);
+    }
+    Ok(entries)
+}
+
+fn write_entries(path: &Path, entries: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("saving");
+    {
+        let mut writer = zip::ZipWriter::new(File::create(&temporary)?);
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            writer.start_file(name.as_str(), options).map_err(io::Error::other)?;
+            writer.write_all(bytes)?;
+        }
+        writer.finish().map_err(io::Error::other)?;
+    }
+    std::fs::rename(&temporary, path)
+}
+
+fn put(entries: &mut BTreeMap<String, Vec<u8>>, folder: &str, parts: &Parts) {
+    for (name, bytes) in parts {
+        entries.insert(format!("{folder}/{name}.json"), bytes.clone());
+    }
+}
+
+fn take(entries: &BTreeMap<String, Vec<u8>>, folder: &str) -> Parts {
+    let prefix = format!("{folder}/");
+    entries
+        .iter()
+        .filter_map(|(name, bytes)| {
+            let rest = name.strip_prefix(&prefix)?;
+            (!rest.contains('/')).then(|| (rest.trim_end_matches(".json").to_string(), bytes.clone()))
+        })
+        .collect()
+}
+
+pub fn save(path: &Path, document: &Document) -> io::Result<()> {
+    let mut entries = read_entries(path)?;
+    let previous = take(&entries, SHOW);
+    entries.retain(|name, _| !name.starts_with("show/") && !name.starts_with("backup/"));
+    if !previous.is_empty() {
+        put(&mut entries, LAST_SAVE, &previous);
+    }
+    put(&mut entries, SHOW, &document.to_parts());
+    entries.insert("manifest.json".into(), json(&serde_json::json!({ "app": "LJ Buddy", "format": 1, "name": document.common.name })));
+    write_entries(path, &entries)
+}
+
+pub fn add_backup(path: &Path, document: &Document, label: &str, limit: u32) -> io::Result<()> {
+    let mut entries = read_entries(path)?;
+    put(&mut entries, &format!("{AUTOSAVE}/{label}"), &document.to_parts());
+    let mut labels = backup_labels(&entries);
+    while labels.len() > limit.max(1) as usize {
+        let oldest = labels.remove(0);
+        let prefix = format!("{AUTOSAVE}/{oldest}/");
+        entries.retain(|name, _| !name.starts_with(&prefix));
+    }
+    write_entries(path, &entries)
+}
+
+fn backup_labels(entries: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let mut labels: Vec<String> =
+        entries.keys().filter_map(|name| name.strip_prefix("autosave/")).filter_map(|rest| rest.split_once('/')).map(|(label, _)| label.to_string()).collect();
+    labels.dedup();
+    labels
+}
+
+pub fn backups(path: &Path) -> io::Result<Vec<String>> {
+    let entries = read_entries(path)?;
+    let mut list: Vec<String> = backup_labels(&entries).into_iter().rev().map(|l| format!("{AUTOSAVE}/{l}")).collect();
+    if entries.keys().any(|n| n.starts_with("backup/")) {
+        list.insert(0, LAST_SAVE.into());
+    }
+    Ok(list)
+}
+
+pub fn load(path: &Path, folder: &str) -> Result<Document, String> {
+    let entries = read_entries(path).map_err(|e| e.to_string())?;
+    let parts = take(&entries, folder);
+    if parts.is_empty() {
+        return Err(format!("{} has no {folder}", path.display()));
+    }
+    Document::from_parts(&parts)
+}
+
+pub fn shows_folder() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join("Documents").join("LJ Buddy").join("Shows")
+}
+
+pub fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PARTS: [&str; 8] = ["common", "connection", "fixtures", "sequences", "cues", "presets", "effects", "history"];
+
+    fn document(name: &str) -> Document {
+        Document { common: Common { name: name.into(), ..Default::default() }, ..Default::default() }
+    }
+
+    #[test]
+    fn saving_keeps_the_previous_save_as_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Gig.buddy");
+        save(&path, &document("First")).unwrap();
+        assert_eq!(backups(&path).unwrap(), Vec::<String>::new());
+        save(&path, &document("Second")).unwrap();
+        save(&path, &document("Third")).unwrap();
+        assert_eq!(load(&path, SHOW).unwrap().common.name, "Third");
+        assert_eq!(load(&path, LAST_SAVE).unwrap().common.name, "Second");
+
+        let names: Vec<String> = read_entries(&path).unwrap().into_keys().collect();
+        for part in PARTS {
+            assert!(names.contains(&format!("show/{part}.json")), "{part}");
+        }
+        assert!(names.contains(&"manifest.json".to_string()));
+    }
+
+    #[test]
+    fn automatic_backups_keep_the_newest_up_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Gig.buddy");
+        save(&path, &document("Show")).unwrap();
+        for minute in 0..5 {
+            add_backup(&path, &document(&format!("Backup {minute}")), &format!("2026-12-01 10-0{minute}-00"), 3).unwrap();
+        }
+        let list = backups(&path).unwrap();
+        assert_eq!(list, vec!["autosave/2026-12-01 10-04-00", "autosave/2026-12-01 10-03-00", "autosave/2026-12-01 10-02-00"]);
+        assert_eq!(load(&path, &list[2]).unwrap().common.name, "Backup 2");
+        save(&path, &document("Show 2")).unwrap();
+        assert_eq!(backups(&path).unwrap().len(), 4, "saving keeps the automatic backups");
+        assert!(load(&path, "autosave/nothing").is_err());
+    }
+}

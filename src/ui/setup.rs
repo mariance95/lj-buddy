@@ -14,16 +14,18 @@ pub(super) enum SetupTab {
     Screens,
     Fixtures,
     Output,
+    Backups,
 }
 
 impl SetupTab {
-    const ALL: [SetupTab; 3] = [SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output];
+    const ALL: [SetupTab; 4] = [SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups];
 
     fn name(self) -> &'static str {
         match self {
             SetupTab::Screens => "Screens",
             SetupTab::Fixtures => "Fixtures",
             SetupTab::Output => "Output",
+            SetupTab::Backups => "Backups",
         }
     }
 }
@@ -44,6 +46,9 @@ pub(super) enum Field {
     EffectName(u32),
     EffectValue(u32, EffectParam),
     ViewName(u16),
+    PageName(u16),
+    BackupMinutes,
+    BackupLimit,
 }
 
 pub(super) struct Entry {
@@ -181,6 +186,7 @@ impl Console {
                     SetupTab::Screens => self.setup_screens(ui),
                     SetupTab::Fixtures => self.setup_fixtures(ui),
                     SetupTab::Output => self.setup_output(ui),
+                    SetupTab::Backups => self.setup_backups(ui),
                 });
             });
         });
@@ -830,6 +836,26 @@ impl Console {
                 self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
             }
             Field::EffectValue(id, param) => param.set(self.show.effect_mut(id).ok_or("Unknown effect")?, &text)?,
+            Field::PageName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(page) = self.pages.get_mut(&number) {
+                    page.name = name;
+                }
+            }
+            Field::BackupMinutes => {
+                let minutes: u32 = parse_number(&text)?;
+                if !(1..=240).contains(&minutes) {
+                    return Err("Use 1 to 240 minutes".into());
+                }
+                self.backups.minutes = minutes;
+            }
+            Field::BackupLimit => {
+                let limit: u32 = parse_number(&text)?;
+                if !(1..=crate::file::MAX_BACKUPS).contains(&limit) {
+                    return Err(format!("Keep 1 to {} backups", crate::file::MAX_BACKUPS));
+                }
+                self.backups.limit = limit;
+            }
             Field::ViewName(number) => {
                 let name = non_empty(&text)?.to_string();
                 if let Some(view) = self.show.views.get_mut(&number) {

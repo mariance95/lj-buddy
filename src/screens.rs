@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::show::Attribute;
@@ -175,6 +177,61 @@ pub struct Screen {
     pub panels: Vec<Panel>,
 }
 
+pub const SCREENS_PER_PAGE: usize = 9;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Page {
+    pub name: String,
+    pub screens: Vec<Screen>,
+    #[serde(default)]
+    pub levels: BTreeMap<u32, f32>,
+}
+
+impl Page {
+    pub fn new(number: u16) -> Self {
+        Self { name: format!("Page {number}"), screens: vec![Screen::default(); SCREENS_PER_PAGE], levels: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum FaderScreen {
+    Faders { count: u8 },
+    Buttons { groups: u8, per_group: u8 },
+}
+
+impl FaderScreen {
+    pub const FADER_COUNTS: [u8; 6] = [4, 8, 12, 16, 20, 24];
+    pub const GROUP_COUNTS: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    pub const BUTTON_COUNTS: [u8; 4] = [4, 8, 16, 32];
+    pub const FADER_GROUP: u8 = 4;
+
+    pub fn faders() -> Self {
+        FaderScreen::Faders { count: 12 }
+    }
+
+    pub fn buttons() -> Self {
+        FaderScreen::Buttons { groups: 6, per_group: 16 }
+    }
+
+    pub fn count(self) -> u32 {
+        match self {
+            FaderScreen::Faders { count } => count as u32,
+            FaderScreen::Buttons { groups, per_group } => groups as u32 * per_group as u32,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FaderScreen::Faders { .. } => "Faders",
+            FaderScreen::Buttons { .. } => "Buttons",
+        }
+    }
+}
+
+pub fn first_index(screens: &[FaderScreen], screen: usize) -> u32 {
+    screens[..screen].iter().map(|s| s.count()).sum::<u32>() + 1
+}
+
 fn scale_edge(edge: u8, from: u8, to: u8) -> u8 {
     ((edge as u32 * to as u32 + from as u32 / 2) / from as u32) as u8
 }
@@ -280,6 +337,8 @@ mod tests {
         assert!(pool.fits(2, 1, GRID));
         assert!(pool.fits(1, 2, GRID));
         assert!(!View::Programmer.fits(3, 4, GRID));
+        let banks = [FaderScreen::faders(), FaderScreen::buttons(), FaderScreen::Faders { count: 4 }];
+        assert_eq!((first_index(&banks, 0), first_index(&banks, 1), first_index(&banks, 2)), (1, 13, 109));
     }
 
     #[test]

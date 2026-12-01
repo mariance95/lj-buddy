@@ -37,7 +37,8 @@ impl Function {
     }
 }
 
-pub(super) const FUNCTION_KEYS: [&str; 12] = ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group"];
+pub(super) const FUNCTION_KEYS: [&str; 16] =
+    ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group", "Page", "", "", ""];
 
 const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
 
@@ -48,6 +49,7 @@ pub(super) const DRAWER_WIDTH: f32 = 430.0;
 impl Console {
     pub(super) fn run(&mut self) {
         let input = std::mem::take(&mut self.line);
+        let typed = input.clone();
         let show = &self.show;
         let parsed = command::parse(&input, &|group| show.group_members(group));
         self.message = match parsed {
@@ -78,6 +80,10 @@ impl Console {
                     }
                     None => {}
                 }
+                if let Some(page) = parsed.page {
+                    self.go_page(page);
+                    parts.push(format!("page {page}"));
+                }
                 Ok(format!("{input}  →  {}", parts.join(", ")))
             }
             Err(error) => {
@@ -85,6 +91,7 @@ impl Console {
                 Err(error.to_string())
             }
         };
+        self.record(&typed);
     }
 
     pub(super) fn press(&mut self, key: &str) {
@@ -141,7 +148,7 @@ impl Console {
                 self.message = Ok(if on { "Blind on: changes stay off stage until Blind is off" } else { "Blind off: changes are live" }.into());
             }
             "Attribute" => self.attribute_bank = !self.attribute_bank,
-            "Fixture" | "Group" => command::append(&mut self.line, key),
+            "Fixture" | "Group" | "Page" => command::append(&mut self.line, key),
             _ => self.message = Ok(format!("{key} is not defined yet")),
         }
         self.focus_line = true;
@@ -169,6 +176,9 @@ impl Console {
         for row in FUNCTION_KEYS.chunks(4) {
             ui.horizontal(|ui| {
                 for &key in row {
+                    if key.is_empty() {
+                        continue;
+                    }
                     let pending = matches!(key, "Assign" | "Set");
                     let (fill, ink) = if key == "Store" {
                         (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)

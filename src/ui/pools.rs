@@ -49,7 +49,8 @@ impl Console {
             PoolKind::Groups => self.show.groups.iter().find(|g| g.id == number as u32).map(|g| Slot { name: g.name.clone(), swatch: None, lit: false }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| Slot { name: e.name.clone(), swatch: None, lit: e.running() }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: v.camera == self.camera }),
-            PoolKind::Pages | PoolKind::Sequences => None,
+            PoolKind::Pages => self.pages.get(&number).map(|p| Slot { name: p.name.clone(), swatch: None, lit: number == self.page }),
+            PoolKind::Sequences => None,
         }
     }
 
@@ -59,7 +60,8 @@ impl Console {
             PoolKind::Groups => self.show.groups.len(),
             PoolKind::Effects => self.show.effects.iter().filter(|e| e.id != DRAFT).count(),
             PoolKind::Views => self.show.views.len(),
-            PoolKind::Pages | PoolKind::Sequences => 0,
+            PoolKind::Pages => self.pages.len(),
+            PoolKind::Sequences => 0,
         }
     }
 
@@ -183,7 +185,8 @@ impl Console {
                 self.message = Ok(format!("{name} on the stage view"));
             }
             PoolKind::Views => self.store_view(number),
-            PoolKind::Pages | PoolKind::Sequences => self.message = Err(format!("{}s are not available yet", pool_name(kind))),
+            PoolKind::Pages => self.go_page(number),
+            PoolKind::Sequences => self.message = Err("Sequences are not available yet".into()),
         }
     }
 
@@ -232,7 +235,7 @@ impl Console {
                 self.store_view(number);
                 true
             }
-            (_, PoolKind::Pages | PoolKind::Sequences) | (Function::Store | Function::Delete | Function::Move | Function::Copy, PoolKind::Groups) => {
+            (_, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Delete | Function::Move | Function::Copy, PoolKind::Groups) => {
                 self.message = Err(format!("{} does not work on {}s yet", function.name(), pool_name(kind)));
                 false
             }
@@ -254,6 +257,12 @@ impl Console {
                     PoolKind::Views => {
                         self.show.views.remove(&number);
                     }
+                    PoolKind::Pages => {
+                        if let Err(error) = self.remove_page(number) {
+                            self.message = Err(error);
+                            return;
+                        }
+                    }
                     _ => {}
                 }
                 self.message = Ok(format!("{name} deleted"));
@@ -265,6 +274,7 @@ impl Console {
                     PoolKind::Preset(attribute) => Field::PresetName(attribute, number),
                     PoolKind::Effects => Field::EffectName(number as u32),
                     PoolKind::Views => Field::ViewName(number),
+                    PoolKind::Pages => Field::PageName(number),
                     _ => Field::GroupName(number as u32),
                 };
                 self.entry = Some(Entry::letters(field, format!("Name for {name}"), current));
@@ -291,6 +301,10 @@ impl Console {
                         PoolKind::Preset(attribute) => self.show.copy_preset(attribute, from, number),
                         PoolKind::Effects if moving => self.show.move_effect(from as u32, number as u32),
                         PoolKind::Effects => self.show.copy_effect(from as u32, number as u32),
+                        PoolKind::Pages => {
+                            self.copy_page(from, number, moving);
+                            true
+                        }
                         PoolKind::Views => {
                             let view = self.show.views.remove(&from).unwrap();
                             if let Some(previous) = self.show.views.insert(number, view.clone())

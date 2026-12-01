@@ -47,7 +47,20 @@ teclados propios.
     `universo.dirección`.
   - **Output:** cada universo se asigna a un adaptador de red con Art-Net o
     sACN y un destino.
-- **Guardado:** Screens, Setup y show se guardan al cerrar.
+- **Pages:** cada página tiene sus Screens (1.1 a 1.9, 2.1 a 2.9…). Se cambia
+  desde el botón Pages (grilla de 5x8), el pool de Pages o con `Page 2 Enter`.
+  Elegir un lugar vacío crea esa página.
+- **Faders y botones:** arriba, al lado de las Screens. El + agrega una screen
+  de Faders (12 en 3 grupos de 4, con 3 botones arriba y 2 abajo) o de
+  Botones (6 grupos de 16). Se numeran por página y siguen de una screen a la
+  otra (1.1–1.12, 1.13…). Manteniendo apretada una: Edit, Copy, Move, Delete.
+- **Guardado:** botón Save arriba a la derecha. Un toque abre New, Open, Save
+  y Save as; dos toques hacen un backup rápido. El show es un archivo
+  `.buddy` (un zip) con `show/` en JSON separado en common, connection,
+  fixtures, sequences, cues, presets, effects e history; `backup/` con el
+  guardado anterior, y `autosave/` con los backups automáticos (cada 15
+  minutos y hasta 10 por defecto, configurable en Setup → Backups hasta 100).
+  Al salir siempre pide confirmación.
 
 Todavía no envía DMX.
 

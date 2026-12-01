@@ -1,13 +1,20 @@
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::effects::Channel;
 use crate::output::{self, Adapter, Output, UsbDevice};
-use crate::screens::{self, Grid, PoolKind, Screen, View};
+use crate::file::BackupSettings;
+use crate::screens::{self, FaderScreen, Grid, Page, PoolKind, SCREENS_PER_PAGE, Screen, View};
 use crate::show::{Camera, Kind, POOL_SIZE, Show, TRUSSES};
 use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
+mod banks;
 mod effects;
+mod files;
+mod pages;
 mod pools;
 mod programmer;
 mod setup;
@@ -16,11 +23,12 @@ mod sheets;
 use programmer::Function;
 use setup::{AddFixtures, Confirm, Entry, SetupTab};
 
-const SCREEN_COUNT: usize = 9;
+const SCREEN_COUNT: usize = SCREENS_PER_PAGE;
 const HEADER: f32 = 30.0;
 const SCREEN_BUTTON: f32 = 56.0;
 const LONG_PRESS: f64 = 0.5;
 const SCREENS_KEY: &str = "screens";
+const SESSION_KEY: &str = "session";
 const SETTINGS_KEY: &str = "settings";
 const SHOW_KEY: &str = "show";
 
@@ -28,6 +36,28 @@ const SHOW_KEY: &str = "show";
 struct Settings {
     grid: Grid,
     output: Output,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Session {
+    page: u16,
+    pages: BTreeMap<u16, Page>,
+    fader_screens: Vec<FaderScreen>,
+    backups: BackupSettings,
+    path: Option<PathBuf>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self { page: 1, pages: BTreeMap::new(), fader_screens: vec![FaderScreen::faders()], backups: BackupSettings::default(), path: None }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Main {
+    Grid,
+    Bank(usize),
 }
 
 struct Picker {
@@ -54,6 +84,8 @@ enum Target {
     Panel(usize),
     Sheet(usize),
     Form(u32),
+    Bank(usize),
+    AddBank,
 }
 
 struct Menu {
@@ -104,11 +136,37 @@ pub struct Console {
     form_anchor: Rect,
     point_drag: Option<usize>,
     camera: Camera,
+    pages: BTreeMap<u16, Page>,
+    page: u16,
+    pages_open: bool,
+    pages_button: Rect,
+    fader_screens: Vec<FaderScreen>,
+    main: Main,
+    bank_editor: Option<usize>,
+    bank_moving: Option<usize>,
+    path: Option<PathBuf>,
+    backups: BackupSettings,
+    last_backup: f64,
+    save_menu: bool,
+    save_tap: Option<f64>,
+    save_button_rect: Rect,
+    confirm_exit: bool,
+    confirm_new: bool,
+    allow_close: bool,
 }
 
 impl Console {
     pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
-        let mut screens: Vec<Screen> = storage.and_then(|s| eframe::get_value(s, SCREENS_KEY)).unwrap_or_default();
+        let mut session: Session = storage.and_then(|s| eframe::get_value(s, SESSION_KEY)).unwrap_or_default();
+        if session.pages.is_empty() {
+            let mut first = Page::new(1);
+            if let Some(old) = storage.and_then(|s| eframe::get_value::<Vec<Screen>>(s, SCREENS_KEY)) {
+                first.screens = old;
+            }
+            session.pages.insert(1, first);
+        }
+        session.page = session.page.max(1);
+        let mut screens = session.pages.entry(session.page).or_insert_with(|| Page::new(session.page)).screens.clone();
         screens.resize_with(SCREEN_COUNT, Screen::default);
         let settings = storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
         let mut show: Show = storage.and_then(|s| eframe::get_value(s, SHOW_KEY)).unwrap_or_else(Show::demo);
@@ -156,6 +214,23 @@ impl Console {
             form_anchor: Rect::NOTHING,
             point_drag: None,
             camera: Camera::default(),
+            pages: session.pages,
+            page: session.page,
+            pages_open: false,
+            pages_button: Rect::NOTHING,
+            fader_screens: session.fader_screens,
+            main: Main::Grid,
+            bank_editor: None,
+            bank_moving: None,
+            path: session.path,
+            backups: session.backups,
+            last_backup: 0.0,
+            save_menu: false,
+            save_tap: None,
+            save_button_rect: Rect::NOTHING,
+            confirm_exit: false,
+            confirm_new: false,
+            allow_close: false,
         }
     }
 
@@ -170,6 +245,9 @@ impl Console {
             || self.adapter_picker.is_some()
             || self.usb_picker.is_some()
             || self.effect_store_open
+            || self.bank_editor.is_some()
+            || self.confirm_exit
+            || self.confirm_new
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -208,6 +286,7 @@ impl Console {
         self.current = index;
         self.drag = None;
         self.setup_open = false;
+        self.main = Main::Grid;
     }
 
     fn screen_menu_action(&mut self, screen: usize, action: &str) {
@@ -244,9 +323,13 @@ impl Console {
             for index in 0..SCREEN_COUNT {
                 self.screen_button(ui, index);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("Show: {}", self.show.name)).monospace().color(DIM));
+            ui.add_space(4.0);
+            ui.separator();
+            let room = (ui.available_width() - files::SAVE_WIDTH - 24.0).max(60.0);
+            egui::ScrollArea::horizontal().id_salt("fader-screens").max_width(room).show(ui, |ui| {
+                ui.horizontal(|ui| self.bank_buttons(ui));
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.save_button(ui));
         });
     }
 
@@ -265,7 +348,7 @@ impl Console {
             }
         }
 
-        let active = index == self.current && !self.setup_open;
+        let active = index == self.current && !self.setup_open && self.main == Main::Grid;
         let painter = ui.painter();
         let border = if self.moving == Some(index) {
             Stroke::new(2.0, ERROR)
@@ -275,7 +358,7 @@ impl Console {
             Stroke::new(1.0, if response.hovered() { DIM } else { LINE })
         };
         painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
-        painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, (index + 1).to_string(), FontId::monospace(11.0), if active { ACCENT } else { DIM });
+        painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, format!("{}.{}", self.page, index + 1), FontId::monospace(11.0), if active { ACCENT } else { DIM });
 
         let preview = Rect::from_center_size(rect.center() + vec2(0.0, 7.0), vec2(SCREEN_BUTTON - 10.0, (SCREEN_BUTTON - 10.0) / 2.0));
         painter.rect_filled(preview, 2.0, BG);
@@ -303,6 +386,8 @@ impl Console {
                 }
             },
             Target::Form(form) => (self.show.forms.iter().find(|f| f.id == form).map(|f| f.name.clone()).unwrap_or_default(), words(&["Delete"])),
+            Target::Bank(screen) => (format!("Fader screen {}", screen + 1), words(&["Edit", "Copy", "Move", "Delete"])),
+            Target::AddBank => ("New fader screen".into(), words(&["Faders", "Buttons"])),
         };
         let mut chosen = None;
         let area = egui::Area::new(Id::unique("menu"))
@@ -313,10 +398,11 @@ impl Console {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(150.0);
                     ui.label(RichText::new(title).monospace().color(DIM));
-                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    let height = if actions.len() > 8 { 420.0 } else { f32::INFINITY };
+                    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height.min(420.0)).show(ui, |ui| {
                         for action in &actions {
                             let enabled = action != "Paste" || self.clipboard.is_some();
-                            let danger = matches!(target, Target::Screen(_) | Target::Panel(_) | Target::Form(_)) && matches!(action.as_str(), "Clear" | "Remove" | "Delete");
+                            let danger = !matches!(target, Target::Sheet(_)) && matches!(action.as_str(), "Clear" | "Remove" | "Delete");
                             let text = RichText::new(action).size(15.0).color(if danger { ERROR } else { TEXT });
                             if ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(150.0, 44.0))).clicked() {
                                 chosen = Some(action.clone());
@@ -338,6 +424,8 @@ impl Console {
                     self.show.remove_form(form);
                     self.message = Ok("Custom form deleted".into());
                 }
+                Target::Bank(screen) => self.bank_action(screen, &action),
+                Target::AddBank => self.bank_action(0, &action),
             }
             self.menu = None;
         } else if ctx.input(|i| i.pointer.any_pressed())
@@ -362,6 +450,7 @@ impl Console {
                 self.programmer_open = !self.programmer_open;
                 if self.programmer_open {
                     self.effects_open = false;
+                    self.pages_open = false;
                 }
             }
             self.command_button = command.rect;
@@ -375,6 +464,16 @@ impl Console {
             }
             if effects.clicked() {
                 self.open_effects(!self.effects_open);
+            }
+            let pages = toggle_button(ui, &format!("Pages\n{}", self.page), self.pages_open, width, pools::pool_tint(PoolKind::Pages));
+            pages.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Pages"));
+            self.pages_button = pages.rect;
+            if pages.clicked() {
+                self.pages_open = !self.pages_open;
+                if self.pages_open {
+                    self.programmer_open = false;
+                    self.open_effects(false);
+                }
             }
         });
     }
@@ -786,20 +885,31 @@ impl eframe::App for Console {
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
         egui::Panel::right("sidebar").exact_size(110.0).frame(gap).show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default().frame(gap).show(ui, |ui| if self.setup_open { self.setup(ui) } else { self.screen(ui) });
+        egui::CentralPanel::default().frame(gap).show(ui, |ui| match (self.setup_open, self.main) {
+            (true, _) => self.setup(ui),
+            (false, Main::Grid) => self.screen(ui),
+            (false, Main::Bank(screen)) => self.bank_view(ui, screen),
+        });
         let ctx = ui.ctx().clone();
         self.menu(&ctx);
         self.command_drawer(&ctx);
         self.effects_drawer(&ctx);
+        self.pages_drawer(&ctx);
+        self.save_menu(&ctx);
+        self.bank_editor(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
         self.adapter_dialog(&ctx);
         self.usb_dialog(&ctx);
         self.entry_dialog(&ctx);
+        self.confirm_dialogs(&ctx);
+        self.auto_backup(&ctx, now);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, SCREENS_KEY, &self.screens);
+        self.sync_page();
+        let session = Session { page: self.page, pages: self.pages.clone(), fader_screens: self.fader_screens.clone(), backups: self.backups, path: self.path.clone() };
+        eframe::set_value(storage, SESSION_KEY, &session);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
         eframe::set_value(storage, SHOW_KEY, &self.show);
     }
@@ -829,7 +939,7 @@ mod screen_tests {
 
     use super::{Console, Function, SCREEN_COUNT, Target};
     use crate::output::{Protocol, UsbDevice};
-    use crate::screens::{Area, Grid, View};
+    use crate::screens::{Area, FaderScreen, Grid, View};
     use crate::effects::{Channel, Form, Phasing, Range, Scope};
     use crate::show::{Attribute, DRAFT, Kind, Patch};
 
@@ -1308,6 +1418,124 @@ mod screen_tests {
         tap(&mut harness, "Fit");
         assert_eq!(harness.state().camera.zoom, 1.0);
         save(&mut harness, "24-sheets-views");
+    }
+
+    #[test]
+    fn pages_switch_screens() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Pools", "Dimmer");
+        tap(&mut harness, "Pages");
+        assert!(harness.state().pages_open);
+        save(&mut harness, "25-pages");
+        tap(&mut harness, "Go to page 2");
+        assert_eq!(harness.state().page, 2);
+        assert!(harness.state().screens[0].panels.is_empty(), "page 2 starts empty");
+        open(&mut harness, (0, 0), "Pools", "Pages");
+        tap(&mut harness, "Command");
+        for key in ["Page", "1", "Enter"] {
+            tap(&mut harness, key);
+        }
+        assert_eq!(harness.state().page, 1);
+        assert_eq!(harness.state().screens[0].panels[0].view, View::Pool(Attribute::Dimmer));
+        assert_eq!(harness.state().show.history.last().unwrap().command, "Page 1");
+        tap(&mut harness, "Pages");
+        tap(&mut harness, "Go to page 3");
+        assert_eq!(harness.state().page, 3);
+        let pages: Vec<u16> = harness.state().pages.keys().copied().collect();
+        assert_eq!(pages, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn fader_screens_number_their_faders() {
+        let mut harness = harness();
+        tap(&mut harness, "Fader screen 1");
+        assert_eq!(harness.state().main, super::Main::Bank(0));
+        assert!(harness.query_by_label("Fader 1.12").is_some());
+        assert!(harness.query_by_label("Fader 1.12 key 5").is_some());
+        save(&mut harness, "26-faders");
+        let fader = harness.get_by_label("Fader 1.2").rect();
+        click(&mut harness, fader.center());
+        let level = harness.state().pages[&1].levels[&2];
+        assert!((level - 0.5).abs() < 0.05, "{level}");
+
+        tap(&mut harness, "Add fader screen");
+        tap(&mut harness, "Buttons");
+        assert_eq!(harness.state().main, super::Main::Bank(1));
+        assert!(harness.query_by_label("Button 1.13").is_some());
+        assert!(harness.query_by_label("Button 1.108").is_some());
+        save(&mut harness, "27-buttons");
+
+        hold(&mut harness, "Fader screen 1");
+        tap(&mut harness, "Edit");
+        assert_eq!(harness.state().bank_editor, Some(0));
+        harness.state_mut().fader_screens[0] = FaderScreen::Faders { count: 4 };
+        tap(&mut harness, "Close");
+        tap(&mut harness, "Fader screen 2");
+        assert!(harness.query_by_label("Button 1.5").is_some());
+        hold(&mut harness, "Fader screen 2");
+        tap(&mut harness, "Delete");
+        assert_eq!(harness.state().fader_screens.len(), 1);
+        tap(&mut harness, "Screen 1");
+        assert_eq!(harness.state().main, super::Main::Grid);
+    }
+
+    #[test]
+    fn shows_save_and_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Gig.buddy");
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Pools", "Colour");
+        harness.state_mut().show.select(&[1]);
+        harness.state_mut().show.new_draft(crate::effects::Channel::Dimmer);
+        harness.state_mut().show.store_effect(DRAFT, 4);
+        harness.state_mut().go_page(2);
+        harness.state_mut().save_to(&path).unwrap();
+        assert_eq!(harness.state().show.name, "Gig");
+
+        tap(&mut harness, "Save");
+        assert!(harness.state().save_menu, "one tap opens the save menu");
+        save(&mut harness, "28-save-menu");
+        tap(&mut harness, "New show");
+        tap(&mut harness, "New show");
+        assert!(harness.state().show.fixtures.is_empty());
+        assert_eq!(harness.state().path, None);
+
+        harness.state_mut().open_from(&path, crate::file::SHOW).unwrap();
+        let state = harness.state();
+        assert_eq!((state.show.name.as_str(), state.page, state.show.fixtures.len()), ("Gig", 2, 16));
+        assert!(state.show.effect(4).is_some());
+        assert_eq!(state.pages[&1].screens[0].panels[0].view, View::Pool(Attribute::Colour));
+
+        let mut fast = Harness::builder().with_size([1600.0, 900.0]).with_pixels_per_point(1.0).with_step_dt(0.02).build_eframe(|cc| {
+            crate::theme::apply(&cc.egui_ctx);
+            Console::new(None)
+        });
+        fast.run_steps(2);
+        fast.state_mut().path = Some(path.clone());
+        let pos = fast.get_by_label("Save").rect().center();
+        fast.hover_at(pos);
+        fast.step();
+        for _ in 0..2 {
+            fast.drag_at(pos);
+            fast.step();
+            fast.drop_at(pos);
+            fast.step();
+        }
+        fast.run_steps(30);
+        assert!(!fast.state().save_menu, "two taps make a quick backup instead");
+        assert_eq!(crate::file::backups(&path).unwrap().len(), 1);
+        assert!(fast.state().message.as_ref().unwrap().starts_with("Quick backup"));
+    }
+
+    #[test]
+    fn closing_always_asks_first() {
+        let mut harness = harness();
+        harness.state_mut().confirm_exit = true;
+        harness.run();
+        save(&mut harness, "29-exit");
+        assert!(harness.query_by_label("Exit LJ Buddy?").is_some());
+        tap(&mut harness, "Cancel");
+        assert!(!harness.state().confirm_exit && !harness.state().allow_close);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod command;
 mod effects;
+mod file;
 mod output;
 mod screens;
 mod show;

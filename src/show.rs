@@ -195,7 +195,7 @@ pub struct Preset {
 
 pub const POOL_SIZE: u16 = 999;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pool {
     pub attribute: Attribute,
     pub presets: BTreeMap<u16, Preset>,
@@ -215,6 +215,8 @@ pub struct Show {
     pub forms: Vec<CustomForm>,
     #[serde(default)]
     pub views: BTreeMap<u16, StageView>,
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
     #[serde(skip)]
     pub highlight: bool,
     #[serde(skip)]
@@ -222,6 +224,13 @@ pub struct Show {
 }
 
 pub const DRAFT: u32 = 0;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub time: String,
+    pub command: String,
+    pub result: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Camera {
@@ -329,10 +338,23 @@ impl Show {
             effects: Vec::new(),
             forms: Vec::new(),
             views,
+            history: Vec::new(),
             highlight: false,
             blind: None,
         };
         show.normalize();
+        show
+    }
+
+    pub fn empty(name: &str) -> Self {
+        let mut show = Show::demo();
+        show.name = name.into();
+        show.groups.clear();
+        show.fixtures.clear();
+        for pool in &mut show.pools {
+            pool.presets.clear();
+        }
+        show.views.retain(|&n, _| n == 1);
         show
     }
 

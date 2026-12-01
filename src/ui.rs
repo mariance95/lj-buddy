@@ -128,11 +128,11 @@ impl Console {
     }
 
     fn select_screen(&mut self, index: usize) {
-        if let Some(source) = self.moving.take() {
-            if source != index {
-                self.screens.swap(source, index);
-                self.message = Ok(format!("Screen {} moved to Screen {}", source + 1, index + 1));
-            }
+        if let Some(source) = self.moving.take()
+            && source != index
+        {
+            self.screens.swap(source, index);
+            self.message = Ok(format!("Screen {} moved to Screen {}", source + 1, index + 1));
         }
         self.current = index;
         self.drag = None;

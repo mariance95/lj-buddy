@@ -63,23 +63,22 @@ func Handler(version string, show, quit func()) http.Handler {
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"version": version, "formats": convert.Formats})
 	})
+	mux.HandleFunc("POST /api/inspect", func(w http.ResponseWriter, r *http.Request) {
+		inputs, ok := uploaded(w, r)
+		if !ok {
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		items, fixtures := convert.Inspect(inputs)
+		writeJSON(w, map[string]any{"items": items, "fixtures": fixtures})
+	})
 	mux.HandleFunc("POST /api/convert", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseMultipartForm(64 << 20); err != nil {
-			http.Error(w, "No se pudieron recibir los archivos: "+err.Error(), http.StatusBadRequest)
+		inputs, ok := uploaded(w, r)
+		if !ok {
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
 		target := r.FormValue("target")
-		var inputs []convert.Input
-		for _, fh := range r.MultipartForm.File["files"] {
-			f, err := fh.Open()
-			if err != nil {
-				continue
-			}
-			data, _ := io.ReadAll(f)
-			f.Close()
-			inputs = append(inputs, convert.Input{Name: fh.Filename, Data: data})
-		}
 		res := convert.Run(inputs, target)
 		out := map[string]any{"items": res.Items, "files": len(res.Files)}
 		if len(res.Files) > 0 {
@@ -115,6 +114,24 @@ func Handler(version string, show, quit func()) http.Handler {
 		go once.Do(quit)
 	})
 	return mux
+}
+
+func uploaded(w http.ResponseWriter, r *http.Request) ([]convert.Input, bool) {
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		http.Error(w, "No se pudieron recibir los archivos: "+err.Error(), http.StatusBadRequest)
+		return nil, false
+	}
+	var inputs []convert.Input
+	for _, fh := range r.MultipartForm.File["files"] {
+		f, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		data, _ := io.ReadAll(f)
+		f.Close()
+		inputs = append(inputs, convert.Input{Name: fh.Filename, Data: data})
+	}
+	return inputs, true
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

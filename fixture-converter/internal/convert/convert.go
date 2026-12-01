@@ -345,6 +345,41 @@ func write(f model.Fixture, target, source string, rep *model.Report) []File {
 	return out
 }
 
+// TargetResult is what one format will receive from a fixture built in the creator.
+type TargetResult struct {
+	Format   string   `json:"format"`
+	Files    []string `json:"files"`
+	Warnings []string `json:"warnings"`
+}
+
+// Export writes a fixture made in the creator to each target format.
+func Export(f model.Fixture, targets []string) ([]File, []TargetResult) {
+	f.Clean()
+	var files []File
+	var results []TargetResult
+	used := map[string]bool{}
+	for _, t := range targets {
+		rep := &model.Report{}
+		if len(f.Modes) == 0 {
+			rep.Warn("El fixture no tiene modos.")
+		}
+		for _, m := range f.Modes {
+			if len(m.Channels) == 0 {
+				rep.Warn("El modo %q no tiene canales.", m.Name)
+			}
+		}
+		res := TargetResult{Format: t, Warnings: []string{}}
+		for _, file := range write(f, t, "LJ Buddy Fixture Creator", rep) {
+			file.Name = unique(used, file.Name)
+			res.Files = append(res.Files, file.Name)
+			files = append(files, file)
+		}
+		res.Warnings = append(res.Warnings, rep.Warnings...)
+		results = append(results, res)
+	}
+	return files, results
+}
+
 // Zip packs the converted files.
 func Zip(files []File) ([]byte, error) {
 	var buf bytes.Buffer

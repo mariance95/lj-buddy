@@ -7,14 +7,22 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"sync"
 
 	"github.com/mariance95/lj-buddy/fixture-converter/internal/convert"
+	"github.com/mariance95/lj-buddy/fixture-converter/internal/model"
 )
 
 //go:embed index.html
 var indexHTML []byte
+
+//go:embed creator.js
+var creatorJS []byte
+
+//go:embed creator.css
+var creatorCSS []byte
 
 type store struct {
 	mu    sync.Mutex
@@ -23,8 +31,8 @@ type store struct {
 }
 
 type download struct {
-	name string
-	data []byte
+	name, kind string
+	data       []byte
 }
 
 func (s *store) put(d download) string {
@@ -60,6 +68,43 @@ func Handler(version string, show, quit func()) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(indexHTML)
 	})
+	static := func(body []byte, kind string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", kind)
+			w.Header().Set("Cache-Control", "no-store")
+			w.Write(body)
+		}
+	}
+	mux.HandleFunc("GET /creator.js", static(creatorJS, "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /creator.css", static(creatorCSS, "text/css; charset=utf-8"))
+	mux.HandleFunc("POST /api/check", func(w http.ResponseWriter, r *http.Request) {
+		req, ok := exportRequest(w, r)
+		if !ok {
+			return
+		}
+		_, results := convert.Export(req.Fixture, req.Targets)
+		writeJSON(w, map[string]any{"results": results})
+	})
+	mux.HandleFunc("POST /api/export", func(w http.ResponseWriter, r *http.Request) {
+		req, ok := exportRequest(w, r)
+		if !ok {
+			return
+		}
+		files, results := convert.Export(req.Fixture, req.Targets)
+		out := map[string]any{"results": results, "files": len(files)}
+		switch {
+		case len(files) == 1:
+			out["download"] = st.put(download{name: files[0].Name, kind: "application/octet-stream", data: files[0].Data})
+		case len(files) > 1:
+			zip, err := convert.Zip(files)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			out["download"] = st.put(download{name: model.FileName(req.Fixture.Manufacturer+" "+req.Fixture.Name) + ".zip", kind: "application/zip", data: zip})
+		}
+		writeJSON(w, out)
+	})
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"version": version, "formats": convert.Formats})
 	})
@@ -87,7 +132,7 @@ func Handler(version string, show, quit func()) http.Handler {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			out["download"] = st.put(download{name: "fixtures-" + target + ".zip", data: zip})
+			out["download"] = st.put(download{name: "fixtures-" + target + ".zip", kind: "application/zip", data: zip})
 		}
 		writeJSON(w, out)
 	})
@@ -97,8 +142,8 @@ func Handler(version string, show, quit func()) http.Handler {
 			http.Error(w, "La descarga ya no está disponible; convertí de nuevo.", http.StatusNotFound)
 			return
 		}
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+d.name+`"`)
+		w.Header().Set("Content-Type", d.kind)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": d.name}))
 		w.Write(d.data)
 	})
 	mux.HandleFunc("POST /api/show", func(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +159,20 @@ func Handler(version string, show, quit func()) http.Handler {
 		go once.Do(quit)
 	})
 	return mux
+}
+
+type exportBody struct {
+	Fixture model.Fixture `json:"fixture"`
+	Targets []string      `json:"targets"`
+}
+
+func exportRequest(w http.ResponseWriter, r *http.Request) (exportBody, bool) {
+	var req exportBody
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
+		http.Error(w, "Datos del fixture inválidos: "+err.Error(), http.StatusBadRequest)
+		return req, false
+	}
+	return req, true
 }
 
 func uploaded(w http.ResponseWriter, r *http.Request) ([]convert.Input, bool) {

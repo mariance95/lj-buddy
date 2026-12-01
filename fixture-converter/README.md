@@ -27,6 +27,25 @@ Cada archivo muestra un reporte con lo que no se pudo pasar exacto. Cerrar la
 ventana cierra el programa. Si lo abrís otra vez mientras está abierto, se
 trae al frente la ventana que ya estaba.
 
+### Crear o editar un fixture
+
+La pestaña **Crear / Editar** arma fixtures nuevos o corrige existentes, paso a paso:
+
+1. **Plantilla o archivo**: empezás desde una plantilla (PAR RGB, RGBW, cabeza
+   móvil spot, wash, barra de píxeles, strobo, láser o en blanco) o abrís
+   cualquier fixture de los formatos de arriba. Desde **Convertir** también se
+   puede mandar un fixture al editor con **Editar en el creador**.
+2. **Datos**: fabricante, nombre, tipo, ángulo de haz, peso, recorrido de pan y tilt.
+3. **Canales**: agregás atributos desde la paleta, los ordenás arrastrando,
+   activás 16 bit y elegís el valor inicial. Los modos se agregan, duplican y
+   renombran (doble clic). Una revisión avisa huecos, canales repetidos y
+   atributos que grandMA2 no acepta.
+4. **Rangos**: barra 0–255 con cortes que se arrastran, nombre, tipo y color
+   de cada rango, y atajos por tipo de canal (rueda de color, shutter, gobos…).
+5. **Celdas**: elegís qué canales forman un píxel y cuántos tiene el equipo.
+6. **Exportar**: a uno o varios programas a la vez, viendo antes los avisos de
+   cada uno. El trabajo se guarda solo como borrador y se puede guardar como `.json`.
+
 ### Desde la consola
 
 Con argumentos no abre la ventana y escribe el resultado en la consola:

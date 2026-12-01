@@ -15,11 +15,11 @@ go test ./...
 rm -rf dist && mkdir -p dist/linux
 
 go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 \
-  --icon ../artnet-translator/assets/icon.png --manifest cli \
+  --icon ../artnet-translator/assets/icon.png --manifest gui \
   --product-name "LJ Buddy Fixture Converter" --file-description "LJ Buddy Fixture Converter" \
   --product-version "${VERSION}" --file-version "${VERSION}"
 
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/lj-buddy-fixture-converter.exe .
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS} -H windowsgui" -o dist/lj-buddy-fixture-converter.exe .
 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/linux/lj-buddy-fixture-converter .
 rm -f rsrc_windows_*.syso
 

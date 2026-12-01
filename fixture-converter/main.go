@@ -1,12 +1,12 @@
 // LJ Buddy Fixture Converter: converts fixture libraries between FreeStyler, grandMA2, dot2,
-// Avolites Titan and LJ Buddy. Without arguments it opens a local web panel.
+// Avolites Titan and LJ Buddy. Without arguments it opens its window; with arguments it
+// works from the console.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,32 +14,43 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mariance95/lj-buddy/fixture-converter/internal/convert"
 	"github.com/mariance95/lj-buddy/fixture-converter/internal/web"
 )
 
+const appName = "LJ Buddy Fixture Converter"
+
 var version = "1.0.0"
 
+type uiOptions struct {
+	url  string
+	show <-chan struct{}
+	quit <-chan struct{}
+}
+
 func main() {
+	if len(os.Args) > 1 {
+		attachConsole()
+	}
 	target := flag.String("to", "", "formato de destino: freestyler, grandma2, dot2, avolites o ljbuddy")
 	outDir := flag.String("out", "convertidos", "carpeta donde se guardan los archivos convertidos")
-	httpAddr := flag.String("http", "127.0.0.1:6456", "dirección del panel web local")
-	noBrowser := flag.Bool("no-browser", false, "no abrir el navegador al iniciar")
+	httpAddr := flag.String("http", "127.0.0.1:6456", "dirección interna del panel")
 	showVersion := flag.Bool("version", false, "mostrar la versión y salir")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "LJ Buddy Fixture Converter %s\n\nSin argumentos abre el panel en el navegador.\nDesde la consola:\n  lj-buddy-fixture-converter -to avolites -out salida archivo.pff carpeta\\\n\n", version)
+		fmt.Fprintf(os.Stderr, "%s %s\n\nSin argumentos abre la ventana del programa.\nDesde la consola:\n  lj-buddy-fixture-converter -to avolites -out salida archivo.pff carpeta\\\n\n", appName, version)
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("LJ Buddy Fixture Converter", version)
+		fmt.Println(appName, version)
 		return
 	}
 	if flag.NArg() > 0 || *target != "" {
 		os.Exit(runCLI(*target, *outDir, flag.Args()))
 	}
-	serve(*httpAddr, !*noBrowser)
+	serve(*httpAddr)
 }
 
 func runCLI(target, outDir string, paths []string) int {
@@ -114,27 +125,49 @@ func runCLI(target, outDir string, paths []string) int {
 	return 0
 }
 
-func serve(addr string, browser bool) {
-	ln, err := net.Listen("tcp", addr)
+func serve(addr string) {
+	ln, err := listen(addr)
 	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "No se pudo abrir el panel:", err)
+		if showExisting("http://" + addr + "/") {
+			return
+		}
+		if ln, err = listen("127.0.0.1:0"); err != nil {
+			fmt.Fprintln(os.Stderr, "No se pudo iniciar el panel:", err)
 			os.Exit(1)
 		}
 	}
 	url := "http://" + ln.Addr().String() + "/"
 	quit := make(chan struct{})
+	var once sync.Once
+	show := make(chan struct{}, 1)
+	showPanel := func() {
+		select {
+		case show <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
-		if err := http.Serve(ln, web.Handler(version, func() { close(quit) })); err != nil {
+		if err := http.Serve(ln, web.Handler(version, showPanel, func() { once.Do(func() { close(quit) }) })); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
 	}()
-	fmt.Printf("LJ Buddy Fixture Converter %s\nPanel abierto en %s\nCerrá esta ventana (o tocá Salir en el panel) para terminar.\n", version, url)
-	if browser {
-		openBrowser(url)
+	runUI(uiOptions{url: url, show: show, quit: quit})
+}
+
+// showExisting asks an instance that is already running to bring its window to the front.
+func showExisting(url string) bool {
+	allowForeground()
+	req, err := http.NewRequest(http.MethodPost, url+"api/show", nil)
+	if err != nil {
+		return false
 	}
-	<-quit
+	req.Header.Set("X-LJ-Buddy", "1")
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent
 }
 
 func openBrowser(url string) {

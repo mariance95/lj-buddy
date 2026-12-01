@@ -1,0 +1,683 @@
+use std::net::Ipv4Addr;
+
+use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+
+use super::Console;
+use crate::output::{self, Adapter, Protocol, Route};
+use crate::screens::Grid;
+use crate::show::{Kind, Patch, Show};
+use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum SetupTab {
+    Screens,
+    Fixtures,
+    Output,
+}
+
+impl SetupTab {
+    const ALL: [SetupTab; 3] = [SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output];
+
+    fn name(self) -> &'static str {
+        match self {
+            SetupTab::Screens => "Screens",
+            SetupTab::Fixtures => "Fixtures",
+            SetupTab::Output => "Output",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Field {
+    NewGroup,
+    GroupName(u32),
+    FixtureId(u32),
+    FixtureName(u32),
+    FixturePatch(u32),
+    AddCount,
+    AddFirstId,
+    AddPatch,
+    Universe(usize),
+    Destination(usize),
+}
+
+pub(super) struct Entry {
+    pub field: Field,
+    pub title: String,
+    pub text: String,
+    pub letters: bool,
+    pub caps: bool,
+    pub error: Option<String>,
+}
+
+impl Entry {
+    fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None }
+    }
+
+    fn letters(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { letters: true, ..Self::numbers(field, title, text) }
+    }
+
+    fn type_char(&mut self, c: char) {
+        if self.letters {
+            let upper = self.caps || self.text.is_empty() || self.text.ends_with(' ');
+            self.text.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
+        } else if c.is_ascii_digit() || c == '.' {
+            self.text.push(c);
+        }
+    }
+}
+
+pub(super) struct AddFixtures {
+    pub group: u32,
+    pub kind: Kind,
+    pub count: u32,
+    pub first_id: u32,
+    pub patch: Option<Patch>,
+    pub auto_id: bool,
+    pub auto_patch: bool,
+    pub error: Option<String>,
+}
+
+impl AddFixtures {
+    fn new(show: &Show, group: u32) -> Self {
+        let kind = Kind::Spot;
+        Self {
+            group,
+            kind,
+            count: 1,
+            first_id: show.next_free_id(1),
+            patch: Some(show.next_free_patch(kind.footprint())),
+            auto_id: true,
+            auto_patch: true,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Confirm {
+    Group(u32),
+    Fixture(u32),
+    Route(usize),
+}
+
+fn big_button(ui: &mut Ui, text: impl Into<String>, size: Vec2) -> Response {
+    ui.add(egui::Button::new(RichText::new(text.into()).size(15.0)).min_size(size))
+}
+
+fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
+    let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    response
+}
+
+fn accent_button(ui: &mut Ui, text: &str, size: Vec2) -> Response {
+    ui.add(egui::Button::new(RichText::new(text).size(15.0).strong().color(BG)).fill(ACCENT).min_size(size))
+}
+
+fn parse_number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|_| "Type a whole number".to_string())
+}
+
+fn parse_patch(text: &str) -> Result<Option<Patch>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Patch::parse(text).map(Some).ok_or_else(|| "Use universe.address, for example 1.001".into())
+}
+
+fn non_empty(text: &str) -> Result<&str, String> {
+    if text.is_empty() { Err("Type a name".into()) } else { Ok(text) }
+}
+
+const LETTER_ROWS: [&str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM.#/"];
+const NUMBER_ROWS: [[&str; 3]; 4] = [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "Del"]];
+
+impl Console {
+    pub(super) fn setup(&mut self, ui: &mut Ui) {
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(6).inner_margin(egui::Margin::same(16));
+        frame.show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(170.0);
+                    ui.label(RichText::new("SETUP").monospace().color(DIM));
+                    for tab in SetupTab::ALL {
+                        let text = RichText::new(tab.name()).size(16.0);
+                        if ui.add(egui::Button::selectable(self.setup_tab == tab, text).min_size(vec2(170.0, 60.0))).clicked() {
+                            self.setup_tab = tab;
+                            self.confirm = None;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| match self.setup_tab {
+                    SetupTab::Screens => self.setup_screens(ui),
+                    SetupTab::Fixtures => self.setup_fixtures(ui),
+                    SetupTab::Output => self.setup_output(ui),
+                });
+            });
+        });
+    }
+
+    fn setup_screens(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Screen grid").size(20.0).strong());
+        ui.label(RichText::new("Rows x columns. Windows keep their place and scale to the new grid.").color(DIM));
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for grid in Grid::OPTIONS {
+                self.grid_option(ui, grid);
+            }
+        });
+    }
+
+    fn grid_option(&mut self, ui: &mut Ui, grid: Grid) {
+        let (rect, response) = ui.allocate_exact_size(vec2(210.0, 170.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, grid.label()));
+        let selected = grid == self.grid();
+        let painter = ui.painter();
+        let border = if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, if response.hovered() { DIM } else { LINE }) };
+        painter.rect(rect, 8.0, if selected { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
+        let preview = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(182.0, 102.0));
+        painter.rect_filled(preview, 3.0, BG);
+        let cell = vec2(preview.width() / grid.columns as f32, preview.height() / grid.rows as f32);
+        for y in 0..grid.rows {
+            for x in 0..grid.columns {
+                let r = Rect::from_min_size(preview.min + vec2(x as f32 * cell.x, y as f32 * cell.y), cell).shrink(1.0);
+                painter.rect_filled(r, 1.0, if selected { ACCENT.gamma_multiply(0.35) } else { Color32::from_gray(44) });
+            }
+        }
+        let ink = if selected { ACCENT } else { TEXT };
+        painter.text(rect.left_bottom() + vec2(14.0, -14.0), Align2::LEFT_BOTTOM, grid.label(), FontId::monospace(22.0), ink);
+        let cells = format!("{} cells", grid.rows as u16 * grid.columns as u16);
+        painter.text(rect.right_bottom() + vec2(-14.0, -16.0), Align2::RIGHT_BOTTOM, cells, FontId::monospace(11.0), DIM);
+        if response.clicked() && !selected {
+            self.set_grid(grid);
+        }
+    }
+
+    pub(super) fn set_grid(&mut self, grid: Grid) {
+        let old = self.grid();
+        for screen in &mut self.screens {
+            screen.rescale(old, grid);
+        }
+        self.settings.grid = grid;
+        self.drag = None;
+        self.pool_drag = None;
+        self.message = Ok(format!("Screen grid is now {}", grid.label()));
+    }
+
+    fn delete_button(&mut self, ui: &mut Ui, target: Confirm, text: &str, label: String, size: Vec2) -> bool {
+        let armed = self.confirm == Some(target);
+        let (shown, fill, ink) = if armed { ("Confirm", ERROR.gamma_multiply(0.7), TEXT) } else { (text, PANEL2, ERROR) };
+        let response = ui.add(egui::Button::new(RichText::new(shown).size(15.0).color(ink)).fill(fill).min_size(size));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+        if response.clicked() {
+            if armed {
+                self.confirm = None;
+                return true;
+            }
+            self.confirm = Some(target);
+        }
+        false
+    }
+
+    fn setup_fixtures(&mut self, ui: &mut Ui) {
+        if self.setup_group.is_none_or(|id| !self.show.groups.iter().any(|g| g.id == id)) {
+            self.setup_group = self.show.groups.first().map(|g| g.id);
+        }
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(240.0);
+                ui.label(RichText::new("GROUPS").monospace().color(DIM));
+                let groups = self.show.groups.clone();
+                egui::ScrollArea::vertical().id_salt("groups").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
+                    for group in &groups {
+                        let count = self.show.group_fixtures(group.id).count();
+                        let text = RichText::new(format!("{}  ·  {count}", group.name)).size(15.0);
+                        let response = ui.add(egui::Button::selectable(self.setup_group == Some(group.id), text).min_size(vec2(228.0, 52.0)));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Group {}", group.name)));
+                        if response.clicked() {
+                            self.setup_group = Some(group.id);
+                            self.confirm = None;
+                        }
+                    }
+                });
+                if big_button(ui, "+ New group", vec2(228.0, 52.0)).clicked() {
+                    let name = format!("Group {}", self.show.groups.len() + 1);
+                    self.entry = Some(Entry::letters(Field::NewGroup, "New group name", name));
+                }
+            });
+            ui.separator();
+            ui.vertical(|ui| match self.setup_group {
+                Some(group) => self.group_detail(ui, group),
+                None => {
+                    ui.label(RichText::new("Create a group to add fixtures").color(DIM).size(15.0));
+                }
+            });
+        });
+    }
+
+    fn group_detail(&mut self, ui: &mut Ui, group: u32) {
+        let Some(name) = self.show.groups.iter().find(|g| g.id == group).map(|g| g.name.clone()) else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&name).size(20.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.delete_button(ui, Confirm::Group(group), "Delete group", "Delete group".into(), vec2(140.0, 48.0)) {
+                    self.show.remove_group(group);
+                    self.setup_group = None;
+                    self.message = Ok(format!("Group \"{name}\" deleted with its fixtures"));
+                    return;
+                }
+                if big_button(ui, "Rename", vec2(110.0, 48.0)).clicked() {
+                    self.entry = Some(Entry::letters(Field::GroupName(group), "Group name", name.clone()));
+                }
+                if accent_button(ui, "+ Add fixtures", vec2(160.0, 48.0)).clicked() {
+                    self.adding = Some(AddFixtures::new(&self.show, group));
+                }
+            });
+        });
+        ui.label(RichText::new("Tap an ID, name or address to change it. Addresses are universe.address, like 2.001").color(DIM));
+        ui.add_space(6.0);
+
+        let fixtures: Vec<(u32, String, Kind, Option<Patch>)> = self.show.group_fixtures(group).map(|f| (f.id, f.name.clone(), f.kind, f.patch)).collect();
+        if fixtures.is_empty() {
+            ui.label(RichText::new("No fixtures in this group yet").color(DIM).size(15.0));
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt(("patch", group)).show(ui, |ui| {
+            egui::Grid::new(("patch-grid", group)).striped(true).spacing(vec2(10.0, 6.0)).min_row_height(44.0).show(ui, |ui| {
+                for title in ["ID", "NAME", "TYPE", "ADDRESS", "CHANNELS", ""] {
+                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
+                }
+                ui.end_row();
+                for (id, name, kind, patch) in fixtures {
+                    if value_button(ui, id.to_string(), format!("Fixture {id} ID"), vec2(80.0, 44.0)).clicked() {
+                        self.entry = Some(Entry::numbers(Field::FixtureId(id), format!("ID for {name}"), id.to_string()));
+                    }
+                    let response = ui.add(egui::Button::new(RichText::new(&name).size(15.0)).min_size(vec2(180.0, 44.0)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Fixture {id} name")));
+                    if response.clicked() {
+                        self.entry = Some(Entry::letters(Field::FixtureName(id), format!("Name for fixture {id}"), name.clone()));
+                    }
+                    ui.label(RichText::new(kind.label()).color(DIM));
+                    let shown = patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
+                    if value_button(ui, shown, format!("Fixture {id} address"), vec2(120.0, 44.0)).clicked() {
+                        let text = patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
+                        self.entry = Some(Entry::numbers(Field::FixturePatch(id), format!("Address for {name} (empty = unpatched)"), text));
+                    }
+                    let channels = match patch {
+                        Some(p) => format!("{} ch · {}–{}", kind.footprint(), p.address, p.last(kind.footprint())),
+                        None => format!("{} ch", kind.footprint()),
+                    };
+                    ui.label(RichText::new(channels).monospace().color(DIM));
+                    if self.delete_button(ui, Confirm::Fixture(id), "Remove", format!("Fixture {id} remove"), vec2(100.0, 44.0)) {
+                        self.show.remove_fixture(id);
+                        self.message = Ok(format!("Fixture {id} removed"));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    pub(super) fn add_fixtures_dialog(&mut self, ctx: &egui::Context) {
+        let Some(adding) = &mut self.adding else { return };
+        let group_name = self.show.groups.iter().find(|g| g.id == adding.group).map(|g| g.name.clone()).unwrap_or_default();
+        let mut open_entry = None;
+        let mut confirm = false;
+        let mut cancel = false;
+        let show = &self.show;
+        let modal = egui::Modal::new(Id::unique("add-fixtures")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new(format!("Add fixtures to {group_name}")).size(18.0).strong());
+            ui.add_space(6.0);
+            ui.label(RichText::new("TYPE").monospace().color(DIM));
+            ui.horizontal(|ui| {
+                for kind in Kind::ALL {
+                    let text = RichText::new(format!("{}\n{} ch", kind.label(), kind.footprint())).size(15.0);
+                    if ui.add(egui::Button::selectable(adding.kind == kind, text).min_size(vec2(176.0, 60.0))).clicked() && adding.kind != kind {
+                        adding.kind = kind;
+                        if adding.auto_patch {
+                            adding.patch = Some(show.next_free_patch(kind.footprint()));
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            egui::Grid::new("add-fields").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
+                ui.label(RichText::new("Quantity").size(15.0));
+                if value_button(ui, adding.count.to_string(), "Quantity".into(), vec2(180.0, 48.0)).clicked() {
+                    open_entry = Some(Entry::numbers(Field::AddCount, "Quantity", adding.count.to_string()));
+                }
+                ui.end_row();
+                ui.label(RichText::new("First ID").size(15.0));
+                if value_button(ui, adding.first_id.to_string(), "First ID".into(), vec2(180.0, 48.0)).clicked() {
+                    open_entry = Some(Entry::numbers(Field::AddFirstId, "First ID", adding.first_id.to_string()));
+                }
+                ui.end_row();
+                ui.label(RichText::new("First address").size(15.0));
+                let shown = adding.patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
+                if value_button(ui, shown, "First address".into(), vec2(180.0, 48.0)).clicked() {
+                    let text = adding.patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
+                    open_entry = Some(Entry::numbers(Field::AddPatch, "First address (empty = unpatched)", text));
+                }
+                ui.end_row();
+            });
+            let last = adding.first_id + adding.count.saturating_sub(1);
+            let ids = if adding.count > 1 { format!("IDs {}–{last}", adding.first_id) } else { format!("ID {}", adding.first_id) };
+            let channels = adding.kind.footprint() as u32 * adding.count;
+            ui.label(RichText::new(format!("{ids} · {channels} channels in total")).monospace().color(DIM));
+            if let Some(error) = &adding.error {
+                ui.label(RichText::new(error).color(ERROR));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, "Add", vec2(140.0, 52.0)).clicked() {
+                    confirm = true;
+                }
+                if big_button(ui, "Cancel", vec2(140.0, 52.0)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if let Some(entry) = open_entry {
+            self.entry = Some(entry);
+        } else if confirm {
+            let adding = self.adding.as_mut().unwrap();
+            match self.show.add_fixtures(adding.group, adding.kind, adding.count, adding.first_id, adding.patch) {
+                Ok(ids) => {
+                    self.message = Ok(format!("Added {} fixtures", ids.len()));
+                    self.adding = None;
+                }
+                Err(error) => adding.error = Some(error),
+            }
+        } else if cancel || (modal.should_close() && self.entry.is_none()) {
+            self.adding = None;
+        }
+    }
+
+    fn default_adapter(&self) -> Option<Adapter> {
+        if let Some(adapter) = self.settings.output.routes.last().and_then(|r| r.adapter.clone()) {
+            return Some(adapter);
+        }
+        self.adapters.iter().find(|a| !a.ip.is_loopback()).or(self.adapters.first()).cloned()
+    }
+
+    fn setup_output(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Output").size(20.0).strong());
+        ui.label(RichText::new("Each universe goes out through one of this computer's network adapters to an Art-Net or sACN destination. There is no limit of universes.").color(DIM));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} network adapters found", self.adapters.len())).color(DIM));
+            if big_button(ui, "Refresh adapters", vec2(170.0, 44.0)).clicked() {
+                self.adapters = output::adapters();
+            }
+        });
+        let missing = self.settings.output.unrouted(&self.show.universes());
+        if !missing.is_empty() {
+            ui.horizontal(|ui| {
+                let list = missing.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(", ");
+                ui.label(RichText::new(format!("Patched universes without output: {list}")).color(ERROR));
+                if big_button(ui, "Add them", vec2(120.0, 44.0)).clicked() {
+                    let adapter = self.default_adapter();
+                    for universe in missing {
+                        self.settings.output.routes.push(Route { universe, protocol: Protocol::ArtNet, adapter: adapter.clone(), destination: None });
+                    }
+                }
+            });
+        }
+        ui.add_space(6.0);
+        let routes = self.settings.output.routes.clone();
+        egui::ScrollArea::vertical().id_salt("routes").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
+            egui::Grid::new("routes-grid").striped(true).spacing(vec2(10.0, 6.0)).min_row_height(48.0).show(ui, |ui| {
+                for title in ["UNIVERSE", "PROTOCOL", "NETWORK ADAPTER", "DESTINATION", ""] {
+                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
+                }
+                ui.end_row();
+                for (index, route) in routes.iter().enumerate() {
+                    if value_button(ui, route.universe.to_string(), format!("Universe {}", route.universe), vec2(100.0, 48.0)).clicked() {
+                        self.entry = Some(Entry::numbers(Field::Universe(index), "Universe", route.universe.to_string()));
+                    }
+                    let protocol = value_button(ui, route.protocol.name(), format!("Universe {} protocol", route.universe), vec2(110.0, 48.0));
+                    if protocol.clicked() {
+                        self.settings.output.routes[index].protocol = route.protocol.other();
+                    }
+                    let (text, ink) = match &route.adapter {
+                        Some(adapter) if self.adapters.contains(adapter) => (format!("{}  {}", adapter.name, adapter.ip), TEXT),
+                        Some(adapter) => (format!("{}  {} (not found)", adapter.name, adapter.ip), ERROR),
+                        None => ("Choose adapter".into(), ACCENT),
+                    };
+                    let response = ui.add(egui::Button::new(RichText::new(text).size(14.0).color(ink)).min_size(vec2(280.0, 48.0)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Universe {} adapter", route.universe)));
+                    if response.clicked() {
+                        self.adapter_picker = Some(index);
+                    }
+                    if value_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
+                        let text = route.destination.map(|ip| ip.to_string()).unwrap_or_default();
+                        self.entry = Some(Entry::numbers(Field::Destination(index), "Destination IP (empty = broadcast / multicast)", text));
+                    }
+                    if self.delete_button(ui, Confirm::Route(index), "Remove", format!("Universe {} remove", route.universe), vec2(100.0, 48.0)) {
+                        self.settings.output.routes.remove(index);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if accent_button(ui, "+ Add universe", vec2(200.0, 52.0)).clicked() {
+            let adapter = self.default_adapter();
+            let universe = self.settings.output.add(adapter);
+            self.message = Ok(format!("Universe {universe} added"));
+        }
+    }
+
+    pub(super) fn adapter_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.adapter_picker else { return };
+        let Some(universe) = self.settings.output.routes.get(index).map(|r| r.universe) else {
+            self.adapter_picker = None;
+            return;
+        };
+        let mut chosen: Option<Option<Adapter>> = None;
+        let mut cancel = false;
+        let mut refresh = false;
+        let modal = egui::Modal::new(Id::unique("adapter-picker")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(format!("Network adapter for universe {universe}")).size(18.0).strong());
+            ui.add_space(6.0);
+            for adapter in &self.adapters {
+                let text = RichText::new(format!("{}   {}", adapter.name, adapter.ip)).size(15.0);
+                let response = ui.add(egui::Button::new(text).min_size(vec2(460.0, 52.0)));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, adapter.name.clone()));
+                if response.clicked() {
+                    chosen = Some(Some(adapter.clone()));
+                }
+            }
+            if self.adapters.is_empty() {
+                ui.label(RichText::new("No network adapters found").color(ERROR));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if big_button(ui, "Refresh", vec2(140.0, 48.0)).clicked() {
+                    refresh = true;
+                }
+                if big_button(ui, "No adapter", vec2(140.0, 48.0)).clicked() {
+                    chosen = Some(None);
+                }
+                if big_button(ui, "Cancel", vec2(140.0, 48.0)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if refresh {
+            self.adapters = output::adapters();
+        }
+        if let Some(adapter) = chosen {
+            self.settings.output.routes[index].adapter = adapter;
+            self.adapter_picker = None;
+        } else if cancel || modal.should_close() {
+            self.adapter_picker = None;
+        }
+    }
+
+    pub(super) fn entry_dialog(&mut self, ctx: &egui::Context) {
+        let Some(entry) = &mut self.entry else { return };
+        let mut ok = false;
+        let mut cancel = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Text(text) => text.chars().for_each(|c| entry.type_char(c)),
+                    egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => {
+                        entry.text.pop();
+                    }
+                    egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => ok = true,
+                    _ => {}
+                }
+            }
+        });
+        let modal = egui::Modal::new(Id::unique("entry")).show(ctx, |ui| {
+            let key = vec2(if entry.letters { 58.0 } else { 84.0 }, 56.0);
+            ui.label(RichText::new(&entry.title).size(17.0).strong());
+            ui.add_space(4.0);
+            egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                ui.set_min_width(if entry.letters { 640.0 } else { 380.0 });
+                ui.label(RichText::new(format!("{}▏", entry.text)).monospace().size(24.0));
+            });
+            match &entry.error {
+                Some(error) => ui.label(RichText::new(error).color(ERROR)),
+                None => ui.label(""),
+            };
+            let mut pressed: Option<&str> = None;
+            if entry.letters {
+                for row in LETTER_ROWS {
+                    ui.horizontal(|ui| {
+                        for c in row.split("").filter(|c| !c.is_empty()) {
+                            let shown = if entry.caps { c.to_string() } else { c.to_lowercase() };
+                            let response = ui.add(egui::Button::new(RichText::new(shown).monospace().size(18.0)).min_size(key));
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Key {c}")));
+                            if response.clicked() {
+                                pressed = Some(c);
+                            }
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let caps = egui::Button::selectable(entry.caps, RichText::new("Caps").size(15.0)).min_size(vec2(100.0, 56.0));
+                    if ui.add(caps).clicked() {
+                        entry.caps = !entry.caps;
+                    }
+                    if big_button(ui, "Space", vec2(300.0, 56.0)).clicked() {
+                        pressed = Some(" ");
+                    }
+                    if big_button(ui, "Del", vec2(100.0, 56.0)).clicked() {
+                        pressed = Some("Del");
+                    }
+                    if big_button(ui, "Clear", vec2(100.0, 56.0)).clicked() {
+                        pressed = Some("Clear");
+                    }
+                });
+            } else {
+                ui.horizontal_top(|ui| {
+                    egui::Grid::new("entry-keys").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+                        for row in NUMBER_ROWS {
+                            for c in row {
+                                let response = ui.add(egui::Button::new(RichText::new(c).monospace().size(20.0)).min_size(key));
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Key {c}")));
+                                if response.clicked() {
+                                    pressed = Some(c);
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        if big_button(ui, "Clear", vec2(100.0, 56.0)).clicked() {
+                            pressed = Some("Clear");
+                        }
+                    });
+                });
+            }
+            match pressed {
+                Some("Del") => {
+                    entry.text.pop();
+                }
+                Some("Clear") => entry.text.clear(),
+                Some(" ") => entry.text.push(' '),
+                Some(c) => c.chars().for_each(|c| entry.type_char(c)),
+                None => {}
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, "OK", vec2(140.0, 56.0)).clicked() {
+                    ok = true;
+                }
+                if big_button(ui, "Cancel", vec2(140.0, 56.0)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if ok {
+            match self.apply_entry() {
+                Ok(()) => self.entry = None,
+                Err(error) => self.entry.as_mut().unwrap().error = Some(error),
+            }
+        } else if cancel || modal.should_close() {
+            self.entry = None;
+        }
+    }
+
+    fn apply_entry(&mut self) -> Result<(), String> {
+        let entry = self.entry.as_ref().unwrap();
+        let text = entry.text.trim().to_string();
+        match entry.field {
+            Field::NewGroup => {
+                let id = self.show.add_group(non_empty(&text)?);
+                self.setup_group = Some(id);
+                self.message = Ok(format!("Group \"{text}\" created"));
+            }
+            Field::GroupName(id) => self.show.rename_group(id, non_empty(&text)?),
+            Field::FixtureId(id) => self.show.set_fixture_id(id, parse_number(&text)?)?,
+            Field::FixtureName(id) => self.show.set_fixture_name(id, non_empty(&text)?),
+            Field::FixturePatch(id) => self.show.set_fixture_patch(id, parse_patch(&text)?)?,
+            Field::AddCount => {
+                let count: u32 = parse_number(&text)?;
+                if !(1..=512).contains(&count) {
+                    return Err("Add between 1 and 512 fixtures at a time".into());
+                }
+                let next_id = self.show.next_free_id(count);
+                let adding = self.adding.as_mut().ok_or("Nothing to add")?;
+                adding.count = count;
+                if adding.auto_id {
+                    adding.first_id = next_id;
+                }
+                adding.error = None;
+            }
+            Field::AddFirstId => {
+                let adding = self.adding.as_mut().ok_or("Nothing to add")?;
+                adding.first_id = parse_number(&text)?;
+                adding.auto_id = false;
+                adding.error = None;
+            }
+            Field::AddPatch => {
+                let patch = parse_patch(&text)?;
+                let adding = self.adding.as_mut().ok_or("Nothing to add")?;
+                adding.patch = patch;
+                adding.auto_patch = false;
+                adding.error = None;
+            }
+            Field::Universe(index) => self.settings.output.set_universe(index, parse_number(&text)?)?,
+            Field::Destination(index) => {
+                let destination = if text.is_empty() {
+                    None
+                } else {
+                    Some(text.parse::<Ipv4Addr>().map_err(|_| "Type an IP like 192.168.1.50".to_string())?)
+                };
+                self.settings.output.routes[index].destination = destination;
+            }
+        }
+        Ok(())
+    }
+}

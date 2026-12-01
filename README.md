@@ -7,18 +7,32 @@ aplicaciones abiertas para sonido, iluminación y visual.
 ## Consola (en desarrollo)
 
 La aplicación principal está en la raíz del repositorio, escrita en Rust con
-[egui](https://github.com/emilk/egui). Tiene 9 Screens con una grilla de
-16 × 8; cada botón muestra una miniatura de su contenido y, al mantenerlo
-apretado, ofrece Copy, Paste, Move y Clear. Las Screens se guardan al cerrar.
-Al tocar una parte vacía se elige qué ventana abrir (pools de Dimmer,
-Position, Gobo, Colour, Beam, Focus y Control; hoja de fixtures; vista de
-escenario; programador). Las ventanas se mueven arrastrando su título, se
-achican o agrandan desde la esquina y se quitan con clic derecho. Cada pool
-guarda hasta 999 presets: un clic en uno guardado lo aplica a la selección y
-un clic en uno vacío guarda ahí los valores actuales. La línea de comandos
-entiende `Fixture 1 Thru 8 At 80`, `+`, `-`, `Full` y `Out`. Todavía no envía
-DMX ni guarda los presets. En la hoja de fixtures se seleccionan varios
-arrastrando, y el botón Command abre el programador como ventana flotante.
+[egui](https://github.com/emilk/egui). Está pensada para pantalla táctil:
+todo se maneja con botones grandes en pantalla y los valores se cargan con
+teclados propios.
+
+- **Screens:** 9 Screens; cada botón muestra una miniatura de su contenido y,
+  al mantenerlo apretado, ofrece Copy, Paste, Move y Clear.
+- **Ventanas:** al tocar una parte vacía se elige qué ventana abrir (pools de
+  Dimmer, Position, Gobo, Colour, Beam, Focus y Control; hoja de fixtures;
+  vista de escenario; programador). Se mueven arrastrando el título, se
+  achican o agrandan desde la esquina y se quitan manteniendo apretado el
+  título.
+- **Pools:** cada uno guarda hasta 999 presets y se desplaza arrastrando.
+  Tocar un preset guardado lo aplica a la selección; tocar uno vacío guarda
+  ahí los valores actuales.
+- **Fixtures:** en la hoja se seleccionan varios arrastrando.
+- **Línea de comandos:** entiende `Fixture 1 Thru 8 At 80`, `+`, `-`, `Full`
+  y `Out`. El botón Command abre el programador como ventana flotante.
+- **Setup:**
+  - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
+  - **Fixtures:** grupos con sus fixtures, cada uno con ID y dirección
+    `universo.dirección`.
+  - **Output:** cada universo se asigna a un adaptador de red con Art-Net o
+    sACN y un destino.
+- **Guardado:** Screens, Setup y show se guardan al cerrar.
+
+Todavía no envía DMX.
 
 ```bash
 cargo run

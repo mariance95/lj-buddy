@@ -33,4 +33,12 @@ pub fn apply(ctx: &egui::Context) {
         widget.corner_radius = radius;
     }
     ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style.spacing.button_padding = egui::vec2(12.0, 8.0);
+        style.spacing.interact_size = egui::vec2(48.0, 36.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.scroll = egui::style::ScrollStyle { bar_width: 16.0, ..egui::style::ScrollStyle::solid() };
+        style.interaction.selectable_labels = false;
+    });
+    ctx.options_mut(|options| options.input_options.max_click_dist = 14.0);
 }

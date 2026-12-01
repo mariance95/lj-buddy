@@ -1,19 +1,33 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    pos2, vec2,
 };
 use egui_extras::{Column, TableBuilder};
+use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::screens::{self, COLUMNS, ROWS, Screen, View};
+use crate::output::{self, Adapter, Output};
+use crate::screens::{self, Grid, Screen, View};
 use crate::show::{Attribute, Kind, POOL_SIZE, Show, TRUSSES, Value};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
+mod setup;
+
+use setup::{AddFixtures, Confirm, Entry, SetupTab};
+
 const SCREEN_COUNT: usize = 9;
-const HEADER: f32 = 22.0;
-const SCREEN_BUTTON: f32 = 52.0;
+const HEADER: f32 = 30.0;
+const SCREEN_BUTTON: f32 = 56.0;
 const LONG_PRESS: f64 = 0.5;
-const STORAGE_KEY: &str = "screens";
+const SCREENS_KEY: &str = "screens";
+const SETTINGS_KEY: &str = "settings";
+const SHOW_KEY: &str = "show";
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+struct Settings {
+    grid: Grid,
+    output: Output,
+}
 
 const KEYS: [[&str; 5]; 4] = [
     ["7", "8", "9", "Thru", "+"],
@@ -35,14 +49,20 @@ enum Drag {
 
 enum Action {
     Open(u8, u8),
-    Remove(usize),
     Apply(Attribute, u16),
     Store(Attribute, u16),
     Scroll(usize, i16),
+    SetScroll(usize, u16),
 }
 
-struct ScreenMenu {
-    screen: usize,
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Target {
+    Screen(usize),
+    Panel(usize),
+}
+
+struct Menu {
+    target: Target,
     anchor: Rect,
 }
 
@@ -55,38 +75,94 @@ pub struct Console {
     current: usize,
     picker: Option<Picker>,
     drag: Option<Drag>,
-    grid: Rect,
-    press: Option<(usize, f64)>,
+    grid_rect: Rect,
+    press: Option<(Target, f64)>,
     long_pressed: bool,
-    menu: Option<ScreenMenu>,
+    menu: Option<Menu>,
     clipboard: Option<Screen>,
     moving: Option<usize>,
     sheet_anchor: Option<usize>,
+    pool_drag: Option<(usize, u16, f32)>,
     programmer_open: bool,
+    settings: Settings,
+    setup_open: bool,
+    setup_tab: SetupTab,
+    setup_group: Option<u32>,
+    entry: Option<Entry>,
+    adding: Option<AddFixtures>,
+    adapter_picker: Option<usize>,
+    confirm: Option<Confirm>,
+    adapters: Vec<Adapter>,
 }
 
 impl Console {
     pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
-        let mut screens: Vec<Screen> = storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        let mut screens: Vec<Screen> = storage.and_then(|s| eframe::get_value(s, SCREENS_KEY)).unwrap_or_default();
         screens.resize_with(SCREEN_COUNT, Screen::default);
+        let settings = storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
+        let show = storage.and_then(|s| eframe::get_value(s, SHOW_KEY)).unwrap_or_else(Show::demo);
         Self {
-            show: Show::demo(),
+            show,
             line: String::new(),
-            message: Ok("Click an empty part of the screen to open a window".into()),
+            message: Ok("Tap an empty part of the screen to open a window".into()),
             focus_line: true,
             screens,
             current: 0,
             picker: None,
             drag: None,
-            grid: Rect::NOTHING,
+            grid_rect: Rect::NOTHING,
             press: None,
             long_pressed: false,
             menu: None,
             clipboard: None,
             moving: None,
             sheet_anchor: None,
+            pool_drag: None,
             programmer_open: false,
+            settings,
+            setup_open: false,
+            setup_tab: SetupTab::Screens,
+            setup_group: None,
+            entry: None,
+            adding: None,
+            adapter_picker: None,
+            confirm: None,
+            adapters: output::adapters(),
         }
+    }
+
+    fn grid(&self) -> Grid {
+        self.settings.grid
+    }
+
+    fn modal_open(&self) -> bool {
+        self.picker.is_some() || self.entry.is_some() || self.adding.is_some() || self.adapter_picker.is_some()
+    }
+
+    fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
+        let now = ui.input(|i| i.time);
+        if response.is_pointer_button_down_on() {
+            let still = ui.input(|i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
+                (Some(from), Some(to)) => from.distance(to) < 10.0,
+                _ => false,
+            });
+            let started = match self.press {
+                Some((pressed, at)) if pressed == target => at,
+                _ => {
+                    self.press = Some((target, now));
+                    self.long_pressed = false;
+                    now
+                }
+            };
+            ui.ctx().request_repaint();
+            if still && now - started >= LONG_PRESS && !self.long_pressed {
+                self.long_pressed = true;
+                return true;
+            }
+        } else if self.press.is_some_and(|(pressed, _)| pressed == target) {
+            self.press = None;
+        }
+        false
     }
 
     fn run(&mut self) {
@@ -136,6 +212,7 @@ impl Console {
         }
         self.current = index;
         self.drag = None;
+        self.setup_open = false;
     }
 
     fn screen_menu_action(&mut self, screen: usize, action: &str) {
@@ -182,23 +259,8 @@ impl Console {
         let (rect, response) = ui.allocate_exact_size(vec2(SCREEN_BUTTON, SCREEN_BUTTON), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Screen {}", index + 1)));
 
-        let now = ui.input(|i| i.time);
-        if response.is_pointer_button_down_on() {
-            let started = match self.press {
-                Some((pressed, at)) if pressed == index => at,
-                _ => {
-                    self.press = Some((index, now));
-                    self.long_pressed = false;
-                    now
-                }
-            };
-            if now - started >= LONG_PRESS && !self.long_pressed {
-                self.long_pressed = true;
-                self.menu = Some(ScreenMenu { screen: index, anchor: rect });
-            }
-            ui.ctx().request_repaint();
-        } else if self.press.is_some_and(|(pressed, _)| pressed == index) {
-            self.press = None;
+        if self.long_press(ui, &response, Target::Screen(index)) || response.secondary_clicked() {
+            self.menu = Some(Menu { target: Target::Screen(index), anchor: rect });
         }
         if response.clicked() {
             if self.long_pressed {
@@ -208,7 +270,7 @@ impl Console {
             }
         }
 
-        let active = index == self.current;
+        let active = index == self.current && !self.setup_open;
         let painter = ui.painter();
         let border = if self.moving == Some(index) {
             Stroke::new(2.0, ERROR)
@@ -222,7 +284,8 @@ impl Console {
 
         let preview = Rect::from_center_size(rect.center() + vec2(0.0, 7.0), vec2(SCREEN_BUTTON - 10.0, (SCREEN_BUTTON - 10.0) / 2.0));
         painter.rect_filled(preview, 2.0, BG);
-        let cell = vec2(preview.width() / COLUMNS as f32, preview.height() / ROWS as f32);
+        let grid = self.grid();
+        let cell = vec2(preview.width() / grid.columns as f32, preview.height() / grid.rows as f32);
         for panel in &self.screens[index].panels {
             let a = panel.area;
             let block = Rect::from_min_size(preview.min + vec2(a.x as f32 * cell.x, a.y as f32 * cell.y), vec2(a.w as f32 * cell.x, a.h as f32 * cell.y));
@@ -230,28 +293,47 @@ impl Console {
         }
     }
 
-    fn screen_menu(&mut self, ctx: &egui::Context) {
+    fn menu(&mut self, ctx: &egui::Context) {
         let Some(menu) = &self.menu else { return };
-        let (screen, anchor) = (menu.screen, menu.anchor);
+        let (target, anchor) = (menu.target, menu.anchor);
+        let (title, actions): (String, &[&str]) = match target {
+            Target::Screen(screen) => (format!("Screen {}", screen + 1), &["Copy", "Paste", "Move", "Clear"]),
+            Target::Panel(panel) => match self.screens[self.current].panels.get(panel) {
+                Some(p) => (p.view.name().to_string(), &["Remove"]),
+                None => {
+                    self.menu = None;
+                    return;
+                }
+            },
+        };
         let mut chosen = None;
-        let area = egui::Area::new(Id::unique("screen-menu"))
+        let area = egui::Area::new(Id::unique("menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor.left_bottom() + vec2(0.0, 6.0))
+            .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(120.0);
-                    ui.label(RichText::new(format!("Screen {}", screen + 1)).monospace().color(DIM));
-                    for action in ["Copy", "Paste", "Move", "Clear"] {
+                    ui.set_min_width(150.0);
+                    ui.label(RichText::new(title).monospace().color(DIM));
+                    for &action in actions {
                         let enabled = action != "Paste" || self.clipboard.is_some();
-                        let text = RichText::new(action).color(if action == "Clear" { ERROR } else { TEXT });
-                        if ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(120.0, 28.0))).clicked() {
+                        let danger = matches!(action, "Clear" | "Remove");
+                        let text = RichText::new(action).size(15.0).color(if danger { ERROR } else { TEXT });
+                        if ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(150.0, 44.0))).clicked() {
                             chosen = Some(action);
                         }
                     }
                 });
             });
         if let Some(action) = chosen {
-            self.screen_menu_action(screen, action);
+            match target {
+                Target::Screen(screen) => self.screen_menu_action(screen, action),
+                Target::Panel(panel) => {
+                    self.screens[self.current].panels.remove(panel);
+                    self.drag = None;
+                    self.message = Ok("Window removed".into());
+                }
+            }
             self.menu = None;
         } else if ctx.input(|i| i.pointer.any_pressed())
             && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
@@ -264,13 +346,15 @@ impl Console {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        if ui.add(egui::Button::new(RichText::new("Setup").strong()).min_size(vec2(width, 52.0))).clicked() {
-            self.message = Ok("Setup is empty for now".into());
+        let (fill, ink) = if self.setup_open { (ACCENT, BG) } else { (PANEL2, TEXT) };
+        if ui.add(egui::Button::new(RichText::new("Setup").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
+            self.setup_open = !self.setup_open;
+            self.menu = None;
         }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             let fill = if self.programmer_open { ACCENT } else { PANEL2 };
             let ink = if self.programmer_open { BG } else { TEXT };
-            if ui.add(egui::Button::new(RichText::new("Command").strong().color(ink)).fill(fill).min_size(vec2(width, 52.0))).clicked() {
+            if ui.add(egui::Button::new(RichText::new("Command").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
                 self.programmer_open = true;
             }
         });
@@ -282,19 +366,20 @@ impl Console {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(340.0)
-            .default_pos(ctx.content_rect().right_bottom() - vec2(470.0, 420.0))
+            .default_width(380.0)
+            .default_pos(ctx.content_rect().right_bottom() - vec2(510.0, 470.0))
             .show(ctx, |ui| {
-                ui.set_width(340.0);
+                ui.set_width(380.0);
                 self.programmer(ui);
             });
         self.programmer_open = open;
     }
 
     fn screen(&mut self, ui: &mut Ui) {
+        let grid = self.grid();
         let (area, background) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-        self.grid = area;
-        let cell = vec2(area.width() / COLUMNS as f32, area.height() / ROWS as f32);
+        self.grid_rect = area;
+        let cell = vec2(area.width() / grid.columns as f32, area.height() / grid.rows as f32);
         let cell_rect = |x: u8, y: u8, w: u8, h: u8| {
             Rect::from_min_size(area.min + vec2(x as f32 * cell.x, y as f32 * cell.y), vec2(w as f32 * cell.x, h as f32 * cell.y))
         };
@@ -302,8 +387,8 @@ impl Console {
 
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, BG);
-        for y in 0..ROWS {
-            for x in 0..COLUMNS {
+        for y in 0..grid.rows {
+            for x in 0..grid.columns {
                 painter.rect_stroke(cell_rect(x, y, 1, 1).shrink(2.0), 3.0, Stroke::new(1.0, Color32::from_gray(26)), StrokeKind::Inside);
             }
         }
@@ -313,12 +398,12 @@ impl Console {
         let hovered_pointer = ui.input(|i| i.pointer.hover_pos());
 
         if background.clicked()
-            && self.picker.is_none()
+            && !self.modal_open()
             && let Some(pos) = pointer
         {
             let (x, y) = cell_at(pos);
             let screen = &self.screens[self.current];
-            if (0..COLUMNS as i16).contains(&x) && (0..ROWS as i16).contains(&y) && screen.panel_at(x as u8, y as u8).is_none() {
+            if (0..grid.columns as i16).contains(&x) && (0..grid.rows as i16).contains(&y) && screen.panel_at(x as u8, y as u8).is_none() {
                 actions.push(Action::Open(x as u8, y as u8));
             }
         }
@@ -330,7 +415,26 @@ impl Console {
             let id = Id::unique(("panel", self.current, index));
             let handle = match panel.view {
                 View::Pool(attribute) => {
-                    self.pool(ui, id, rect, cell, panel, attribute, &mut actions);
+                    let body = self.pool(ui, id, rect, cell, panel, attribute, &mut actions);
+                    if body.drag_started()
+                        && let Some(pos) = pointer
+                    {
+                        self.pool_drag = Some((index, panel.scroll, pos.y));
+                    }
+                    if let Some((dragged, start, from)) = self.pool_drag
+                        && dragged == index
+                    {
+                        if body.dragged()
+                            && let Some(pos) = pointer
+                        {
+                            let rows = ((from - pos.y) / cell.y).round() as i32;
+                            let max = max_scroll(a.w, a.h) as i32;
+                            actions.push(Action::SetScroll(index, (start as i32 + rows).clamp(0, max) as u16));
+                        }
+                        if !body.dragged() && !body.drag_started() {
+                            self.pool_drag = None;
+                        }
+                    }
                     cell_rect(a.x, a.y, 1, 1).shrink(2.0)
                 }
                 view => {
@@ -340,29 +444,29 @@ impl Console {
             };
 
             let grab = ui.interact(handle, id.with("grab"), Sense::click_and_drag());
+            grab.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} handle", panel.view.name())));
+            if self.long_press(ui, &grab, Target::Panel(index)) || grab.secondary_clicked() {
+                self.menu = Some(Menu { target: Target::Panel(index), anchor: handle });
+                self.drag = None;
+            }
             if grab.drag_started()
+                && self.menu.is_none()
                 && let Some(pos) = pointer
             {
                 let (cx, cy) = cell_at(pos);
                 self.drag = Some(Drag::Move { panel: index, grab: (cx - a.x as i16, cy - a.y as i16) });
             }
-            grab.context_menu(|ui| {
-                if ui.button("Remove window").clicked() {
-                    actions.push(Action::Remove(index));
-                    ui.close();
-                }
-            });
             if grab.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
 
-            let corner = Rect::from_min_size(rect.right_bottom() - vec2(12.0, 12.0), vec2(12.0, 12.0));
+            let corner = Rect::from_min_size(rect.right_bottom() - vec2(26.0, 26.0), vec2(26.0, 26.0));
             let resize = ui.interact(corner, id.with("resize"), Sense::drag());
             let corner_colour = if resize.hovered() || resize.dragged() { ACCENT } else { DIM };
-            for step in [4.0, 8.0] {
+            for step in [5.0, 10.0, 15.0] {
                 ui.painter().line_segment(
-                    [pos2(corner.right() - step, corner.bottom() - 2.0), pos2(corner.right() - 2.0, corner.bottom() - step)],
-                    Stroke::new(1.5, corner_colour),
+                    [pos2(corner.right() - step, corner.bottom() - 3.0), pos2(corner.right() - 3.0, corner.bottom() - step)],
+                    Stroke::new(2.0, corner_colour),
                 );
             }
             if resize.hovered() {
@@ -395,14 +499,14 @@ impl Console {
                     Drag::Move { panel, grab } => {
                         let (x, y) = (cx - grab.0, cy - grab.1);
                         if x >= 0 && y >= 0 {
-                            screen.try_move(panel, x as u8, y as u8);
+                            screen.try_move(panel, x as u8, y as u8, grid);
                         }
                     }
                     Drag::Resize { panel } => {
                         let a = screen.panels[panel].area;
                         let (w, h) = (cx - a.x as i16 + 1, cy - a.y as i16 + 1);
                         if w > 0 && h > 0 {
-                            screen.try_resize(panel, w.min(COLUMNS as i16) as u8, h.min(ROWS as i16) as u8);
+                            screen.try_resize(panel, w.min(grid.columns as i16) as u8, h.min(grid.rows as i16) as u8, grid);
                         }
                     }
                 }
@@ -414,10 +518,6 @@ impl Console {
         for action in actions {
             match action {
                 Action::Open(x, y) => self.picker = Some(Picker { cell: (x, y), category: 0 }),
-                Action::Remove(index) => {
-                    self.screens[self.current].panels.remove(index);
-                    self.drag = None;
-                }
                 Action::Apply(attribute, number) => {
                     let name = self.show.pool(attribute).presets[&number].name.clone();
                     let changed = self.show.apply(attribute, number).unwrap_or(0);
@@ -431,7 +531,7 @@ impl Console {
                     self.message = if self.show.store(attribute, number) {
                         Ok(format!("Stored {} {number}", attribute.name()))
                     } else {
-                        Err("Select fixtures, then click an empty preset to store it".into())
+                        Err("Select fixtures, then tap an empty preset to store it".into())
                     };
                 }
                 Action::Scroll(index, rows) => {
@@ -439,12 +539,14 @@ impl Console {
                     let max = max_scroll(panel.area.w, panel.area.h);
                     panel.scroll = (panel.scroll as i16 + rows).clamp(0, max as i16) as u16;
                 }
+                Action::SetScroll(index, scroll) => self.screens[self.current].panels[index].scroll = scroll,
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pool(&self, ui: &mut Ui, id: Id, rect: Rect, cell: Vec2, panel: &screens::Panel, attribute: Attribute, actions: &mut Vec<Action>) {
+    fn pool(&self, ui: &mut Ui, id: Id, rect: Rect, cell: Vec2, panel: &screens::Panel, attribute: Attribute, actions: &mut Vec<Action>) -> Response {
+        let body = ui.interact(rect, id.with("scroll"), Sense::drag());
         let a = panel.area;
         let pool = self.show.pool(attribute);
         let painter = ui.painter();
@@ -453,13 +555,17 @@ impl Console {
         let visible = a.w as u32 * a.h as u32;
         for k in 0..visible {
             let slot = Rect::from_min_size(rect.min + vec2((k % a.w as u32) as f32 * cell.x, (k / a.w as u32) as f32 * cell.y), cell).shrink(3.0);
+            let compact = slot.height() < 46.0;
+            let name_size = if compact { 11.0 } else { 12.0 };
             if k == 0 {
                 painter.rect_filled(slot, 4.0, attribute.tint());
-                painter.text(slot.left_top() + vec2(6.0, 5.0), Align2::LEFT_TOP, attribute.name(), FontId::proportional(13.0), Color32::BLACK);
+                painter.text(slot.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, attribute.name(), FontId::proportional(if compact { 11.0 } else { 13.0 }), Color32::BLACK);
                 let last = (first + visible - 1).min(POOL_SIZE as u32);
                 let range = format!("{}–{last}", first + 1);
-                painter.text(slot.left_bottom() + vec2(6.0, -5.0), Align2::LEFT_BOTTOM, range, FontId::monospace(10.0), Color32::from_black_alpha(170));
-                painter.text(slot.right_top() + vec2(-6.0, 5.0), Align2::RIGHT_TOP, pool.presets.len().to_string(), FontId::monospace(10.0), Color32::from_black_alpha(170));
+                painter.text(slot.left_bottom() + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, range, FontId::monospace(9.0), Color32::from_black_alpha(170));
+                if !compact {
+                    painter.text(slot.right_top() + vec2(-6.0, 5.0), Align2::RIGHT_TOP, pool.presets.len().to_string(), FontId::monospace(10.0), Color32::from_black_alpha(170));
+                }
                 continue;
             }
             let number = first + k;
@@ -468,37 +574,42 @@ impl Console {
             }
             let number = number as u16;
             let response = ui.interact(slot, id.with(("preset", number)), Sense::click());
-            let hovered = response.hovered();
+            let pressed = response.hovered() || response.is_pointer_button_down_on();
             match pool.presets.get(&number) {
                 Some(preset) => {
-                    painter.rect(slot, 4.0, if hovered { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if hovered { ACCENT } else { LINE }), StrokeKind::Inside);
-                    painter.text(slot.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
+                    painter.rect(slot, 4.0, if pressed { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if pressed { ACCENT } else { LINE }), StrokeKind::Inside);
+                    painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
                     match &preset.value {
-                        Value::Colour(colour) => {
+                        Value::Colour(colour) if !compact => {
                             let swatch = Rect::from_min_max(slot.left_top() + vec2(6.0, 17.0), slot.right_bottom() - vec2(6.0, 22.0));
                             if swatch.height() > 4.0 {
                                 painter.rect(swatch, 3.0, colour.rgb, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
                             }
                         }
+                        Value::Colour(colour) => {
+                            let dot = Rect::from_min_size(slot.right_top() + vec2(-14.0, 4.0), vec2(10.0, 10.0));
+                            painter.rect(dot, 5.0, colour.rgb, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
+                        }
                         _ => {
                             painter.rect_filled(Rect::from_min_size(slot.min, vec2(slot.width(), 3.0)), CornerRadius::same(2), attribute.tint());
                         }
                     }
-                    painter.text(slot.left_bottom() + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &preset.name, FontId::proportional(12.0), TEXT);
+                    painter.text(slot.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, &preset.name, FontId::proportional(name_size), TEXT);
                     if response.clicked() {
                         actions.push(Action::Apply(attribute, number));
                     }
                 }
                 None => {
-                    let stroke = Stroke::new(1.0, if hovered { ACCENT } else { Color32::from_gray(40) });
-                    painter.rect(slot, 4.0, if hovered { PANEL2 } else { BG }, stroke, StrokeKind::Inside);
-                    painter.text(slot.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
+                    let stroke = Stroke::new(1.0, if pressed { ACCENT } else { Color32::from_gray(40) });
+                    painter.rect(slot, 4.0, if pressed { PANEL2 } else { BG }, stroke, StrokeKind::Inside);
+                    painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                     if response.clicked() {
                         actions.push(Action::Store(attribute, number));
                     }
                 }
             }
         }
+        body
     }
 
     fn window(&mut self, ui: &mut Ui, id: Id, rect: Rect, view: View) {
@@ -506,14 +617,14 @@ impl Console {
         painter.rect(rect, 6.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
         painter.rect_filled(header, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, PANEL2);
-        painter.text(header.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, view.name().to_uppercase(), FontId::monospace(10.0), DIM);
+        painter.text(header.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, view.name().to_uppercase(), FontId::monospace(11.0), DIM);
         let info = match view {
             View::Fixtures | View::Programmer => format!("{} selected", self.show.selection.len()),
             View::Stage => "top".into(),
             View::Pool(_) => String::new(),
         };
-        painter.text(header.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, info, FontId::monospace(10.0), ACCENT);
-        let content = Rect::from_min_max(pos2(rect.left() + 8.0, header.bottom() + 6.0), rect.max - vec2(8.0, 14.0));
+        painter.text(header.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, info, FontId::monospace(11.0), ACCENT);
+        let content = Rect::from_min_max(pos2(rect.left() + 8.0, header.bottom() + 6.0), rect.max - vec2(8.0, 26.0));
         ui.scope_builder(UiBuilder::new().id_salt(id).max_rect(content), |ui| {
             ui.set_clip_rect(content);
             match view {
@@ -534,22 +645,23 @@ impl Console {
             .striped(true)
             .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(36.0))
+            .column(Column::exact(40.0))
             .column(Column::initial(100.0).at_least(70.0))
+            .column(Column::initial(64.0).at_least(56.0))
             .column(Column::initial(100.0).at_least(70.0))
             .column(Column::initial(120.0).at_least(100.0))
             .column(Column::exact(46.0))
             .column(Column::exact(46.0))
             .column(Column::remainder().at_least(70.0))
             .header(20.0, |mut header| {
-                for title in ["ID", "NAME", "TYPE", "DIM", "PAN", "TILT", "COLOUR"] {
+                for title in ["ID", "NAME", "PATCH", "TYPE", "DIM", "PAN", "TILT", "COLOUR"] {
                     header.col(|ui| {
                         ui.label(RichText::new(title).monospace().size(10.0).color(DIM));
                     });
                 }
             })
             .body(|body| {
-                body.rows(24.0, self.show.fixtures.len(), |mut row| {
+                body.rows(32.0, self.show.fixtures.len(), |mut row| {
                     let index = row.index();
                     let fixture = &self.show.fixtures[index];
                     row.set_selected(self.show.is_selected(fixture.id));
@@ -558,6 +670,10 @@ impl Console {
                     });
                     row.col(|ui| {
                         ui.label(&fixture.name);
+                    });
+                    row.col(|ui| {
+                        let patch = fixture.patch.map(|p| p.label()).unwrap_or_else(|| "—".into());
+                        ui.label(RichText::new(patch).monospace().color(DIM));
                     });
                     row.col(|ui| {
                         ui.label(RichText::new(fixture.kind.label()).color(DIM));
@@ -665,13 +781,13 @@ impl Console {
         egui::Grid::new("keys").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
             for row in KEYS {
                 for key in row {
-                    let mut button = egui::Button::new(RichText::new(key).monospace().size(12.0));
+                    let mut button = egui::Button::new(RichText::new(key).monospace().size(14.0));
                     if key == "Enter" {
                         button = button.fill(ACCENT.gamma_multiply(0.85));
                     } else if key == "Clear" {
                         button = button.fill(ERROR.gamma_multiply(0.6));
                     }
-                    if ui.add_sized([width, 30.0], button).clicked() {
+                    if ui.add_sized([width, 44.0], button).clicked() {
                         pressed = Some(key);
                     }
                 }
@@ -706,7 +822,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Open window").strong().size(16.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.add(egui::Button::new("Cancel").min_size(vec2(100.0, 40.0))).clicked() {
                         cancel = true;
                     }
                     let (x, y) = picker.cell;
@@ -719,7 +835,7 @@ impl Console {
                     ui.set_width(150.0);
                     for (index, category) in categories.iter().enumerate() {
                         let text = RichText::new(category.name).size(14.0);
-                        let button = egui::Button::selectable(index == picker.category, text).min_size(vec2(150.0, 34.0));
+                        let button = egui::Button::selectable(index == picker.category, text).min_size(vec2(150.0, 48.0));
                         if ui.add(button).clicked() {
                             picker.category = index;
                         }
@@ -730,7 +846,7 @@ impl Console {
                     egui::Grid::new("views").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
                         for (i, &view) in categories[picker.category].views.iter().enumerate() {
                             let ink = if matches!(view, View::Pool(_)) { Color32::BLACK } else { TEXT };
-                            let button = egui::Button::new(RichText::new(view.name()).color(ink).strong()).fill(view_colour(view)).min_size(vec2(108.0, 56.0));
+                            let button = egui::Button::new(RichText::new(view.name()).color(ink).strong()).fill(view_colour(view)).min_size(vec2(108.0, 64.0));
                             if ui.add(button).clicked() {
                                 chosen = Some(view);
                             }
@@ -744,7 +860,8 @@ impl Console {
         });
         if let Some(view) = chosen {
             let (x, y) = picker.cell;
-            let placed = self.screens[self.current].place(view, x, y);
+            let grid = self.grid();
+            let placed = self.screens[self.current].place(view, x, y, grid);
             self.message = if placed {
                 Ok(format!("{} opened on Screen {}", view.name(), self.current + 1))
             } else {
@@ -763,9 +880,10 @@ impl Console {
                 .font(egui::TextStyle::Monospace)
                 .frame(egui::Frame::NONE)
                 .desired_width(ui.available_width() * 0.45)
-                .hint_text("Fixture 1 Thru 8 At 80");
+                .hint_text("Fixture 1 Thru 8 At 80")
+                .align(Align2::LEFT_CENTER);
             let response = ui.add(edit);
-            if self.focus_line && self.picker.is_none() {
+            if self.focus_line && !self.modal_open() && !self.setup_open {
                 response.request_focus();
                 self.focus_line = false;
             }
@@ -775,7 +893,8 @@ impl Console {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let total = self.show.fixtures.len();
-                ui.label(RichText::new(format!("{total} fixtures · {} selected · DMX out: off", self.show.selection.len())).monospace().color(DIM));
+                let universes = self.settings.output.routes.len();
+                ui.label(RichText::new(format!("{total} fixtures · {} selected · {universes} universes out", self.show.selection.len())).monospace().color(DIM));
                 ui.add_space(16.0);
                 let (text, colour) = match &self.message {
                     Ok(text) => (text.as_str(), TEXT),
@@ -812,21 +931,26 @@ fn level_bar(ui: &mut Ui, level: f32) {
 impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let gap = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(6));
-        egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 14.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 16.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("command")
-            .exact_size(38.0)
+            .exact_size(42.0)
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
-        egui::Panel::right("sidebar").exact_size(96.0).frame(gap).show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default().frame(gap).show(ui, |ui| self.screen(ui));
+        egui::Panel::right("sidebar").exact_size(110.0).frame(gap).show(ui, |ui| self.sidebar(ui));
+        egui::CentralPanel::default().frame(gap).show(ui, |ui| if self.setup_open { self.setup(ui) } else { self.screen(ui) });
         let ctx = ui.ctx().clone();
-        self.screen_menu(&ctx);
+        self.menu(&ctx);
         self.floating_programmer(&ctx);
         self.picker(&ctx);
+        self.add_fixtures_dialog(&ctx);
+        self.adapter_dialog(&ctx);
+        self.entry_dialog(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, STORAGE_KEY, &self.screens);
+        eframe::set_value(storage, SCREENS_KEY, &self.screens);
+        eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+        eframe::set_value(storage, SHOW_KEY, &self.show);
     }
 }
 
@@ -852,9 +976,10 @@ mod screen_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::{Console, SCREEN_COUNT};
-    use crate::screens::{Area, COLUMNS, ROWS, View};
-    use crate::show::Attribute;
+    use super::{Console, SCREEN_COUNT, Target};
+    use crate::output::Protocol;
+    use crate::screens::{Area, Grid, View};
+    use crate::show::{Attribute, Kind, Patch};
 
     #[derive(Default)]
     struct Memory(HashMap<String, String>);
@@ -882,8 +1007,9 @@ mod screen_tests {
     }
 
     fn cell(harness: &Harness<'_, Console>, x: u8, y: u8) -> Pos2 {
-        let grid = harness.state().grid;
-        let (w, h) = (grid.width() / COLUMNS as f32, grid.height() / ROWS as f32);
+        let grid = harness.state().grid_rect;
+        let size = harness.state().grid();
+        let (w, h) = (grid.width() / size.columns as f32, grid.height() / size.rows as f32);
         pos2(grid.left() + (x as f32 + 0.5) * w, grid.top() + (y as f32 + 0.5) * h)
     }
 
@@ -982,6 +1108,21 @@ mod screen_tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::NONE,
         };
+        let from = cell(&harness, 5, 1);
+        let to = cell(&harness, 5, 0);
+        harness.hover_at(from);
+        harness.run();
+        harness.drag_at(from);
+        harness.run();
+        for i in 1..=6 {
+            harness.hover_at(from + (to - from) * (i as f32 / 6.0));
+            harness.run();
+        }
+        harness.drop_at(to);
+        harness.run();
+        assert_eq!(harness.state().screens[0].panels[0].scroll, 1, "dragging a pool up scrolls it");
+        harness.state_mut().screens[0].panels[0].scroll = 0;
+
         let pos = cell(&harness, 5, 1);
         harness.hover_at(pos);
         harness.run();
@@ -1025,9 +1166,9 @@ mod screen_tests {
         assert_eq!(harness.state().show.selection, vec![2, 3, 4, 5, 6]);
         save(&mut harness, "05-sheet-drag");
 
-        let single = harness.get_by_label("Wash L1").rect().center();
+        let single = harness.get_by_label("Spot 7").rect().center();
         click(&mut harness, single);
-        assert_eq!(harness.state().show.selection, vec![2, 3, 4, 5, 6, 11]);
+        assert_eq!(harness.state().show.selection, vec![2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
@@ -1038,7 +1179,7 @@ mod screen_tests {
         assert!(harness.query_by_label("Screen 9").is_some());
 
         hold(&mut harness, "Screen 1");
-        assert_eq!(harness.state().menu.as_ref().map(|m| m.screen), Some(0));
+        assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Screen(0)));
         assert_eq!(harness.state().current, 0);
         save(&mut harness, "06-screen-menu");
         harness.get_by_label("Copy").click();
@@ -1081,6 +1222,7 @@ mod screen_tests {
         harness.get_by_label("Setup").click();
         harness.run();
         assert!(harness.state().programmer_open);
+        assert!(harness.state().setup_open);
     }
 
     #[test]
@@ -1093,5 +1235,146 @@ mod screen_tests {
         assert_eq!(restored.screens.len(), SCREEN_COUNT);
         assert_eq!(restored.screens[0], harness.state().screens[0]);
         assert!(restored.screens[1].panels.is_empty());
+    }
+
+    fn tap(harness: &mut Harness<'_, Console>, label: &str) {
+        harness.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).click();
+        harness.run();
+    }
+
+    fn type_in(harness: &mut Harness<'_, Console>, text: &str) {
+        tap(harness, "Clear");
+        for c in text.chars() {
+            tap(harness, &format!("Key {}", c.to_ascii_uppercase()));
+        }
+        tap(harness, "OK");
+    }
+
+    #[test]
+    fn setup_changes_the_grid() {
+        let mut harness = harness();
+        layout(&mut harness);
+        tap(&mut harness, "Setup");
+        assert!(harness.state().setup_open);
+        save(&mut harness, "09-setup-grid");
+        tap(&mut harness, "18x22");
+        assert_eq!(harness.state().grid(), Grid::new(18, 22));
+        assert_eq!(harness.state().screens[0].panels[2].area, Area { x: 11, y: 0, w: 11, h: 9 });
+        tap(&mut harness, "Screen 1");
+        assert!(!harness.state().setup_open);
+        save(&mut harness, "10-grid-18x22");
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "8x12");
+        tap(&mut harness, "Screen 1");
+        save(&mut harness, "11-grid-8x12");
+        assert_eq!(harness.state().screens[0].panels.len(), 6);
+    }
+
+    #[test]
+    fn panels_open_a_menu_on_long_press() {
+        let mut harness = harness();
+        layout(&mut harness);
+        let pos = harness.get_by_label("Fixture sheet handle").rect().center();
+        harness.hover_at(pos);
+        harness.run();
+        harness.drag_at(pos);
+        for _ in 0..8 {
+            harness.step();
+        }
+        harness.drop_at(pos);
+        harness.run();
+        assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Panel(2)));
+        tap(&mut harness, "Remove");
+        assert_eq!(harness.state().screens[0].panels.len(), 5);
+        assert!(harness.state().screens[0].panels.iter().all(|p| p.view != View::Fixtures));
+    }
+
+    #[test]
+    fn setup_groups_and_fixtures() {
+        let mut harness = harness();
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "Fixtures");
+        save(&mut harness, "12-setup-fixtures");
+        tap(&mut harness, "+ New group");
+        type_in(&mut harness, "front");
+        let group = harness.state().setup_group.unwrap();
+        assert_eq!(harness.state().show.groups.last().unwrap().name, "Front");
+
+        tap(&mut harness, "+ Add fixtures");
+        tap(&mut harness, "LED wash\n8 ch");
+        tap(&mut harness, "Quantity");
+        type_in(&mut harness, "6");
+        tap(&mut harness, "First ID");
+        type_in(&mut harness, "8");
+        tap(&mut harness, "Add");
+        assert!(harness.state().adding.as_ref().unwrap().error.as_ref().unwrap().contains("ID 8"));
+        tap(&mut harness, "First ID");
+        type_in(&mut harness, "31");
+        tap(&mut harness, "First address");
+        type_in(&mut harness, "2.1");
+        save(&mut harness, "13-add-fixtures");
+        tap(&mut harness, "Add");
+        assert!(harness.state().adding.is_none());
+        let show = &harness.state().show;
+        let ids: Vec<u32> = show.group_fixtures(group).map(|f| f.id).collect();
+        assert_eq!(ids, vec![31, 32, 33, 34, 35, 36]);
+        assert_eq!(show.fixture(32).unwrap().patch, Some(Patch::new(2, 9)));
+        assert_eq!(show.fixture(36).unwrap().kind, Kind::Wash);
+        save(&mut harness, "14-group");
+
+        tap(&mut harness, "Fixture 33 address");
+        type_in(&mut harness, "2.9");
+        assert!(harness.state().entry.as_ref().unwrap().error.as_ref().unwrap().contains("fixture 32"));
+        type_in(&mut harness, "3.1");
+        assert_eq!(harness.state().show.fixture(33).unwrap().patch, Some(Patch::new(3, 1)));
+
+        tap(&mut harness, "Fixture 34 ID");
+        type_in(&mut harness, "140");
+        assert!(harness.state().show.fixture(140).is_some());
+
+        tap(&mut harness, "Fixture 140 remove");
+        assert!(harness.state().show.fixture(140).is_some());
+        tap(&mut harness, "Fixture 140 remove");
+        assert!(harness.state().show.fixture(140).is_none());
+    }
+
+    #[test]
+    fn setup_output_routes_universes() {
+        let mut harness = harness();
+        harness.state_mut().show.set_fixture_patch(21, Some(Patch::new(4, 1))).unwrap();
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "Output");
+        tap(&mut harness, "Add them");
+        let universes: Vec<u16> = harness.state().settings.output.routes.iter().map(|r| r.universe).collect();
+        assert_eq!(universes, vec![1, 4]);
+        tap(&mut harness, "+ Add universe");
+        assert_eq!(harness.state().settings.output.routes[2].universe, 2);
+
+        tap(&mut harness, "Universe 2 protocol");
+        assert_eq!(harness.state().settings.output.routes[2].protocol, Protocol::Sacn);
+        tap(&mut harness, "Universe 2 destination");
+        type_in(&mut harness, "10.0.0.300");
+        assert!(harness.state().entry.as_ref().unwrap().error.is_some());
+        type_in(&mut harness, "10.0.0.30");
+        assert_eq!(harness.state().settings.output.routes[2].destination, Some("10.0.0.30".parse().unwrap()));
+
+        tap(&mut harness, "Universe 4");
+        type_in(&mut harness, "1");
+        assert!(harness.state().entry.is_some(), "universe 1 is taken");
+        type_in(&mut harness, "12");
+        assert_eq!(harness.state().settings.output.routes[1].universe, 12);
+
+        tap(&mut harness, "Universe 12 adapter");
+        assert!(harness.state().adapter_picker.is_some());
+        save(&mut harness, "15-adapters");
+        tap(&mut harness, "No adapter");
+        assert_eq!(harness.state().settings.output.routes[1].adapter, None);
+        save(&mut harness, "16-output");
+
+        let mut storage = Memory::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let restored = Console::new(Some(&storage));
+        assert_eq!(restored.settings, harness.state().settings);
+        assert_eq!(restored.show.fixture(21).unwrap().patch, Some(Patch::new(4, 1)));
     }
 }

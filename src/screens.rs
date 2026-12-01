@@ -2,8 +2,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::show::Attribute;
 
-pub const COLUMNS: u8 = 16;
-pub const ROWS: u8 = 8;
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Grid {
+    pub rows: u8,
+    pub columns: u8,
+}
+
+impl Grid {
+    pub const OPTIONS: [Grid; 4] = [Grid::new(8, 12), Grid::new(8, 16), Grid::new(12, 16), Grid::new(18, 22)];
+
+    pub const fn new(rows: u8, columns: u8) -> Self {
+        Self { rows, columns }
+    }
+
+    pub fn label(self) -> String {
+        format!("{}x{}", self.rows, self.columns)
+    }
+
+    fn scale(self, base: u8, columns: bool) -> u8 {
+        let (size, reference) = if columns { (self.columns, 16) } else { (self.rows, 8) };
+        ((base as u16 * size as u16).div_ceil(reference)) as u8
+    }
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Grid::new(8, 16)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum View {
@@ -23,7 +49,7 @@ impl View {
         }
     }
 
-    pub fn min_size(self) -> (u8, u8) {
+    fn base_min_size(self) -> (u8, u8) {
         match self {
             View::Pool(_) => (1, 1),
             View::Fixtures => (5, 3),
@@ -32,7 +58,7 @@ impl View {
         }
     }
 
-    pub fn default_size(self) -> (u8, u8) {
+    fn base_default_size(self) -> (u8, u8) {
         match self {
             View::Pool(_) => (8, 2),
             View::Fixtures => (8, 4),
@@ -41,8 +67,18 @@ impl View {
         }
     }
 
-    pub fn fits(self, w: u8, h: u8) -> bool {
-        let (min_w, min_h) = self.min_size();
+    pub fn min_size(self, grid: Grid) -> (u8, u8) {
+        let (w, h) = self.base_min_size();
+        if matches!(self, View::Pool(_)) { (w, h) } else { (grid.scale(w, true), grid.scale(h, false)) }
+    }
+
+    pub fn default_size(self, grid: Grid) -> (u8, u8) {
+        let (w, h) = self.base_default_size();
+        (grid.scale(w, true).min(grid.columns), grid.scale(h, false).min(grid.rows))
+    }
+
+    pub fn fits(self, w: u8, h: u8, grid: Grid) -> bool {
+        let (min_w, min_h) = self.min_size(grid);
         w >= min_w && h >= min_h && (w as u16 * h as u16) >= 2
     }
 }
@@ -77,8 +113,8 @@ impl Area {
         self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
     }
 
-    fn inside_screen(self) -> bool {
-        self.w > 0 && self.h > 0 && self.x + self.w <= COLUMNS && self.y + self.h <= ROWS
+    fn inside(self, grid: Grid) -> bool {
+        self.w > 0 && self.h > 0 && self.x + self.w <= grid.columns && self.y + self.h <= grid.rows
     }
 }
 
@@ -94,22 +130,26 @@ pub struct Screen {
     pub panels: Vec<Panel>,
 }
 
+fn scale_edge(edge: u8, from: u8, to: u8) -> u8 {
+    ((edge as u32 * to as u32 + from as u32 / 2) / from as u32) as u8
+}
+
 impl Screen {
     pub fn panel_at(&self, x: u8, y: u8) -> Option<usize> {
         self.panels.iter().position(|panel| panel.area.contains(x, y))
     }
 
-    pub fn is_free(&self, area: Area, ignore: Option<usize>) -> bool {
-        area.inside_screen() && self.panels.iter().enumerate().all(|(i, panel)| Some(i) == ignore || !panel.area.overlaps(area))
+    pub fn is_free(&self, area: Area, ignore: Option<usize>, grid: Grid) -> bool {
+        area.inside(grid) && self.panels.iter().enumerate().all(|(i, panel)| Some(i) == ignore || !panel.area.overlaps(area))
     }
 
-    pub fn place(&mut self, view: View, x: u8, y: u8) -> bool {
-        let (want_w, want_h) = view.default_size();
+    pub fn place(&mut self, view: View, x: u8, y: u8, grid: Grid) -> bool {
+        let (want_w, want_h) = view.default_size(grid);
         let mut best: Option<Area> = None;
         for h in (1..=want_h).rev() {
             for w in (1..=want_w).rev() {
                 let area = Area { x, y, w, h };
-                if view.fits(w, h) && self.is_free(area, None) && best.is_none_or(|b| w as u16 * h as u16 > b.w as u16 * b.h as u16) {
+                if view.fits(w, h, grid) && self.is_free(area, None, grid) && best.is_none_or(|b| w as u16 * h as u16 > b.w as u16 * b.h as u16) {
                     best = Some(area);
                 }
             }
@@ -123,22 +163,62 @@ impl Screen {
         }
     }
 
-    pub fn try_move(&mut self, index: usize, x: u8, y: u8) -> bool {
+    pub fn try_move(&mut self, index: usize, x: u8, y: u8, grid: Grid) -> bool {
         let area = Area { x, y, ..self.panels[index].area };
-        self.update(index, area)
+        self.update(index, area, grid)
     }
 
-    pub fn try_resize(&mut self, index: usize, w: u8, h: u8) -> bool {
+    pub fn try_resize(&mut self, index: usize, w: u8, h: u8, grid: Grid) -> bool {
         let area = Area { w, h, ..self.panels[index].area };
-        self.panels[index].view.fits(w, h) && self.update(index, area)
+        self.panels[index].view.fits(w, h, grid) && self.update(index, area, grid)
     }
 
-    fn update(&mut self, index: usize, area: Area) -> bool {
-        let ok = self.is_free(area, Some(index));
+    fn update(&mut self, index: usize, area: Area, grid: Grid) -> bool {
+        let ok = self.is_free(area, Some(index), grid);
         if ok {
             self.panels[index].area = area;
         }
         ok
+    }
+
+    pub fn rescale(&mut self, from: Grid, to: Grid) {
+        let scaled: Vec<Panel> = self
+            .panels
+            .iter()
+            .map(|panel| {
+                let a = panel.area;
+                let (x, y) = (scale_edge(a.x, from.columns, to.columns), scale_edge(a.y, from.rows, to.rows));
+                let right = scale_edge(a.x + a.w, from.columns, to.columns);
+                let bottom = scale_edge(a.y + a.h, from.rows, to.rows);
+                Panel { area: Area { x, y, w: right - x, h: bottom - y }, ..panel.clone() }
+            })
+            .collect();
+        self.panels.clear();
+        for mut panel in scaled {
+            let a = &mut panel.area;
+            if a.w == 0 {
+                a.w = 1;
+                a.x = a.x.min(to.columns - 1);
+            }
+            if a.h == 0 {
+                a.h = 1;
+                a.y = a.y.min(to.rows - 1);
+            }
+            if a.w as u16 * a.h as u16 == 1 {
+                let candidates = [
+                    Area { w: 2, ..*a },
+                    Area { x: a.x.saturating_sub(1), w: 2, ..*a },
+                    Area { h: 2, ..*a },
+                    Area { y: a.y.saturating_sub(1), h: 2, ..*a },
+                ];
+                if let Some(&found) = candidates.iter().find(|&&c| self.is_free(c, None, to)) {
+                    *a = found;
+                }
+            }
+            if self.is_free(panel.area, None, to) {
+                self.panels.push(panel);
+            }
+        }
     }
 }
 
@@ -146,36 +226,71 @@ impl Screen {
 mod tests {
     use super::*;
 
+    const GRID: Grid = Grid::new(8, 16);
+
     #[test]
     fn pools_need_two_cells() {
         let pool = View::Pool(Attribute::Dimmer);
-        assert!(!pool.fits(1, 1));
-        assert!(pool.fits(2, 1));
-        assert!(pool.fits(1, 2));
-        assert!(!View::Programmer.fits(3, 4));
+        assert!(!pool.fits(1, 1, GRID));
+        assert!(pool.fits(2, 1, GRID));
+        assert!(pool.fits(1, 2, GRID));
+        assert!(!View::Programmer.fits(3, 4, GRID));
+    }
+
+    #[test]
+    fn sizes_follow_the_grid() {
+        let big = Grid::new(18, 22);
+        assert_eq!(View::Fixtures.min_size(big), (7, 7));
+        assert_eq!(View::Pool(Attribute::Gobo).min_size(big), (1, 1));
+        assert_eq!(View::Pool(Attribute::Gobo).default_size(Grid::new(8, 12)), (6, 2));
+        assert_eq!(View::Fixtures.default_size(GRID), (8, 4));
     }
 
     #[test]
     fn place_shrinks_to_free_space() {
         let mut screen = Screen::default();
-        assert!(screen.place(View::Pool(Attribute::Dimmer), 0, 0));
+        assert!(screen.place(View::Pool(Attribute::Dimmer), 0, 0, GRID));
         assert_eq!(screen.panels[0].area, Area { x: 0, y: 0, w: 8, h: 2 });
-        assert!(screen.place(View::Pool(Attribute::Colour), 14, 7));
+        assert!(screen.place(View::Pool(Attribute::Colour), 14, 7, GRID));
         assert_eq!(screen.panels[1].area, Area { x: 14, y: 7, w: 2, h: 1 });
-        assert!(!screen.place(View::Pool(Attribute::Gobo), 15, 7));
-        assert!(!screen.place(View::Fixtures, 12, 6));
+        assert!(!screen.place(View::Pool(Attribute::Gobo), 15, 7, GRID));
+        assert!(!screen.place(View::Fixtures, 12, 6, GRID));
     }
 
     #[test]
     fn move_and_resize_avoid_overlaps() {
         let mut screen = Screen::default();
-        screen.place(View::Pool(Attribute::Dimmer), 0, 0);
-        screen.place(View::Pool(Attribute::Colour), 0, 2);
-        assert!(!screen.try_move(1, 0, 1));
-        assert!(screen.try_move(1, 8, 0));
-        assert!(!screen.try_resize(0, 9, 2));
-        assert!(screen.try_resize(0, 8, 4));
-        assert!(!screen.try_resize(0, 1, 1));
-        assert!(!screen.try_move(0, 10, 6));
+        screen.place(View::Pool(Attribute::Dimmer), 0, 0, GRID);
+        screen.place(View::Pool(Attribute::Colour), 0, 2, GRID);
+        assert!(!screen.try_move(1, 0, 1, GRID));
+        assert!(screen.try_move(1, 8, 0, GRID));
+        assert!(!screen.try_resize(0, 9, 2, GRID));
+        assert!(screen.try_resize(0, 8, 4, GRID));
+        assert!(!screen.try_resize(0, 1, 1, GRID));
+        assert!(!screen.try_move(0, 10, 6, GRID));
+    }
+
+    #[test]
+    fn rescale_keeps_every_panel_without_overlaps() {
+        let mut screen = Screen::default();
+        screen.place(View::Pool(Attribute::Dimmer), 0, 0, GRID);
+        screen.place(View::Pool(Attribute::Colour), 8, 0, GRID);
+        screen.place(View::Fixtures, 0, 2, GRID);
+        screen.place(View::Pool(Attribute::Gobo), 14, 7, GRID);
+        let original = screen.clone();
+        for grid in Grid::OPTIONS {
+            let mut copy = original.clone();
+            copy.rescale(GRID, grid);
+            assert_eq!(copy.panels.len(), 4, "{}", grid.label());
+            for (i, panel) in copy.panels.iter().enumerate() {
+                assert!(copy.is_free(panel.area, Some(i), grid), "{} {i}", grid.label());
+                assert!(panel.area.w as u16 * panel.area.h as u16 >= 2);
+            }
+        }
+        let mut big = original.clone();
+        big.rescale(GRID, Grid::new(18, 22));
+        assert_eq!(big.panels[2].area, Area { x: 0, y: 5, w: 11, h: 9 });
+        big.rescale(Grid::new(18, 22), GRID);
+        assert_eq!(big, original);
     }
 }

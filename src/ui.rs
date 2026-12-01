@@ -15,11 +15,13 @@ mod banks;
 mod effects;
 mod executors;
 mod files;
+mod history;
 mod pages;
 mod pools;
 mod programmer;
 mod setup;
 mod sheets;
+mod stage3d;
 
 use programmer::Function;
 use setup::{AddFixtures, Confirm, Entry, SetupTab};
@@ -33,10 +35,22 @@ const SESSION_KEY: &str = "session";
 const SETTINGS_KEY: &str = "settings";
 const SHOW_KEY: &str = "show";
 
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+fn ten() -> u32 {
+    10
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Settings {
     grid: Grid,
     output: Output,
+    #[serde(default = "ten")]
+    back: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { grid: Grid::default(), output: Output::default(), back: ten() }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +89,9 @@ enum Drag {
 enum Action {
     Open(u8, u8),
     PoolTap(PoolKind, u16),
+    SlotHold(PoolKind, u16),
+    SlotDouble(PoolKind, u16),
+    SlotMenu(PoolKind, u16, Rect),
     Scroll(usize, i16),
     SetScroll(usize, u16),
 }
@@ -89,6 +106,7 @@ enum Target {
     AddBank,
     Layer(usize),
     Exec(u32, usize),
+    Slot(PoolKind, u16),
 }
 
 struct Menu {
@@ -138,6 +156,7 @@ pub struct Console {
     form_picker: bool,
     form_anchor: Rect,
     point_drag: Option<usize>,
+    pad_drag: Option<effects::PadDrag>,
     camera: Camera,
     pages: BTreeMap<u16, Page>,
     page: u16,
@@ -164,6 +183,16 @@ pub struct Console {
     effect_layer: usize,
     attribute_picker: bool,
     value_drag: f32,
+    undo: Vec<history::Snapshot>,
+    master: f32,
+    blackout: bool,
+    slot_hold: Option<Target>,
+    effect_original: Option<crate::effects::Effect>,
+    effect_switch: Option<u32>,
+    style_editor: Option<(PoolKind, u16)>,
+    style_colour: usize,
+    style_width: f32,
+    view3d: stage3d::View3d,
 }
 
 impl Console {
@@ -224,6 +253,7 @@ impl Console {
             form_picker: false,
             form_anchor: Rect::NOTHING,
             point_drag: None,
+            pad_drag: None,
             camera: Camera::default(),
             pages: session.pages,
             page: session.page,
@@ -250,6 +280,16 @@ impl Console {
             effect_layer: 0,
             attribute_picker: false,
             value_drag: 0.0,
+            undo: Vec::new(),
+            master: 1.0,
+            blackout: false,
+            slot_hold: None,
+            effect_original: None,
+            effect_switch: None,
+            style_editor: None,
+            style_colour: 0,
+            style_width: 7.0,
+            view3d: stage3d::View3d::default(),
         }
     }
 
@@ -270,6 +310,8 @@ impl Console {
             || self.exec_editor.is_some()
             || self.store_choice.is_some()
             || self.attribute_picker
+            || self.effect_switch.is_some()
+            || self.style_editor.is_some()
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -412,6 +454,14 @@ impl Console {
             Target::AddBank => ("New fader screen".into(), words(&["Faders", "Buttons"])),
             Target::Layer(_) => ("Attribute".into(), words(&["Remove"])),
             Target::Exec(index, _) => (format!("Exec {}.{index}", self.page), words(&["Edit"])),
+            Target::Slot(kind, number) => {
+                let mut actions = words(&["Label", "Style"]);
+                if self.show.styles.contains_key(&pools::style_key(kind, number)) {
+                    actions.push("Delete style".into());
+                }
+                actions.push("Delete".into());
+                (format!("{} {number}", pools::pool_name(kind)), actions)
+            }
         };
         let mut chosen = None;
         let area = egui::Area::new(Id::unique("menu"))
@@ -461,6 +511,7 @@ impl Console {
                     }
                 }
                 Target::Exec(index, _) => self.open_exec_editor(self.page, index, None),
+                Target::Slot(kind, number) => self.slot_menu_action(kind, number, &action),
             }
             self.menu = None;
         } else if ctx.input(|i| i.pointer.any_pressed())
@@ -556,6 +607,8 @@ impl Console {
                 Some(kind) => {
                     let body = self.pool(ui, id, rect, cell, panel, kind, &mut actions);
                     if body.drag_started()
+                        && self.menu.is_none()
+                        && self.slot_hold.is_none()
                         && let Some(pos) = pointer
                     {
                         self.pool_drag = Some((index, panel.scroll, pos.y));
@@ -658,6 +711,9 @@ impl Console {
             match action {
                 Action::Open(x, y) => self.picker = Some(Picker { cell: (x, y), category: 0 }),
                 Action::PoolTap(kind, number) => self.pool_tap(kind, number, now),
+                Action::SlotHold(kind, number) => self.slot_hold(kind, number),
+                Action::SlotDouble(kind, number) => self.slot_double(kind, number),
+                Action::SlotMenu(kind, number, anchor) => self.slot_menu(kind, number, anchor),
                 Action::Scroll(index, rows) => {
                     let panel = &mut self.screens[self.current].panels[index];
                     let max = max_scroll(panel.area.w, panel.area.h);
@@ -687,6 +743,7 @@ impl Console {
             ui.set_clip_rect(content);
             match view {
                 View::Stage => self.stage(ui),
+                View::Stage3d => self.stage3d(ui),
                 View::Programmer => self.programmer(ui),
                 _ => self.sheet(ui, index, view, panel.option),
             }
@@ -872,7 +929,7 @@ impl Console {
 fn view_colour(view: View) -> Color32 {
     match view {
         _ if view.pool().is_some() => pools::pool_tint(view.pool().unwrap()),
-        View::Stage => Color32::from_rgb(70, 90, 120),
+        View::Stage | View::Stage3d => Color32::from_rgb(70, 90, 120),
         View::Programmer => Color32::from_rgb(150, 110, 30),
         View::CueSheet | View::SequenceSheet | View::EffectSheet => GREEN.gamma_multiply(0.7),
         _ => Color32::from_gray(150),
@@ -934,6 +991,8 @@ impl eframe::App for Console {
         self.save_menu(&ctx);
         self.bank_editor(&ctx);
         self.exec_editor_dialog(&ctx);
+        self.effect_switch_dialog(&ctx);
+        self.style_dialog(&ctx);
         self.store_choice_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
@@ -977,7 +1036,7 @@ mod screen_tests {
 
     use super::{Console, Function, SCREEN_COUNT, Target};
     use crate::output::{Protocol, UsbDevice};
-    use crate::screens::{Area, FaderScreen, Grid, View};
+    use crate::screens::{Area, FaderScreen, Grid, PoolKind, View};
     use crate::effects::{Channel, Form, Phasing, Range, Scope};
     use crate::playback::Assignment;
     use crate::show::{Attribute, DRAFT, Kind, Patch};
@@ -1129,10 +1188,10 @@ mod screen_tests {
         harness.hover_at(from);
         harness.run();
         harness.drag_at(from);
-        harness.run();
+        harness.step();
         for i in 1..=6 {
             harness.hover_at(from + (to - from) * (i as f32 / 6.0));
-            harness.run();
+            harness.step();
         }
         harness.drop_at(to);
         harness.run();
@@ -1316,8 +1375,33 @@ mod screen_tests {
         }
         assert_eq!(harness.state().show.fixture(11).unwrap().colour.name, "Amber");
         assert_eq!(harness.state().show.fixture(12).unwrap().colour.name, "Sky");
-        tap(&mut harness, "Set");
-        assert!(harness.state().message.as_ref().unwrap().contains("not defined"));
+        let store = harness.get_by_label("Store").rect();
+        let delete = harness.get_by_label("Delete").rect();
+        let back = harness.get_by_label("Back!").rect();
+        assert!(store.top() > back.top() && back.top() > delete.top(), "the first column counts from the bottom up");
+        assert!(harness.get_by_label("Group").rect().top() == store.top(), "Store, Group, Exec and Blind share the bottom row");
+        let master = harness.get_by_label("Master").rect();
+        assert!(master.left() > harness.get_by_label("BlackOut").rect().right(), "the master fader sits right of the keys");
+
+        let before = preset(&harness, 3);
+        tap(&mut harness, "Delete");
+        let pos = cell(&harness, 3, 0);
+        click(&mut harness, pos);
+        assert_eq!(preset(&harness, 3), None);
+        tap(&mut harness, "Back!");
+        assert_eq!(preset(&harness, 3), before, "Back! undoes the delete");
+
+        harness.state_mut().show.highlight = false;
+        harness.state_mut().show.select(&[11]);
+        harness.state_mut().show.set_dimmer(1.0);
+        let dimmer = |harness: &Harness<'_, Console>| harness.state().live(0.0).iter().find(|l| l.id == 11).unwrap().dimmer;
+        click(&mut harness, master.center());
+        assert!((dimmer(&harness) - 0.5).abs() < 0.05, "the master scales every dimmer");
+        tap(&mut harness, "BlackOut");
+        assert_eq!(dimmer(&harness), 0.0);
+        save(&mut harness, "19b-command");
+        tap(&mut harness, "BlackOut");
+        assert!(dimmer(&harness) > 0.4);
     }
 
     #[test]
@@ -1411,6 +1495,25 @@ mod screen_tests {
         let pad = super::effects::pad_rect(harness.get_by_label("Position pad").rect());
         click(&mut harness, pad.center() + egui::vec2(pad.width() / 4.0, 0.0));
         assert_eq!(layer(&harness).center.x, 50.0);
+        let drag = |harness: &mut Harness<'_, Console>, from: Pos2, to: Pos2| {
+            harness.hover_at(from);
+            harness.step();
+            harness.drag_at(from);
+            harness.step();
+            for i in 1..=6 {
+                harness.hover_at(from + (to - from) * (i as f32 / 6.0));
+                harness.step();
+            }
+            harness.drop_at(to);
+            settle(harness);
+        };
+        drag(&mut harness, pad.left_top() + egui::vec2(12.0, 12.0), pad.left_bottom() + egui::vec2(12.0, -12.0));
+        assert!(layer(&harness).rotation.abs() > 10.0, "dragging outside the shape turns it");
+        tap(&mut harness, "Form");
+        tap(&mut harness, "New custom form");
+        let center = pad.center() + egui::vec2(pad.width() / 4.0, 0.0);
+        drag(&mut harness, center, pad.center());
+        assert!(layer(&harness).center.x.abs() < 3.0, "the center of a custom shape moves too: {:?}", layer(&harness).center);
         save(&mut harness, "22-position");
         tap(&mut harness, "Layer Dimmer");
         assert_eq!(harness.state().effect_layer, 0);
@@ -1444,6 +1547,118 @@ mod screen_tests {
         tap(&mut harness, "Delete");
         tap(&mut harness, "Effect 3");
         assert!(harness.state().show.effect(3).is_none());
+    }
+
+    #[test]
+    fn groups_add_up_and_pool_items_have_options() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Pools", "Groups");
+        tap(&mut harness, "Group 1");
+        tap(&mut harness, "Group 2");
+        assert_eq!(harness.state().show.selection.len(), 12, "groups add to the selection");
+        hold(&mut harness, "Group 1");
+        assert_eq!(harness.state().show.selection, vec![11, 12, 13, 14], "holding a group takes it out");
+        harness.state_mut().slot_double(PoolKind::Groups, 3);
+        assert_eq!(harness.state().show.selection, vec![21, 22, 23, 24], "a double tap keeps only that group");
+
+        let open_menu = |harness: &mut Harness<'_, Console>, label: &str| {
+            let pos = harness.get_by_label(label).rect().center();
+            harness.hover_at(pos);
+            harness.step();
+            harness.drag_at(pos);
+            for _ in 0..4 {
+                harness.step();
+            }
+            harness.hover_at(pos + egui::vec2(30.0, 0.0));
+            harness.step();
+            harness.drop_at(pos + egui::vec2(30.0, 0.0));
+            settle(harness);
+        };
+        open_menu(&mut harness, "Group 2");
+        assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Slot(PoolKind::Groups, 2)));
+        save(&mut harness, "33-pool-menu");
+        tap(&mut harness, "Style");
+        assert_eq!(harness.state().style_editor, Some((PoolKind::Groups, 2)));
+        let canvas = harness.get_by_label("Style canvas").rect();
+        let (from, to) = (canvas.left_top() + egui::vec2(60.0, 60.0), canvas.right_bottom() - egui::vec2(60.0, 60.0));
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        for i in 1..=6 {
+            harness.hover_at(from + (to - from) * (i as f32 / 6.0));
+            harness.step();
+        }
+        harness.drop_at(to);
+        settle(&mut harness);
+        assert!(harness.state().show.styles["Group 2"].lines[0].points.len() > 3);
+        save(&mut harness, "34-style");
+        tap(&mut harness, "Close");
+        save(&mut harness, "35-pool-style");
+
+        open_menu(&mut harness, "Group 3");
+        tap(&mut harness, "Delete");
+        assert_eq!(harness.state().show.groups.len(), 2);
+        assert!(harness.state().show.fixture(21).is_none());
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Back!");
+        assert_eq!(harness.state().show.groups.len(), 3);
+        tap(&mut harness, "Delete");
+        tap(&mut harness, "Style");
+        assert_eq!(harness.state().function, Some(Function::DeleteStyle));
+        tap(&mut harness, "Group 2");
+        assert!(harness.state().show.styles.is_empty());
+    }
+
+    #[test]
+    fn switching_effects_asks_about_changes() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Pools", "Effects");
+        harness.state_mut().show.select(&[1, 2, 3, 4]);
+        for slot in [1, 2] {
+            harness.state_mut().show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            harness.state_mut().show.store_effect(DRAFT, slot);
+        }
+        tap(&mut harness, "Effects");
+        tap(&mut harness, "Effect 1");
+        assert_eq!(harness.state().effect_edit, Some(1));
+        tap(&mut harness, "Selective");
+        tap(&mut harness, "Effect 2");
+        assert_eq!(harness.state().effect_switch, Some(2));
+        save(&mut harness, "36-effect-switch");
+        tap(&mut harness, "Ignore");
+        assert_eq!(harness.state().effect_edit, Some(2));
+        assert_eq!(harness.state().show.effect(1).unwrap().scope, Scope::Universal, "ignored changes go back");
+        tap(&mut harness, "Selective");
+        tap(&mut harness, "Effect 1");
+        tap(&mut harness, "Store");
+        assert_eq!(harness.state().effect_edit, Some(1));
+        assert_eq!(harness.state().show.effect(2).unwrap().scope, Scope::Selective, "stored changes stay");
+    }
+
+    #[test]
+    fn three_d_view() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Views", "3D view");
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Gobo");
+        tap(&mut harness, "Narrow beam");
+        assert!(harness.state().view3d.gobos && harness.state().view3d.wide);
+        tap(&mut harness, "Haze light");
+        assert_eq!(harness.state().view3d.haze, 2);
+        save(&mut harness, "37-3d");
+        let view = harness.get_by_label("3D view").rect();
+        let start = harness.state().view3d.yaw;
+        let from = view.center();
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        harness.hover_at(from + egui::vec2(80.0, 0.0));
+        harness.step();
+        harness.drop_at(from + egui::vec2(80.0, 0.0));
+        settle(&mut harness);
+        assert!(harness.state().view3d.yaw < start, "dragging orbits the camera");
     }
 
     #[test]

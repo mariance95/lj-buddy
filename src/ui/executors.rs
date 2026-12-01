@@ -296,6 +296,10 @@ impl Console {
                 }
             }
         }
+        let master = if self.blackout { 0.0 } else { self.master };
+        if master < 1.0 {
+            masters.push((self.show.fixtures.iter().map(|f| f.id).collect(), master));
+        }
         self.show.live_with(now, &layers, &masters)
     }
 
@@ -322,6 +326,9 @@ impl Console {
     pub(super) fn exec_function(&mut self, index: u32) -> bool {
         let Some(function) = self.function else { return false };
         let page = self.page;
+        if matches!(function, Function::Store | Function::Assign | Function::Delete) {
+            self.checkpoint();
+        }
         let label = format!("Exec {page}.{index}");
         match function {
             Function::Store => {
@@ -378,7 +385,10 @@ impl Console {
                     return true;
                 }
             },
-            Function::Edit => self.open_exec_editor(page, index, None),
+            Function::Edit => {
+                self.line.clear();
+                self.open_exec_editor(page, index, None);
+            }
             Function::Delete => {
                 self.executor_mut(page, index).assignment = Assignment::Empty;
                 self.playback.remove(&(page, index));
@@ -395,6 +405,7 @@ impl Console {
     }
 
     pub(super) fn open_exec_editor(&mut self, page: u16, index: u32, cue: Option<u32>) {
+        self.checkpoint();
         let cue_index = cue.and_then(|number| match self.executor(page, index).assignment {
             Assignment::Sequence(id) => self.show.sequences.get(&id).and_then(|s| s.cue_index(number)),
             _ => None,

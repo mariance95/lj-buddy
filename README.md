@@ -18,24 +18,18 @@ teclados propios.
   vista de escenario; programador). Se mueven arrastrando el título, se
   achican o agrandan desde la esquina y se quitan manteniendo apretado el
   título.
-- **Pools:** cada uno guarda hasta 999 presets y se desplaza arrastrando.
-  Tocar un preset guardado lo aplica a la selección; tocar uno vacío guarda
-  ahí los valores actuales.
-- **Fixtures:** en la hoja se seleccionan varios arrastrando.
-- **Línea de comandos:** entiende `Fixture 1 Thru 8 At 80`, `Group 2`, `+`,
-  `-`, `Full` y `Out`.
-- **Command:** panel acoplado a la barra lateral con Store (rojo), Move, Copy,
-  Delete y Label (se aplican tocando un lugar de un pool), Highlight, Blind,
-  Attribute, Fixture, Group y Preset (`Fixture 1 Thru 10 At Preset 4.1`).
-  Assign y Set todavía no hacen nada.
 - **Pools:** presets por tipo (All 0, Dimmer 1, Position 2, Gobo 3, Colour 4,
-  Beam 5, Focus 6, Control 7), Groups, Effects, Pages, Sequences y Views.
-  Guardar en un pool siempre pide un nombre.
+  Beam 5, Focus 6, Control 7), Groups, Effects, Pages, Sequences y Views. Los
+  grupos se suman a la selección (doble toque deja solo ese, mantener lo
+  quita). Mantener y mover abre las opciones del objeto (en Effects abre el
+  editor). Style dibuja una miniatura que se ve con grilla cuadrada o de 8x16
+  o menos.
 - **Sheets:** Fixture, Cue, Sequence, Effects y Preset sheet. Son
   informativas; el botón de arriba cambia lo que muestran (tocar pasa a la
   siguiente opción, mantener muestra todas).
-- **Views:** Stage view, con zoom y arrastre; cada vista se guarda en el pool
-  de Views.
+- **Views:** Stage view (2D, con zoom y arrastre; cada vista se guarda en el
+  pool de Views) y 3D view en metros, con modelos por tipo de fixture, haces,
+  conos, gobos y haze.
 - **Effects:** panel verde acoplado. Un efecto puede tener varios atributos
   (solo los que tienen los fixtures del show), cada uno con su forma; Pan/Tilt
   se edita en un cuadro X-Y con Circle, Figure 8, Square y formas propias.

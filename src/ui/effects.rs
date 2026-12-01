@@ -7,7 +7,14 @@ use crate::show::{Attribute, DRAFT};
 use crate::theme::{BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, RED, TEXT};
 
 pub(super) const EFFECTS_WIDTH: f32 = 900.0;
-const GRAPH_HEIGHT: f32 = 220.0;
+const GRAPH_HEIGHT: f32 = 300.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum PadDrag {
+    Point(usize),
+    Center,
+    Rotate(f32),
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum EffectParam {
@@ -122,7 +129,7 @@ pub(super) fn graph_plot(rect: Rect) -> Rect {
 
 pub(super) fn pad_rect(rect: Rect) -> Rect {
     let side = rect.height() - 20.0;
-    Rect::from_min_size(pos2(rect.left() + 10.0, rect.top() + 10.0), vec2(side, side))
+    Rect::from_center_size(rect.center(), vec2(side, side))
 }
 
 fn labeled(response: &Response, label: String) {
@@ -159,6 +166,21 @@ fn draw_phasing(painter: &Painter, rect: Rect, phasing: Phasing, colour: Color32
     }
 }
 
+fn wrap(text: &str, width: usize) -> String {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        if lines.last().unwrap().len() + word.len() > width {
+            lines.push(String::new());
+        }
+        let line = lines.last_mut().unwrap();
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    lines.join("\n")
+}
+
 fn wheel_steps(ui: &Ui) -> f32 {
     ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum())
 }
@@ -177,6 +199,80 @@ impl Console {
             self.pages_open = false;
         }
         self.form_picker = false;
+    }
+
+    pub(super) fn open_effect(&mut self, id: u32) {
+        if self.effect_edit.is_some_and(|current| current != id) && self.effect_dirty() {
+            self.effect_switch = Some(id);
+            return;
+        }
+        self.show_effect(id);
+    }
+
+    fn show_effect(&mut self, id: u32) {
+        self.checkpoint();
+        self.effect_edit = Some(id);
+        self.effect_original = self.show.effect(id).cloned();
+        self.effect_layer = 0;
+        self.effect_slot = None;
+        self.form_picker = false;
+    }
+
+    fn effect_dirty(&self) -> bool {
+        match self.effect_edit {
+            Some(DRAFT) => self.show.effect(DRAFT).is_some(),
+            Some(id) => match (self.show.effect(id), &self.effect_original) {
+                (Some(e), Some(o)) => e.name != o.name || e.scope != o.scope || e.fixtures != o.fixtures || e.layers != o.layers,
+                _ => false,
+            },
+            None => false,
+        }
+    }
+
+    pub(super) fn effect_switch_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.effect_switch else { return };
+        let current = self.effect_edit;
+        let name = current.and_then(|id| self.show.effect(id)).map(|e| e.name.clone()).unwrap_or_default();
+        let mut choice = None;
+        let modal = egui::Modal::new(Id::unique("effect-switch")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new("Changes not stored").size(20.0).strong());
+            ui.label(RichText::new(format!("{name} has changes that are not stored. Store them or ignore them?")).color(DIM));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT)).fill(RED).min_size(vec2(130.0, 52.0))).clicked() {
+                    choice = Some("Store");
+                }
+                if ui.add(egui::Button::new(RichText::new("Ignore").size(16.0)).min_size(vec2(130.0, 52.0))).clicked() {
+                    choice = Some("Ignore");
+                }
+                if ui.add(egui::Button::new(RichText::new("Cancel").size(16.0)).min_size(vec2(130.0, 52.0))).clicked() {
+                    choice = Some("Cancel");
+                }
+            });
+        });
+        let choice = choice.or(modal.should_close().then_some("Cancel"));
+        let Some(choice) = choice else { return };
+        self.effect_switch = None;
+        match (choice, current) {
+            ("Store", Some(DRAFT)) => {
+                let slot = self.effect_slot.unwrap_or_else(|| (1..).find(|n| self.show.effect(*n).is_none()).unwrap());
+                self.store_effect_into(slot);
+            }
+            ("Ignore", Some(DRAFT)) => self.show.discard_draft(),
+            ("Ignore", Some(id)) => {
+                if let (Some(original), Some(effect)) = (self.effect_original.clone(), self.show.effect_mut(id)) {
+                    effect.name = original.name;
+                    effect.scope = original.scope;
+                    effect.fixtures = original.fixtures;
+                    effect.layers = original.layers;
+                }
+            }
+            _ => {}
+        }
+        if choice != "Cancel" {
+            self.show_effect(target);
+        }
     }
 
     pub(super) fn effects_drawer(&mut self, ctx: &egui::Context) {
@@ -396,8 +492,10 @@ impl Console {
                     }
                 }
             }
+        });
+        ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let store = ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT)).fill(RED).min_size(vec2(120.0, 56.0)));
+                let store = ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT)).fill(RED).min_size(vec2(140.0, 52.0)));
                 labeled(&store, "Store effect".into());
                 if store.clicked() {
                     match self.effect_slot {
@@ -670,61 +768,133 @@ impl Console {
         });
     }
 
-    fn position_pad(&mut self, ui: &mut Ui, effect: &Effect, layer: &mut Layer, form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
+    fn position_pad(&mut self, ui: &mut Ui, effect: &Effect, layer: &mut Layer, mut form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_HEIGHT), Sense::click_and_drag());
         labeled(&response, "Position pad".into());
-        let painter = ui.painter_at(rect);
-        painter.rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        ui.painter().rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let pad = pad_rect(rect);
+        let painter = ui.painter_at(pad);
         let to_screen = |x: f32, y: f32| pad.center() + vec2(x, -y) / 100.0 * (pad.width() / 2.0);
         let from_screen = |p: Pos2| {
             let v = (p - pad.center()) / (pad.width() / 2.0) * 100.0;
-            (v.x.clamp(-100.0, 100.0).round(), (-v.y).clamp(-100.0, 100.0).round())
+            (v.x.clamp(-100.0, 100.0), (-v.y).clamp(-100.0, 100.0))
         };
-        painter.rect_stroke(pad, 2.0, Stroke::new(1.0, Color32::from_gray(50)), StrokeKind::Inside);
-        for step in [-50.0, 0.0, 50.0] {
-            let stroke = Stroke::new(1.0, Color32::from_gray(if step == 0.0 { 70 } else { 36 }));
-            painter.line_segment([to_screen(step, -100.0), to_screen(step, 100.0)], stroke);
-            painter.line_segment([to_screen(-100.0, step), to_screen(100.0, step)], stroke);
+        for step in 0..=16 {
+            let v = -100.0 + step as f32 * 12.5;
+            let stroke = Stroke::new(1.0, Color32::from_gray(if step == 8 { 80 } else if step % 4 == 0 { 48 } else { 30 }));
+            painter.line_segment([to_screen(v, -100.0), to_screen(v, 100.0)], stroke);
+            painter.line_segment([to_screen(-100.0, v), to_screen(100.0, v)], stroke);
         }
-        painter.text(pad.right_top() + vec2(12.0, 0.0), Align2::LEFT_TOP, format!("Center {:.0}, {:.0}", layer.center.x + 0.0, layer.center.y + 0.0), FontId::monospace(12.0), DIM);
+        painter.rect_stroke(pad, 2.0, Stroke::new(1.0, Color32::from_gray(70)), StrokeKind::Inside);
+        let info = format!("Center {:.0}, {:.0}\nRotation {:.0}°", layer.center.x + 0.0, layer.center.y + 0.0, layer.rotation.rem_euclid(360.0));
+        ui.painter().text(pad.right_top() + vec2(12.0, 0.0), Align2::LEFT_TOP, info, FontId::monospace(12.0), DIM);
+        let hint = if form.is_some() {
+            "Tap to add a point, tap a point to remove it. Drag a point or the center to move it, drag outside the shape to turn it. Two fingers turn and size it."
+        } else {
+            "Drag inside the shape to move it, outside to turn it. Two fingers turn and size it."
+        };
+        ui.painter().text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, wrap(hint, 34), FontId::proportional(12.0), DIM);
+
         let forms = self.live_forms(&form);
         let params = layer.params(0, preview.len().max(1));
-        let curve: Vec<Pos2> = (0..=120)
-            .map(|i| {
-                let (x, y) = layer.point(&params, i as f32 * 3.0, &forms);
-                to_screen(x, y)
-            })
-            .collect();
-        painter.add(Shape::line(curve, Stroke::new(2.5, GREEN)));
-        painter.circle_stroke(to_screen(layer.center.x, layer.center.y), 6.0, Stroke::new(1.5, GREEN));
-        let dots = self.preview_points(effect, layer, preview, now, &forms);
-        for (id, x, y) in &dots {
-            let at = to_screen(*x, *y);
+        let curve: Vec<(f32, f32)> = (0..=120).map(|i| layer.point(&params, i as f32 * 3.0, &forms)).collect();
+        painter.add(Shape::line(curve.iter().map(|&(x, y)| to_screen(x, y)).collect(), Stroke::new(2.5, GREEN)));
+        let center = to_screen(layer.center.x, layer.center.y);
+        painter.circle(center, 7.0, BG, Stroke::new(2.0, GREEN));
+        for (id, x, y) in self.preview_points(effect, layer, preview, now, &forms) {
+            let at = to_screen(x, y);
             painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
-            if dots.len() <= 16 {
+            if preview.len() <= 16 {
                 painter.text(at + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT);
             }
         }
-        match form {
-            Some(form) => {
-                let size = params.size / 100.0;
-                let center = layer.center;
-                let handles: Vec<Pos2> = form.points.iter().map(|p| to_screen(p.x * size + center.x, p.y * size + center.y)).collect();
-                self.edit_points(ui, &painter, &response, form, &handles, |pos| {
+        let size = (params.size / 100.0).max(0.01);
+        let (sin, cos) = layer.rotation.to_radians().sin_cos();
+        let to_form = |pos: Pos2, center: Point| {
+            let (x, y) = from_screen(pos);
+            let (dx, dy) = ((x - center.x) / size, (y - center.y) / size);
+            Point { x: (dx * cos + dy * sin).round(), y: (-dx * sin + dy * cos).round() }
+        };
+        let handles: Vec<Pos2> = form
+            .as_ref()
+            .map(|f| {
+                f.points
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = (p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+                        to_screen(x * size + layer.center.x, y * size + layer.center.y)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (index, handle) in handles.iter().enumerate() {
+            let active = self.pad_drag == Some(PadDrag::Point(index));
+            painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { GREEN } else { TEXT }, Stroke::new(2.0, Color32::BLACK));
+        }
+        let reach = curve.iter().map(|&(x, y)| to_screen(x, y).distance(center)).fold(0.0, f32::max) + 10.0;
+        let nearest = |pos: Pos2| handles.iter().enumerate().map(|(i, h)| (i, h.distance(pos))).filter(|(_, d)| *d < 18.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+        let angle = |pos: Pos2| (pos - center).angle().to_degrees();
+
+        if let Some(touch) = ui.input(|i| i.multi_touch())
+            && rect.contains(touch.center_pos)
+        {
+            let (min, max) = EffectParam::Size.limits();
+            layer.size = Range { from: (layer.size.from * touch.zoom_delta).clamp(min, max), to: (layer.size.to * touch.zoom_delta).clamp(min, max) };
+            layer.rotation -= touch.rotation_delta.to_degrees();
+            self.pad_drag = None;
+            return;
+        }
+        let pointer = response.interact_pointer_pos().or_else(|| response.clicked().then(|| ui.input(|i| i.pointer.interact_pos())).flatten());
+        let Some(pos) = pointer else {
+            self.pad_drag = None;
+            return;
+        };
+        if response.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            self.pad_drag = Some(match nearest(origin) {
+                Some(index) => PadDrag::Point(index),
+                None if origin.distance(center) <= 16.0 || origin.distance(center) <= reach => PadDrag::Center,
+                None => PadDrag::Rotate(angle(origin)),
+            });
+        }
+        if response.dragged() {
+            match self.pad_drag {
+                Some(PadDrag::Point(index)) => {
+                    if let Some(form) = form.as_deref_mut()
+                        && index < form.points.len()
+                    {
+                        let point = to_form(pos, layer.center);
+                        self.pad_drag = Some(PadDrag::Point(form.move_point(index, point)));
+                    }
+                }
+                Some(PadDrag::Center) => {
                     let (x, y) = from_screen(pos);
-                    let size = size.max(0.01);
-                    Point { x: ((x - center.x) / size).clamp(-100.0, 100.0).round(), y: ((y - center.y) / size).clamp(-100.0, 100.0).round() }
-                });
+                    layer.center = Point { x: x.round(), y: y.round() };
+                }
+                Some(PadDrag::Rotate(last)) => {
+                    let now = angle(pos);
+                    layer.rotation -= now - last;
+                    self.pad_drag = Some(PadDrag::Rotate(now));
+                }
+                None => {}
             }
-            None => {
-                painter.text(rect.right_bottom() - vec2(10.0, 8.0), Align2::RIGHT_BOTTOM, "Drag to move the center", FontId::proportional(12.0), DIM);
-                if (response.dragged() || response.clicked())
-                    && let Some(pos) = response.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos()))
-                    && pad.expand(10.0).contains(pos)
-                {
+        }
+        if response.drag_stopped() {
+            self.pad_drag = None;
+        }
+        if response.clicked() && pad.contains(pos) {
+            match form {
+                Some(form) => match nearest(pos) {
+                    Some(index) => {
+                        form.points.remove(index);
+                    }
+                    None => {
+                        form.add_point(to_form(pos, layer.center));
+                    }
+                },
+                None => {
                     let (x, y) = from_screen(pos);
-                    layer.center = Point { x, y };
+                    layer.center = Point { x: x.round(), y: y.round() };
                 }
             }
         }

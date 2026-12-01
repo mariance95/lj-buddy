@@ -11,7 +11,7 @@ use crate::effects::{CustomForm, Effect};
 use crate::output::Output;
 use crate::playback::{Cue, Sequence};
 use crate::screens::{FaderScreen, Grid, Page};
-use crate::show::{Fixture, Group, HistoryEntry, Pool, StageView};
+use crate::show::{Drawing, Fixture, Group, HistoryEntry, Pool, StageView};
 
 pub const EXTENSION: &str = "buddy";
 pub const SHOW: &str = "show";
@@ -41,6 +41,8 @@ pub struct Common {
     pub fader_screens: Vec<FaderScreen>,
     pub views: BTreeMap<u16, StageView>,
     pub backups: BackupSettings,
+    #[serde(default)]
+    pub styles: BTreeMap<String, Drawing>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

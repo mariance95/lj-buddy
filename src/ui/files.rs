@@ -42,6 +42,7 @@ impl Console {
                 fader_screens: self.fader_screens.clone(),
                 views: self.show.views.clone(),
                 backups: self.backups,
+                styles: self.show.styles.clone(),
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone() },
@@ -65,6 +66,7 @@ impl Console {
         show.views = common.views;
         show.history = history;
         show.sequences = sequences;
+        show.styles = common.styles;
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;

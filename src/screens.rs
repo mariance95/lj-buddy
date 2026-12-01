@@ -40,6 +40,7 @@ pub enum View {
     Fixtures,
     Stage,
     Programmer,
+    Stage3d,
     GroupPool,
     EffectPool,
     PagePool,
@@ -67,6 +68,7 @@ impl View {
             View::Pool(attribute) => attribute.name(),
             View::Fixtures => "Fixture sheet",
             View::Stage => "Stage view",
+            View::Stage3d => "3D view",
             View::Programmer => "Programmer",
             View::GroupPool => "Groups",
             View::EffectPool => "Effects",
@@ -95,7 +97,7 @@ impl View {
     fn base_min_size(self) -> (u8, u8) {
         match self {
             _ if self.pool().is_some() => (1, 1),
-            View::Stage => (4, 3),
+            View::Stage | View::Stage3d => (4, 3),
             View::Programmer => (4, 4),
             _ => (5, 3),
         }
@@ -137,7 +139,7 @@ pub fn categories() -> Vec<Category> {
             views: Attribute::ALL.iter().map(|&a| View::Pool(a)).chain([View::GroupPool, View::EffectPool, View::PagePool, View::SequencePool, View::CameraPool]).collect(),
         },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet] },
-        Category { name: "Views", views: vec![View::Stage] },
+        Category { name: "Views", views: vec![View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![] },
     ]
 }

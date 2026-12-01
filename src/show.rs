@@ -222,7 +222,19 @@ pub struct Pool {
     pub presets: BTreeMap<u16, Preset>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Line {
+    pub colour: [u8; 3],
+    pub width: f32,
+    pub points: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Drawing {
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Show {
     pub name: String,
     pub groups: Vec<Group>,
@@ -240,6 +252,8 @@ pub struct Show {
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
     pub sequences: BTreeMap<u32, Sequence>,
+    #[serde(default)]
+    pub styles: BTreeMap<String, Drawing>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -417,6 +431,7 @@ impl Show {
             views,
             history: Vec::new(),
             sequences: BTreeMap::new(),
+            styles: BTreeMap::new(),
             programmer: BTreeMap::new(),
             highlight: false,
             blind: None,

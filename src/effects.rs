@@ -403,6 +403,8 @@ pub struct Layer {
     pub form: Form,
     pub path: Path,
     pub center: Point,
+    #[serde(default)]
+    pub rotation: f32,
     pub phasing: Phasing,
     pub speed: Range,
     pub phase: Range,
@@ -422,6 +424,7 @@ impl Layer {
             form: Form::Sine,
             path: Path::Circle,
             center: Point { x: 0.0, y: 0.0 },
+            rotation: 0.0,
             phasing: Phasing::LowToHigh,
             speed: Range::single(60.0),
             phase: Range::span(0.0, 360.0),
@@ -461,6 +464,8 @@ impl Layer {
 
     pub fn point(&self, params: &Params, degrees: f32, forms: &[CustomForm]) -> (f32, f32) {
         let (x, y) = self.path.sample(degrees.rem_euclid(360.0) / 360.0, forms);
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (x, y) = (x * cos - y * sin, x * sin + y * cos);
         (x * params.size / 100.0 + self.center.x, y * params.size / 100.0 + self.center.y)
     }
 
@@ -612,6 +617,9 @@ mod tests {
         layer.center = Point { x: 10.0, y: -10.0 };
         let (x, y) = layer.point(&layer.params(0, 1), 0.0, &[]);
         assert!(close(x, 10.0) && close(y, 40.0), "size 50 around the center");
+        layer.rotation = 90.0;
+        let (x, y) = layer.point(&layer.params(0, 1), 0.0, &[]);
+        assert!(close(x, -40.0) && close(y, -10.0), "rotated a quarter turn: {x} {y}");
 
         let mut path = CustomForm::new(5, true);
         assert_eq!(path.add_point(Point { x: 0.0, y: 70.0 }), 1, "a new point goes into the closest segment");

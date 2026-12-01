@@ -12,6 +12,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum SetupTab {
+    General,
     Screens,
     Fixtures,
     Output,
@@ -19,10 +20,11 @@ pub(super) enum SetupTab {
 }
 
 impl SetupTab {
-    const ALL: [SetupTab; 4] = [SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups];
+    const ALL: [SetupTab; 5] = [SetupTab::General, SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups];
 
     fn name(self) -> &'static str {
         match self {
+            SetupTab::General => "General",
             SetupTab::Screens => "Screens",
             SetupTab::Fixtures => "Fixtures",
             SetupTab::Output => "Output",
@@ -52,6 +54,7 @@ pub(super) enum Field {
     ViewName(u16),
     PageName(u16),
     BackupMinutes,
+    BackLevels,
     BackupLimit,
 }
 
@@ -63,13 +66,14 @@ pub(super) struct Entry {
     pub caps: bool,
     pub error: Option<String>,
     pub keyboard: bool,
+    pub focused: bool,
     pub thru: bool,
     pub generic: Option<String>,
 }
 
 impl Entry {
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, thru: false, generic: None }
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, thru: false, generic: None }
     }
 
     pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
@@ -187,6 +191,7 @@ impl Console {
                 });
                 ui.separator();
                 ui.vertical(|ui| match self.setup_tab {
+                    SetupTab::General => self.setup_general(ui),
                     SetupTab::Screens => self.setup_screens(ui),
                     SetupTab::Fixtures => self.setup_fixtures(ui),
                     SetupTab::Output => self.setup_output(ui),
@@ -194,6 +199,19 @@ impl Console {
                 });
             });
         });
+    }
+
+    fn setup_general(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("General").size(20.0).strong());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Back! steps").size(15.0));
+            let back = self.settings.back;
+            if value_button(ui, back.to_string(), "Back steps".into(), vec2(120.0, 48.0)).clicked() {
+                self.entry = Some(Entry::numbers(Field::BackLevels, "How many changes Back! can undo (1 to 100)", back.to_string()));
+            }
+        });
+        ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM));
     }
 
     fn setup_screens(&mut self, ui: &mut Ui) {
@@ -647,18 +665,7 @@ impl Console {
         let Some(entry) = &mut self.entry else { return };
         let mut ok = false;
         let mut cancel = false;
-        ctx.input(|i| {
-            for event in &i.events {
-                match event {
-                    egui::Event::Text(text) => text.chars().for_each(|c| entry.type_char(c)),
-                    egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => {
-                        entry.text.pop();
-                    }
-                    egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => ok = true,
-                    _ => {}
-                }
-            }
-        });
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         let modal = egui::Modal::new(Id::unique("entry")).show(ctx, |ui| {
             let key = vec2(if entry.letters { 58.0 } else { 84.0 }, 56.0);
             ui.label(RichText::new(&entry.title).size(17.0).strong());
@@ -666,10 +673,19 @@ impl Console {
             ui.horizontal(|ui| {
                 egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(if entry.letters { 560.0 } else { 360.0 });
-                    match (&entry.generic, entry.text.is_empty()) {
-                        (Some(generic), true) => ui.label(RichText::new(format!("▏{generic}")).monospace().size(24.0).color(DIM)),
-                        _ => ui.label(RichText::new(format!("{}▏", entry.text)).monospace().size(24.0)),
-                    };
+                    let mut edit = egui::TextEdit::singleline(&mut entry.text).id_salt("entry-text").font(FontId::monospace(24.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY);
+                    if let Some(generic) = &entry.generic {
+                        edit = edit.hint_text(RichText::new(generic).monospace().size(24.0).color(DIM));
+                    }
+                    let field = ui.add(edit);
+                    field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Entry text"));
+                    if !entry.focused {
+                        field.request_focus();
+                        entry.focused = true;
+                    }
+                    if enter && (field.has_focus() || field.lost_focus()) {
+                        ok = true;
+                    }
                 });
                 let plus = ui.add(egui::Button::selectable(entry.keyboard, RichText::new("+").size(22.0)).min_size(vec2(56.0, 56.0)));
                 plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Keyboard"));
@@ -868,6 +884,13 @@ impl Console {
                 if let Some(page) = self.pages.get_mut(&number) {
                     page.name = name;
                 }
+            }
+            Field::BackLevels => {
+                let levels: u32 = parse_number(&text)?;
+                if !(1..=100).contains(&levels) {
+                    return Err("Use 1 to 100 steps".into());
+                }
+                self.settings.back = levels;
             }
             Field::BackupMinutes => {
                 let minutes: u32 = parse_number(&text)?;

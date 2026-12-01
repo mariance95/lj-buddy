@@ -1,4 +1,4 @@
-use egui::{Align, Align2, CornerRadius, Id, Layout, RichText, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::Console;
 use crate::command::{self, Level};
@@ -15,6 +15,8 @@ pub(super) enum Function {
     Label,
     Assign,
     Edit,
+    Style,
+    DeleteStyle,
 }
 
 impl Function {
@@ -27,6 +29,8 @@ impl Function {
             Function::Label => "Label",
             Function::Assign => "Assign",
             Function::Edit => "Edit",
+            Function::Style => "Style",
+            Function::DeleteStyle => "Delete Style",
         }
     }
 
@@ -39,18 +43,30 @@ impl Function {
             Function::Label => "Label: tap a pool item to name it",
             Function::Assign => "Assign: tap a group, effect, sequence or preset, then the executor",
             Function::Edit => "Edit: tap an executor to edit it, or type Exec 1.1 Enter",
+            Function::Style => "Style: tap a pool item to draw its picture",
+            Function::DeleteStyle => "Delete Style: tap a pool item to remove its picture",
         }
     }
 }
 
-pub(super) const FUNCTION_KEYS: [&str; 16] =
-    ["Store", "Highlight", "Blind", "Move", "Copy", "Delete", "Assign", "Label", "Set", "Attribute", "Fixture", "Group", "Page", "Edit", "Exec", "Cue"];
+const COLUMNS: [&[&str]; 4] = [
+    &["Store", "Back!", "Edit", "Copy", "Move", "Delete"],
+    &["Group", "Fixture", "Attribute", "Highlight"],
+    &["Exec", "Cue", "Assign", "Label", "Style"],
+    &["Blind", "BlackOut", "Page"],
+];
+const ROWS: usize = 6;
+const MASTER_WIDTH: f32 = 64.0;
+
+fn function_key(key: &str) -> bool {
+    COLUMNS.iter().any(|column| column.contains(&key))
+}
 
 const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
 
 const KEY_HEIGHT: f32 = 44.0;
 const GAP: f32 = 5.0;
-pub(super) const DRAWER_WIDTH: f32 = 430.0;
+pub(super) const DRAWER_WIDTH: f32 = 500.0;
 
 impl Console {
     pub(super) fn run(&mut self) {
@@ -154,6 +170,13 @@ impl Console {
             "Copy" => self.arm(Function::Copy),
             "Delete" => self.arm(Function::Delete),
             "Label" => self.arm(Function::Label),
+            "Style" if self.function == Some(Function::Delete) => self.arm(Function::DeleteStyle),
+            "Style" => self.arm(Function::Style),
+            "Back!" => self.back(),
+            "BlackOut" => {
+                self.blackout = !self.blackout;
+                self.message = Ok(if self.blackout { "BlackOut: every dimmer at 0" } else { "BlackOut off" }.into());
+            }
             "Assign" => self.arm(Function::Assign),
             "Edit" => {
                 if self.line.trim().is_empty() {
@@ -183,6 +206,8 @@ impl Console {
             "Highlight" => self.show.highlight,
             "Blind" => self.show.blind.is_some(),
             "Attribute" => self.attribute_bank,
+            "BlackOut" => self.blackout,
+            "Style" => matches!(self.function, Some(Function::Style | Function::DeleteStyle)),
             _ => self.function.is_some_and(|f| f.name() == key),
         }
     }
@@ -196,30 +221,35 @@ impl Console {
         let full = ui.available_width();
         let mut pressed: Option<&str> = None;
 
-        let wide = ((full - 3.0 * GAP) / 4.0).max(20.0);
-        for row in FUNCTION_KEYS.chunks(4) {
-            ui.horizontal(|ui| {
-                for &key in row {
-                    if key.is_empty() {
-                        continue;
+        let wide = ((full - MASTER_WIDTH - 4.0 * GAP) / 4.0).max(20.0);
+        ui.horizontal_top(|ui| {
+            egui::Grid::new("function-keys").spacing(vec2(GAP, GAP)).show(ui, |ui| {
+                for row in 0..ROWS {
+                    for column in COLUMNS {
+                        let slot = ROWS - 1 - row;
+                        let Some(&key) = column.get(slot) else {
+                            ui.allocate_exact_size(vec2(wide, KEY_HEIGHT), Sense::hover());
+                            continue;
+                        };
+                        let (fill, ink) = if key == "Store" {
+                            (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
+                        } else if key == "BlackOut" && self.blackout {
+                            (ERROR, BG)
+                        } else if self.key_lit(key) {
+                            (ACCENT, BG)
+                        } else {
+                            (PANEL3, TEXT)
+                        };
+                        let button = egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill);
+                        if ui.add_sized([wide, KEY_HEIGHT], button).clicked() {
+                            pressed = Some(key);
+                        }
                     }
-                    let pending = key == "Set";
-                    let (fill, ink) = if key == "Store" {
-                        (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
-                    } else if self.key_lit(key) {
-                        (ACCENT, BG)
-                    } else if pending {
-                        (PANEL2, DIM)
-                    } else {
-                        (PANEL3, TEXT)
-                    };
-                    let button = egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill);
-                    if ui.add_sized([wide, KEY_HEIGHT], button).clicked() {
-                        pressed = Some(key);
-                    }
+                    ui.end_row();
                 }
             });
-        }
+            self.master_fader(ui, vec2(MASTER_WIDTH, ROWS as f32 * (KEY_HEIGHT + GAP) - GAP));
+        });
         if self.attribute_bank {
             let third = ((full - 2.0 * GAP) / 3.0).max(20.0);
             ui.horizontal(|ui| {
@@ -253,7 +283,7 @@ impl Console {
             });
         }
         match pressed {
-            Some(key) if FUNCTION_KEYS.contains(&key) => self.function_key(key),
+            Some(key) if function_key(key) => self.function_key(key),
             Some(key) => self.press(key),
             None => {}
         }
@@ -272,6 +302,26 @@ impl Console {
                 ui.label(RichText::new(format!("Select fixtures with {} to change it", channel.name())).color(DIM));
             }
         }
+    }
+
+    fn master_fader(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::slider(true, self.master as f64, "Master"));
+        let track = Rect::from_min_max(rect.min + vec2(0.0, 22.0), rect.max - vec2(0.0, 22.0));
+        if (response.dragged() || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.master = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0);
+        }
+        let painter = ui.painter();
+        painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, if self.blackout { ERROR } else { Color32::from_gray(60) }), StrokeKind::Inside);
+        painter.text(rect.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, "MASTER", FontId::monospace(10.0), DIM);
+        let slot = Rect::from_center_size(track.center(), vec2(8.0, track.height()));
+        painter.rect_filled(slot, 4.0, Color32::from_gray(20));
+        let top = track.bottom() - self.master * track.height();
+        painter.rect_filled(Rect::from_min_max(pos2(slot.left(), top), slot.max), 4.0, ACCENT.gamma_multiply(0.8));
+        painter.rect(Rect::from_center_size(pos2(track.center().x, top), vec2(rect.width() - 12.0, 20.0)), 4.0, PANEL3, Stroke::new(1.0, DIM), StrokeKind::Inside);
+        painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.0}%", self.master * 100.0), FontId::monospace(12.0), TEXT);
     }
 
     pub(super) fn command_drawer(&mut self, ctx: &egui::Context) {

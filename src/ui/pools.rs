@@ -2,18 +2,45 @@ use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Str
 
 use super::programmer::Function;
 use super::setup::{Entry, Field};
-use super::{Action, Console};
+use super::{Action, Console, Menu, Target};
 use crate::screens::{self, PoolKind};
-use crate::show::{DRAFT, POOL_SIZE, Value};
+use crate::show::{Attribute, DRAFT, Drawing, POOL_SIZE, Value};
 use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 pub(super) fn pool_tint(kind: PoolKind) -> Color32 {
     match kind {
-        PoolKind::Preset(attribute) => attribute.tint(),
-        PoolKind::Groups => Color32::from_rgb(90, 150, 210),
-        PoolKind::Effects | PoolKind::Sequences => GREEN,
-        PoolKind::Pages => Color32::from_rgb(170, 160, 110),
-        PoolKind::Views => Color32::from_rgb(70, 110, 160),
+        PoolKind::Preset(attribute) => match attribute {
+            Attribute::All => Color32::from_rgb(240, 240, 250),
+            Attribute::Dimmer => Color32::from_rgb(255, 196, 0),
+            Attribute::Position => Color32::from_rgb(20, 120, 255),
+            Attribute::Gobo => Color32::from_rgb(0, 205, 95),
+            Attribute::Colour => Color32::from_rgb(255, 30, 160),
+            Attribute::Beam => Color32::from_rgb(255, 95, 0),
+            Attribute::Focus => Color32::from_rgb(140, 70, 255),
+            Attribute::Control => Color32::from_rgb(160, 160, 175),
+        },
+        PoolKind::Effects => GREEN,
+        PoolKind::Groups => Color32::from_rgb(160, 196, 232),
+        PoolKind::Sequences => Color32::from_rgb(170, 222, 190),
+        PoolKind::Pages => Color32::from_rgb(230, 214, 168),
+        PoolKind::Views => Color32::from_rgb(184, 186, 232),
+    }
+}
+
+pub(super) fn style_key(kind: PoolKind, number: u16) -> String {
+    format!("{} {number}", pool_name(kind))
+}
+
+pub(super) fn draw_style(painter: &egui::Painter, rect: Rect, drawing: &Drawing) {
+    for line in &drawing.lines {
+        let points: Vec<egui::Pos2> = line.points.iter().map(|&(x, y)| rect.min + vec2(x * rect.width(), y * rect.height())).collect();
+        let colour = Color32::from_rgb(line.colour[0], line.colour[1], line.colour[2]);
+        let width = line.width * rect.width() / 100.0;
+        if points.len() == 1 {
+            painter.circle_filled(points[0], width / 2.0, colour);
+        } else {
+            painter.add(egui::Shape::line(points, Stroke::new(width.max(1.0), colour)));
+        }
     }
 }
 
@@ -46,7 +73,10 @@ impl Console {
                 },
                 lit: false,
             }),
-            PoolKind::Groups => self.show.groups.iter().find(|g| g.id == number as u32).map(|g| Slot { name: g.name.clone(), swatch: None, lit: false }),
+            PoolKind::Groups => self.show.groups.iter().find(|g| g.id == number as u32).map(|g| {
+                let members = self.show.group_members(g.id);
+                Slot { name: g.name.clone(), swatch: None, lit: !members.is_empty() && members.iter().all(|id| self.show.is_selected(*id)) }
+            }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| Slot { name: e.name.clone(), swatch: None, lit: e.running() }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: v.camera == self.camera }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot { name: p.name.clone(), swatch: None, lit: number == self.page }),
@@ -72,11 +102,13 @@ impl Console {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pool(&self, ui: &mut Ui, id: Id, rect: Rect, cell: Vec2, panel: &screens::Panel, kind: PoolKind, actions: &mut Vec<Action>) -> Response {
+    pub(super) fn pool(&mut self, ui: &mut Ui, id: Id, rect: Rect, cell: Vec2, panel: &screens::Panel, kind: PoolKind, actions: &mut Vec<Action>) -> Response {
         let body = ui.interact(rect, id.with("scroll"), Sense::drag());
         let a = panel.area;
         let tint = pool_tint(kind);
-        let painter = ui.painter();
+        let grid = self.grid();
+        let pictures = (cell.x / cell.y - 1.0).abs() < 0.25 || grid.rows as u16 * grid.columns as u16 <= 128;
+        let painter = ui.painter().clone();
         painter.rect(rect, 6.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let first = panel.scroll as u32 * a.w as u32;
         let visible = a.w as u32 * a.h as u32;
@@ -111,11 +143,17 @@ impl Console {
             let pressed = response.hovered() || response.is_pointer_button_down_on() || self.function_source == Some((kind, number));
             match self.slot(kind, number) {
                 Some(content) => {
-                    let fill = if content.lit { tint.gamma_multiply(0.35) } else if pressed { PANEL3 } else { PANEL2 };
-                    let stroke = if content.lit { Stroke::new(2.0, tint) } else { Stroke::new(1.0, if pressed { ACCENT } else { LINE }) };
+                    let lit_colour = if kind == PoolKind::Groups { GREEN } else { tint };
+                    let fill = if content.lit { lit_colour.gamma_multiply(0.35) } else if pressed { PANEL3 } else { PANEL2 };
+                    let stroke = if content.lit { Stroke::new(2.0, lit_colour) } else { Stroke::new(1.0, if pressed { ACCENT } else { LINE }) };
                     painter.rect(slot, 4.0, fill, stroke, StrokeKind::Inside);
+                    let style = pictures.then(|| self.show.styles.get(&style_key(kind, number))).flatten();
+                    if let Some(drawing) = style {
+                        draw_style(&painter.with_clip_rect(slot.shrink(2.0)), slot.shrink(2.0), drawing);
+                    }
                     painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
                     match content.swatch {
+                        _ if style.is_some() => {}
                         Some(colour) if !compact => {
                             let swatch = Rect::from_min_max(slot.left_top() + vec2(6.0, 17.0), slot.right_bottom() - vec2(6.0, 22.0));
                             if swatch.height() > 4.0 {
@@ -139,8 +177,33 @@ impl Console {
                     painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                 }
             }
+            let target = Target::Slot(kind, number);
+            if self.long_press(ui, &response, target) {
+                self.slot_hold = Some(target);
+            }
+            if self.slot_hold == Some(target) {
+                if ui.input(|i| i.pointer.any_down()) {
+                    let moved = ui.input(|i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
+                        (Some(from), Some(to)) => from.distance(to) > 12.0,
+                        _ => false,
+                    });
+                    if moved {
+                        self.slot_hold = None;
+                        actions.push(Action::SlotMenu(kind, number, slot));
+                    }
+                } else {
+                    self.slot_hold = None;
+                    actions.push(Action::SlotHold(kind, number));
+                }
+            }
             if response.clicked() {
-                actions.push(Action::PoolTap(kind, number));
+                if self.long_pressed {
+                    self.long_pressed = false;
+                } else if response.double_clicked() {
+                    actions.push(Action::SlotDouble(kind, number));
+                } else {
+                    actions.push(Action::PoolTap(kind, number));
+                }
             }
         }
         body
@@ -167,18 +230,22 @@ impl Console {
                     Err(format!("Select fixtures before using {name}"))
                 };
             }
-            PoolKind::Preset(attribute) => self.store_preset(attribute, number),
+            PoolKind::Preset(attribute) => {
+                self.checkpoint();
+                self.store_preset(attribute, number);
+            }
             PoolKind::Groups if exists => {
-                let ids = self.show.group_members(number as u32);
+                let mut ids = self.show.selection.clone();
+                for id in self.show.group_members(number as u32) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
                 let count = self.show.select(&ids);
-                self.message = Ok(format!("{name}: {count} selected"));
+                self.message = Ok(format!("{name} added: {count} selected"));
             }
             PoolKind::Groups => self.message = Err("Groups are created in Setup → Fixtures".into()),
-            PoolKind::Effects if exists && self.effects_open => {
-                self.effect_edit = Some(number as u32);
-                self.effect_slot = None;
-                self.effect_layer = 0;
-            }
+            PoolKind::Effects if exists && self.effects_open => self.open_effect(number as u32),
             PoolKind::Effects if exists => self.message = self.show.toggle_effect(number as u32, now),
             PoolKind::Effects => {
                 self.show.discard_draft();
@@ -191,7 +258,10 @@ impl Console {
                 self.camera = self.show.views[&number].camera;
                 self.message = Ok(format!("{name} on the stage view"));
             }
-            PoolKind::Views => self.store_view(number),
+            PoolKind::Views => {
+                self.checkpoint();
+                self.store_view(number);
+            }
             PoolKind::Pages => self.go_page(number),
             PoolKind::Sequences if exists => {
                 let sequence = &self.show.sequences[&(number as u32)];
@@ -201,7 +271,47 @@ impl Console {
         }
     }
 
-    fn store_preset(&mut self, attribute: crate::show::Attribute, number: u16) {
+    pub(super) fn slot_hold(&mut self, kind: PoolKind, number: u16) {
+        if kind == PoolKind::Groups && self.slot(kind, number).is_some() {
+            let members = self.show.group_members(number as u32);
+            let rest: Vec<u32> = self.show.selection.iter().copied().filter(|id| !members.contains(id)).collect();
+            let count = self.show.select(&rest);
+            self.message = Ok(format!("Group {number} left out: {count} selected"));
+        }
+    }
+
+    pub(super) fn slot_double(&mut self, kind: PoolKind, number: u16) {
+        if kind == PoolKind::Groups && self.slot(kind, number).is_some() {
+            let count = self.show.select(&self.show.group_members(number as u32));
+            self.message = Ok(format!("Only Group {number}: {count} selected"));
+        }
+    }
+
+    pub(super) fn slot_menu(&mut self, kind: PoolKind, number: u16, anchor: Rect) {
+        if self.slot(kind, number).is_none() {
+            return;
+        }
+        if kind == PoolKind::Effects {
+            self.open_effects(true);
+            self.open_effect(number as u32);
+        } else {
+            self.menu = Some(Menu { target: Target::Slot(kind, number), anchor });
+        }
+    }
+
+    pub(super) fn slot_menu_action(&mut self, kind: PoolKind, number: u16, action: &str) {
+        let function = match action {
+            "Label" => Function::Label,
+            "Style" => Function::Style,
+            "Delete style" => Function::DeleteStyle,
+            _ => Function::Delete,
+        };
+        self.function = Some(function);
+        self.function_source = None;
+        self.pool_function(kind, number);
+    }
+
+    fn store_preset(&mut self, attribute: Attribute, number: u16) {
         if self.show.store(attribute, number) {
             self.message = Ok(format!("Stored {} {number}", attribute.name()));
             self.name_entry(Field::PresetName(attribute, number), format!("{} {number}", attribute.name()), format!("{} {number}", attribute.name()));
@@ -221,19 +331,35 @@ impl Console {
             self.message = Err("Open an effect in Effects before storing it".into());
             return;
         };
+        self.checkpoint();
         if self.show.store_effect(from, slot) {
             self.effect_edit = Some(slot);
+            self.effect_original = self.show.effect(slot).cloned();
             self.effect_slot = None;
             self.message = Ok(format!("Stored Effect {slot}"));
             self.name_entry(Field::EffectName(slot), format!("Effect {slot}"), format!("Effect {slot}"));
         }
     }
 
-    fn pool_function(&mut self, kind: PoolKind, number: u16) {
+    pub(super) fn pool_function(&mut self, kind: PoolKind, number: u16) {
         let Some(function) = self.function else { return };
         let name = format!("{} {number}", pool_name(kind));
         let exists = self.slot(kind, number).is_some();
+        if matches!(function, Function::Store | Function::Delete | Function::Label | Function::Style | Function::DeleteStyle)
+            || (matches!(function, Function::Move | Function::Copy) && self.function_source.is_some())
+        {
+            self.checkpoint();
+        }
         let done = match (function, kind) {
+            (Function::Style, _) if exists => {
+                self.style_editor = Some((kind, number));
+                true
+            }
+            (Function::DeleteStyle, _) => {
+                let removed = self.show.styles.remove(&style_key(kind, number)).is_some();
+                self.message = if removed { Ok(format!("Style removed from {name}")) } else { Err(format!("{name} has no style")) };
+                removed
+            }
             (Function::Assign, _) if exists => {
                 self.function_source = Some((kind, number));
                 self.message = Ok(format!("Assign {name}: now tap the executor"));
@@ -255,7 +381,7 @@ impl Console {
                 self.store_view(number);
                 true
             }
-            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Delete | Function::Move | Function::Copy, PoolKind::Groups) => {
+            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) | (Function::Store | Function::Move | Function::Copy, PoolKind::Groups) => {
                 self.message = Err(format!("{} does not work on {}s yet", function.name(), pool_name(kind)));
                 false
             }
@@ -280,13 +406,13 @@ impl Console {
                     PoolKind::Sequences => {
                         self.show.sequences.remove(&(number as u32));
                     }
+                    PoolKind::Groups => self.show.remove_group(number as u32),
                     PoolKind::Pages => {
                         if let Err(error) = self.remove_page(number) {
                             self.message = Err(error);
                             return;
                         }
                     }
-                    _ => {}
                 }
                 self.message = Ok(format!("{name} deleted"));
                 true
@@ -304,6 +430,7 @@ impl Console {
                 self.entry = Some(Entry::letters(field, format!("Name for {name}"), current));
                 true
             }
+            (Function::Style, _) => false,
             (Function::Move | Function::Copy, _) => match self.function_source {
                 None => {
                     self.function_source = Some((kind, number));

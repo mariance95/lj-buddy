@@ -50,6 +50,46 @@ button.ghost{background:none}
 .item .out{font:12px var(--mono);color:var(--sky)}
 .item ul{margin:6px 0 0;padding-left:18px;color:var(--amber);font-size:12.5px}
 #results{display:none}
+#content{display:none}
+.browser{display:grid;grid-template-columns:290px 1fr;gap:14px;min-height:420px}
+@media (max-width:760px){.browser{grid-template-columns:1fr}}
+.side{display:flex;flex-direction:column;gap:8px;min-width:0}
+.side input{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 10px}
+.side input:focus{outline:2px solid var(--sky);outline-offset:-1px}
+.count{color:var(--dim);font-size:12px}
+.list{display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:560px;padding-right:2px}
+.fx{all:unset;cursor:pointer;display:grid;gap:2px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+.fx:hover{border-color:var(--dim)}
+.fx.sel{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber) inset}
+.fx .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fx .m{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fx.bad{cursor:default;border-color:#ff808055}
+.fx.bad .m{color:var(--red);white-space:normal}
+.tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:3px}
+.tag{font:11px var(--mono);padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.tag.cells{color:var(--purple);border-color:#b388ff66}
+.tag.warn{color:var(--amber);border-color:#ffb00066}
+.tree-pane{background:#0e0e0e;border:1px solid var(--line);border-radius:9px;padding:12px 14px;min-width:0;overflow:auto;max-height:620px}
+.tree-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.tree-head b{font-size:16px}
+.tree-head .grow{flex:1}
+.tree-head button{padding:3px 9px;font-size:12px}
+.tree details{margin-left:14px;border-left:1px solid #262626;padding-left:10px}
+.tree>details{margin-left:0;border-left:none;padding-left:0}
+.tree summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;padding:3px 4px;border-radius:5px;flex-wrap:wrap}
+.tree summary::-webkit-details-marker{display:none}
+.tree summary::before{content:'▸';color:var(--dim);width:10px;flex:none;transition:transform .12s}
+.tree details[open]>summary::before{transform:rotate(90deg)}
+.tree summary:hover{background:#ffffff0a}
+.tree .leaf{margin-left:24px;padding:2px 4px;display:flex;gap:8px;align-items:center;font-size:13px}
+.lvl-mode>summary{font-weight:650;font-size:14px}
+.lvl-module>summary{color:var(--purple);font-weight:600}
+.lvl-group>summary{text-transform:uppercase;letter-spacing:1px;font-size:11.5px;color:var(--dim);font-weight:650}
+.dmx{font:11.5px var(--mono);color:var(--sky);min-width:56px}
+.rng{font:11.5px var(--mono);color:var(--dim);min-width:64px}
+.muted{color:var(--dim);font-size:12px}
+.sw{width:11px;height:11px;border-radius:3px;border:1px solid #ffffff40;flex:none}
+.empty-tree{color:var(--dim);padding:20px 0}
 </style>
 </head>
 <body>
@@ -74,8 +114,22 @@ button.ghost{background:none}
     </div>
     <div class="chips" id="chips"></div>
   </section>
+  <section id="content">
+    <h2>2 · Contenido</h2>
+    <div class="browser">
+      <div class="side">
+        <input id="search" type="search" placeholder="Buscar fixture o fabricante…" spellcheck="false">
+        <div class="count" id="count"></div>
+        <div class="list" id="list"></div>
+      </div>
+      <div class="tree-pane">
+        <div class="tree-head" id="treeHead"></div>
+        <div class="tree" id="tree"></div>
+      </div>
+    </div>
+  </section>
   <section>
-    <h2>2 · Formato de destino</h2>
+    <h2>3 · Formato de destino</h2>
     <div class="targets" id="targets"></div>
     <div class="go">
       <button class="primary" id="convert" disabled>Convertir</button>
@@ -83,7 +137,7 @@ button.ghost{background:none}
     </div>
   </section>
   <section id="results">
-    <h2>3 · Resultado</h2>
+    <h2>4 · Resultado</h2>
     <div class="summary" id="summary"></div>
     <div id="items"></div>
   </section>
@@ -100,6 +154,166 @@ function accept(list) {
     if (exts.some(e => n.endsWith(e)) && !files.some(x => x.name === f.name && x.size === f.size)) files.push(f);
   }
   render();
+  inspect();
+}
+
+const GROUPS = [
+  ['Intensidad', ['dimmer','shutter']],
+  ['Posición', ['pan','tilt','pan-tilt-speed']],
+  ['Color', ['red','green','blue','white','warm-white','cool-white','amber','uv','lime','cyan','magenta','yellow','cto','color-wheel','color-macro','hue','saturation']],
+  ['Gobo', ['gobo-wheel','gobo-rotation']],
+  ['Haz', ['prism','prism-rotation','iris','frost']],
+  ['Foco', ['focus','zoom']],
+  ['Control', ['effect','effect-speed','lamp','reset','control','generic']],
+];
+const ATTR = {
+  'dimmer':'Dimmer','shutter':'Shutter / Strobe','pan':'Pan','tilt':'Tilt','pan-tilt-speed':'Velocidad P/T',
+  'red':'Rojo','green':'Verde','blue':'Azul','white':'Blanco','warm-white':'Blanco cálido','cool-white':'Blanco frío',
+  'amber':'Ámbar','uv':'UV','lime':'Lima','cyan':'Cian','magenta':'Magenta','yellow':'Amarillo','cto':'CTO',
+  'color-wheel':'Rueda de color','color-macro':'Macros de color','hue':'Tono','saturation':'Saturación',
+  'gobo-wheel':'Rueda de gobos','gobo-rotation':'Rotación de gobo','prism':'Prisma','prism-rotation':'Rotación de prisma',
+  'iris':'Iris','frost':'Frost','focus':'Foco','zoom':'Zoom','effect':'Efectos','effect-speed':'Velocidad de efectos',
+  'lamp':'Lámpara','reset':'Reset','control':'Control','generic':'Genérico',
+};
+const KIND = {slot:'Slots', spin:'Giro / rotación', index:'Posición', strobe:'Strobe', open:'Abierto', closed:'Cerrado', proportional:'Proporcional', other:'Funciones'};
+const FKIND = {'moving-head':'Cabeza móvil', scanner:'Scanner', led:'LED', strobe:'Strobo', laser:'Láser', effect:'Efecto', dimmer:'Convencional', other:'Otro'};
+let fixtures = [], badItems = [], selected = 0, inspectSeq = 0;
+
+async function inspect() {
+  const seq = ++inspectSeq;
+  if (!files.length) { fixtures = []; badItems = []; showContent(); return; }
+  const body = new FormData();
+  for (const f of files) body.append('files', f, f.name);
+  $('count').textContent = 'Leyendo…';
+  $('content').style.display = 'block';
+  try {
+    const r = await fetch('/api/inspect', {method: 'POST', body});
+    if (!r.ok) throw new Error(await r.text());
+    const res = await r.json();
+    if (seq !== inspectSeq) return;
+    fixtures = res.fixtures || [];
+    badItems = (res.items || []).filter(i => i.error);
+    selected = 0;
+    showContent();
+  } catch (err) {
+    $('count').innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+}
+
+const fullName = f => [f.fixture.manufacturer, f.fixture.name].filter(Boolean).join(' ');
+const cellsOf = m => Math.max(0, ...m.channels.map(c => c.cell || 0));
+
+function showContent() {
+  $('content').style.display = files.length ? 'block' : 'none';
+  renderList();
+  renderTree();
+}
+
+function renderList() {
+  const q = $('search').value.trim().toLowerCase();
+  const shown = fixtures.map((f, i) => [f, i]).filter(([f]) => !q || fullName(f).toLowerCase().includes(q));
+  const max = 300;
+  $('count').textContent = `${fixtures.length} fixture${fixtures.length === 1 ? '' : 's'}` +
+    (badItems.length ? ` · ${badItems.length} archivo${badItems.length === 1 ? '' : 's'} con error` : '') +
+    (q ? ` · ${shown.length} coinciden` : '');
+  $('list').innerHTML = shown.slice(0, max).map(([f, i]) => {
+    const fx = f.fixture, modes = fx.modes.length, cells = Math.max(0, ...fx.modes.map(cellsOf));
+    return `<button class="fx ${i === selected ? 'sel' : ''}" data-i="${i}">
+      <span class="n">${esc(fx.name)}</span>
+      <span class="m">${esc(fx.manufacturer || '')}${fx.manufacturer ? ' · ' : ''}${esc(FKIND[fx.kind] || '')}</span>
+      <span class="tags"><span class="tag">${modes} modo${modes === 1 ? '' : 's'}</span>
+        ${f.formats.map(x => `<span class="tag">${esc(x)}</span>`).join('')}
+        ${cells ? `<span class="tag cells">${cells} celdas</span>` : ''}</span>
+    </button>`;
+  }).join('') + (shown.length > max ? `<div class="count">y ${shown.length - max} más: usá la búsqueda.</div>` : '') +
+  badItems.map(i => `<div class="fx bad"><span class="n">${esc(i.source.split(/[\\/]/).pop())}</span><span class="m">${esc(i.error)}</span></div>`).join('');
+  document.querySelectorAll('.fx[data-i]').forEach(b => b.onclick = () => { selected = +b.dataset.i; renderList(); renderTree(); });
+}
+
+const swatch = hex => hex ? `<span class="sw" style="background:${esc(hex)}"></span>` : '';
+
+function rangeLeaf(r) {
+  const span = r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`;
+  return `<div class="leaf"><span class="rng">${span}</span>${swatch(r.color)}<span>${esc(r.name || '—')}</span></div>`;
+}
+
+function channelNode(c, open) {
+  const offs = c.offsets || [];
+  const bits = offs.length > 1 ? ` · ${offs.length * 8} bit` : '';
+  const dmx = offs.length > 1 ? `${offs[0]}+${offs.slice(1).join('+')}` : `${offs[0]}`;
+  const label = ATTR[c.attribute] || c.attribute;
+  const idx = c.index ? ` ${c.index}` : '';
+  const head = `<span class="dmx">DMX ${dmx}</span><span>${esc(label + idx)}</span>` +
+    (c.name && c.name.toLowerCase() !== (label + idx).toLowerCase() ? `<span class="muted">“${esc(c.name)}”</span>` : '') +
+    `<span class="muted">${bits}${c.default ? ` · por defecto ${c.default}` : ''}</span>`;
+  const ranges = c.ranges || [];
+  if (!ranges.length) return `<div class="leaf" style="margin-left:14px">${head}</div>`;
+  const kinds = [...new Set(ranges.map(r => r.kind))];
+  let inner;
+  if (kinds.length > 1) {
+    inner = kinds.map(k => {
+      const rs = ranges.filter(r => r.kind === k);
+      return `<details><summary>${esc(KIND[k] || k)} <span class="muted">${rs.length}</span></summary>${rs.map(rangeLeaf).join('')}</details>`;
+    }).join('');
+  } else {
+    inner = ranges.map(rangeLeaf).join('');
+  }
+  return `<details${open ? ' open' : ''}><summary>${head}<span class="muted">· ${ranges.length} rango${ranges.length === 1 ? '' : 's'}</span></summary>${inner}</details>`;
+}
+
+function groupsOf(chs) {
+  return GROUPS.map(([name, attrs]) => [name, chs.filter(c => attrs.includes(c.attribute))])
+    .concat([['Otros', chs.filter(c => !GROUPS.some(([, a]) => a.includes(c.attribute)))]])
+    .filter(([, cs]) => cs.length)
+    .map(([name, cs]) => `<details class="lvl-group" open><summary>${esc(name)} <span class="muted">${cs.length}</span></summary>${cs.map(c => channelNode(c, false)).join('')}</details>`)
+    .join('');
+}
+
+function cellSignature(chs) {
+  const base = Math.min(...chs.map(c => c.offsets[0]));
+  return chs.map(c => `${c.attribute}/${c.offsets.map(o => o - base).join(',')}`).join(';');
+}
+
+function modulesOf(m) {
+  const main = m.channels.filter(c => !c.cell);
+  const byCell = new Map();
+  for (const c of m.channels) if (c.cell) { if (!byCell.has(c.cell)) byCell.set(c.cell, []); byCell.get(c.cell).push(c); }
+  if (!byCell.size) return groupsOf(m.channels);
+  let html = main.length ? `<details class="lvl-module" open><summary>Módulo principal <span class="muted">${main.length} canales</span></summary>${groupsOf(main)}</details>` : '';
+  const runs = [];
+  for (const [cell, chs] of [...byCell.entries()].sort((a, b) => a[0] - b[0])) {
+    const sig = cellSignature(chs), last = runs[runs.length - 1];
+    if (last && last.sig === sig && cell === last.to + 1) { last.to = cell; last.starts.push(Math.min(...chs.map(c => c.offsets[0]))); }
+    else runs.push({sig, from: cell, to: cell, chs, starts: [Math.min(...chs.map(c => c.offsets[0]))]});
+  }
+  for (const r of runs) {
+    const n = r.to - r.from + 1;
+    const title = n > 1 ? `Celdas ${r.from}–${r.to}` : `Celda ${r.from}`;
+    const note = n > 1 ? `<div class="leaf muted">Todas iguales; se muestra la celda ${r.from}. Empiezan en DMX ${r.starts.slice(0, 24).join(', ')}${r.starts.length > 24 ? '…' : ''}</div>` : '';
+    html += `<details class="lvl-module"${runs.length === 1 ? ' open' : ''}><summary>${title} <span class="muted">${n > 1 ? `${n} × ` : ''}${r.chs.length} canal${r.chs.length === 1 ? '' : 'es'}</span></summary>${note}${groupsOf(r.chs)}</details>`;
+  }
+  return html;
+}
+
+function renderTree() {
+  const f = fixtures[selected];
+  if (!f) {
+    $('treeHead').innerHTML = '';
+    $('tree').innerHTML = `<div class="empty-tree">${files.length ? 'No hay fixtures legibles.' : ''}</div>`;
+    return;
+  }
+  const fx = f.fixture;
+  const facts = [FKIND[fx.kind], fx.beamAngle ? `${fx.beamAngle}°` : '', fx.weightKg ? `${fx.weightKg} kg` : ''].filter(Boolean).join(' · ');
+  $('treeHead').innerHTML = `<b>${esc(fullName(f))}</b><span class="muted">${esc(facts)}</span><span class="grow"></span>
+    <button class="ghost" id="expand">Expandir todo</button><button class="ghost" id="collapse">Contraer todo</button>
+    <div class="muted" style="flex-basis:100%">Desde: ${esc(f.sources.join(', '))}</div>`;
+  $('tree').innerHTML = fx.modes.map((m, i) => {
+    const cells = cellsOf(m);
+    const fp = Math.max(0, ...m.channels.flatMap(c => c.offsets));
+    return `<details class="lvl-mode"${i === 0 ? ' open' : ''}><summary>Modo: ${esc(m.name)} <span class="muted">${fp} canales DMX${cells ? ` · ${cells} celdas` : ''}</span></summary>${modulesOf(m)}</details>`;
+  }).join('');
+  $('expand').onclick = () => $('tree').querySelectorAll('details').forEach(d => d.open = true);
+  $('collapse').onclick = () => $('tree').querySelectorAll('details').forEach(d => d.open = false);
 }
 
 function render() {
@@ -139,7 +353,8 @@ $('pickFiles').onclick = () => $('files').click();
 $('pickDir').onclick = () => $('dir').click();
 $('files').onchange = e => { accept(e.target.files); e.target.value = ''; };
 $('dir').onchange = e => { accept(e.target.files); e.target.value = ''; };
-$('clear').onclick = () => { files = []; render(); };
+$('clear').onclick = () => { files = []; render(); inspect(); };
+$('search').oninput = renderList;
 $('quit').onclick = async () => {
   await fetch('/api/quit', {method: 'POST'}).catch(() => {});
   document.body.innerHTML = '<main><section><h2>Listo</h2>El conversor se cerró. Ya podés cerrar esta ventana.</section></main>';

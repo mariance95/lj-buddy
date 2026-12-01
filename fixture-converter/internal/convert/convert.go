@@ -168,9 +168,34 @@ func parallel(n int, work func(i int)) {
 	wg.Wait()
 }
 
+// Loaded is a fixture read from one or more files (several MA files hold one mode each).
+type Loaded struct {
+	Fixture model.Fixture `json:"fixture"`
+	Sources []string      `json:"sources"`
+	Formats []string      `json:"formats"`
+}
+
+// Inspect reads every input and returns the fixtures it contains, merged like Run does.
+func Inspect(inputs []Input) ([]Item, []Loaded) {
+	items, groups := load(inputs)
+	out := make([]Loaded, len(groups))
+	for i, g := range groups {
+		out[i] = Loaded{Fixture: g.fixture, Sources: g.sources}
+		for _, it := range g.items {
+			out[i].Formats = appendUnique(out[i].Formats, items[it].Format)
+		}
+	}
+	return items, out
+}
+
 // Run converts every input to the target format.
 func Run(inputs []Input, target string) Result {
-	var res Result
+	items, groups := load(inputs)
+	return finish(Result{Items: items}, groups, target)
+}
+
+func load(inputs []Input) ([]Item, []*group) {
+	var items []Item
 	var groups []*group
 	byKey := map[string]*group{}
 	all := expand(inputs)
@@ -186,14 +211,14 @@ func Run(inputs []Input, target string) Result {
 		item.Format = FormatName(format)
 		if err != nil {
 			item.Error = err.Error()
-			res.Items = append(res.Items, item)
+			items = append(items, item)
 			continue
 		}
 		item.Fixture = strings.TrimSpace(f.Manufacturer + " " + f.Name)
 		item.Modes = len(f.Modes)
 		item.Warnings = rep.Warnings
-		res.Items = append(res.Items, item)
-		idx := len(res.Items) - 1
+		items = append(items, item)
+		idx := len(items) - 1
 		g := byKey[f.Key()]
 		if g == nil {
 			g = &group{fixture: f}
@@ -205,6 +230,10 @@ func Run(inputs []Input, target string) Result {
 		g.items = append(g.items, idx)
 		g.sources = append(g.sources, path.Base(in.Name))
 	}
+	return items, groups
+}
+
+func finish(res Result, groups []*group, target string) Result {
 	written := make([][]File, len(groups))
 	reports := make([]*model.Report, len(groups))
 	parallel(len(groups), func(i int) {

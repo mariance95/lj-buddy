@@ -379,7 +379,7 @@ impl Console {
         }
         let number = self.current_view();
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique("stage-setup")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("stage-setup")).show(ctx, |ui| super::steady(ui, "stage-setup", |ui| {
             ui.set_width(380.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Stage view setup").size(18.0).strong());
@@ -402,7 +402,7 @@ impl Console {
                     *value = !*value;
                 }
             }
-        });
+        }));
         if close || modal.should_close() {
             self.stage_setup = false;
         }

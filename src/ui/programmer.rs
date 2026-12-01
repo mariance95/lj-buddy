@@ -398,7 +398,7 @@ impl Console {
             .fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor)))
             .constrain(true)
             .show(ctx, |ui| {
-                frame.show(ui, |ui| {
+                frame.show(ui, |ui| super::steady(ui, "command", |ui| {
                     ui.set_width(DRAWER_WIDTH);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("PROGRAMMER").monospace().color(DIM));
@@ -407,7 +407,7 @@ impl Console {
                         });
                     });
                     self.programmer_keys(ui);
-                });
+                }));
             });
         let tab = egui::Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("command-tab"))).rect_filled(tab, 0.0, ACCENT);

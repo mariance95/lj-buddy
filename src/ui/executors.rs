@@ -517,7 +517,7 @@ impl Console {
             _ => None,
         };
         let title = self.exec_name(page, index);
-        let modal = egui::Modal::new(Id::unique("exec-editor")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("exec-editor")).show(ctx, |ui| super::steady(ui, "exec-editor", |ui| {
             ui.set_width(760.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Exec {page}.{index}")).size(20.0).strong());
@@ -560,7 +560,7 @@ impl Console {
                     }
                 },
             }
-        });
+        }));
         *self.executor_mut(page, index) = executor;
         if let Some(sequence) = sequence {
             self.show.sequences.insert(sequence.id, sequence);

@@ -5,7 +5,7 @@ use super::{Console, Main, Menu, Target};
 use crate::screens::{FaderScreen, first_index};
 use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
-const BANK_BUTTON: egui::Vec2 = vec2(96.0, 56.0);
+const BANK_BUTTON: egui::Vec2 = vec2(96.0, super::SCREEN_BUTTON);
 const GAP: f32 = 10.0;
 
 impl Console {
@@ -271,7 +271,7 @@ impl Console {
             return;
         };
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique("bank-editor")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("bank-editor")).show(ctx, |ui| super::steady(ui, "bank-editor", |ui| {
             ui.set_width(420.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Fader screen {}", screen + 1)).size(18.0).strong());
@@ -309,7 +309,7 @@ impl Console {
             if big_button(ui, "Done", vec2(140.0, 48.0)).clicked() {
                 close = true;
             }
-        });
+        }));
         self.fader_screens[screen] = bank;
         if close || modal.should_close() {
             self.bank_editor = None;

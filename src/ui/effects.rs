@@ -8,6 +8,7 @@ use crate::theme::{BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, RED, TEXT};
 
 pub(super) const EFFECTS_WIDTH: f32 = 900.0;
 const GRAPH_HEIGHT: f32 = 300.0;
+const PARAM_WIDTH: f32 = (EFFECTS_WIDTH - 2.0 * 18.0 - 7.0 * 8.0) / 8.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum PadDrag {
@@ -293,7 +294,7 @@ impl Console {
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
         let area = egui::Area::new(Id::unique("effects-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
-            frame.show(ui, |ui| {
+            frame.show(ui, |ui| super::steady(ui, "effects", |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
                     Some(id) => self.effect_editor(ui, id),
@@ -318,7 +319,7 @@ impl Console {
                         }
                     }
                 }
-            });
+            }));
         });
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("effects-tab"))).rect_filled(tab, 0.0, GREEN);
@@ -364,7 +365,7 @@ impl Console {
         let used: Vec<EffectTarget> = self.show.effect(id).map(|e| e.layers.iter().map(|l| l.target).collect()).unwrap_or_default();
         let mut chosen = None;
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique("effect-attributes")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("effect-attributes")).show(ctx, |ui| super::steady(ui, "effect-attributes", |ui| {
             ui.set_width(640.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Add an attribute").size(18.0).strong());
@@ -375,7 +376,7 @@ impl Console {
                 });
             });
             chosen = self.attribute_buttons(ui, &used);
-        });
+        }));
         if let Some(target) = chosen
             && let Some(effect) = self.show.effect_mut(id)
         {
@@ -530,7 +531,7 @@ impl Console {
     }
 
     fn param_button(&mut self, ui: &mut Ui, id: u32, layer_index: usize, param: EffectParam, layer: &mut Layer) -> Option<Entry> {
-        let (rect, response) = ui.allocate_exact_size(vec2(112.0, 56.0), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(PARAM_WIDTH, 56.0), Sense::click_and_drag());
         labeled(&response, param.name().into());
         let painter = ui.painter();
         let fill = if response.dragged() || response.hovered() { PANEL3 } else { PANEL2 };

@@ -37,7 +37,8 @@ impl Console {
     }
 
     fn selected_channels(&self) -> Vec<Channel> {
-        let mut channels: Vec<Channel> = self.show.fixtures.iter().filter(|f| self.show.is_selected(f.id)).flat_map(|f| f.kind.channels().iter().copied()).collect();
+        let any = self.show.selection.is_empty();
+        let mut channels: Vec<Channel> = self.show.fixtures.iter().filter(|f| any || self.show.is_selected(f.id)).flat_map(|f| f.kind.channels().iter().copied()).collect();
         channels.sort();
         channels.dedup();
         channels
@@ -61,7 +62,7 @@ impl Console {
         }
         let attributes = self.selected_attributes();
         let Some(attribute) = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied()) else {
-            return ("NOTHING SELECTED".into(), Vec::new());
+            return ("NO FIXTURES".into(), Vec::new());
         };
         let channels: Vec<WheelTarget> = self.selected_channels().into_iter().filter(|c| c.group() == attribute).map(WheelTarget::Channel).collect();
         (attribute.name().to_uppercase(), channels.chunks(4).map(<[WheelTarget]>::to_vec).collect())
@@ -186,7 +187,7 @@ impl Console {
         let anchor = self.wheels_button;
         let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 }).inner_margin(egui::Margin::same(12));
         let area = egui::Area::new(Id::unique("wheels-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom())).constrain(true).show(ctx, |ui| {
-            frame.show(ui, |ui| {
+            frame.show(ui, |ui| super::steady(ui, "wheels", |ui| {
                 ui.set_width(WHEELS_WIDTH);
                 let (title, pages) = self.wheel_pages();
                 let page = self.wheel_page.min(pages.len().saturating_sub(1));
@@ -196,6 +197,24 @@ impl Console {
                     ui.label(RichText::new(&title).monospace().color(if title == "EFFECT" { GREEN } else { ACCENT }));
                     ui.label(RichText::new("up/down 1 · sideways 10").size(11.0).color(DIM));
                 });
+                {
+                    let attributes = self.selected_attributes();
+                    if !attributes.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_max_width(WHEELS_WIDTH);
+                            let current = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied());
+                            let enabled = self.effect_wheels().is_none() && !self.stage_edit;
+                            for attribute in attributes {
+                                let response = ui.add_enabled(enabled, egui::Button::selectable(current == Some(attribute), RichText::new(attribute.name()).size(14.0)).min_size(vec2(96.0, 40.0)));
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheels {}", attribute.name())));
+                                if response.clicked() {
+                                    self.wheel_attribute = Some(attribute);
+                                    self.wheel_page = 0;
+                                }
+                            }
+                        });
+                    }
+                }
                 ui.horizontal(|ui| {
                     let targets = pages.get(page).cloned().unwrap_or_default();
                     for slot in 0..4 {
@@ -215,24 +234,8 @@ impl Console {
                         }
                     });
                 });
-                if self.effect_wheels().is_none() && !self.stage_edit {
-                    let attributes = self.selected_attributes();
-                    if !attributes.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.set_max_width(WHEELS_WIDTH);
-                            let current = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied());
-                            for attribute in attributes {
-                                let response = ui.add(egui::Button::selectable(current == Some(attribute), RichText::new(attribute.name()).size(14.0)).min_size(vec2(96.0, 40.0)));
-                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheels {}", attribute.name())));
-                                if response.clicked() {
-                                    self.wheel_attribute = Some(attribute);
-                                    self.wheel_page = 0;
-                                }
-                            }
-                        });
-                    }
-                }
-            });
+
+            }));
         });
         self.wheels_rect = area.response.rect;
     }

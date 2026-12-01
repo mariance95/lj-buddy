@@ -425,12 +425,18 @@ impl Console {
             ui.add_space(4.0);
             ui.separator();
             let room = (ui.available_width() - files::SAVE_WIDTH - 24.0).max(60.0);
-            egui::ScrollArea::horizontal()
-                .id_salt("fader-screens")
-                .max_width(room)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                ui.horizontal(|ui| self.bank_buttons(ui));
+            let top = ui.min_rect().top();
+            let strip = Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(room, SCREEN_BUTTON));
+            ui.allocate_rect(strip, Sense::hover());
+            ui.scope_builder(UiBuilder::new().max_rect(strip).layout(Layout::left_to_right(Align::Min)), |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("fader-screens")
+                    .max_width(room)
+                    .max_height(SCREEN_BUTTON)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| self.bank_buttons(ui));
+                    });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.save_button(ui));
         });
@@ -927,6 +933,16 @@ impl Console {
     fn drawer_bottom(&self, anchor: Rect) -> f32 {
         if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { anchor.bottom() }
     }
+}
+
+fn steady<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = Id::unique(("steady", key));
+    let height: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    ui.set_min_height(height);
+    let result = add(ui);
+    let grown = ui.min_rect().height().max(height);
+    ui.data_mut(|d| d.insert_temp(id, grown));
+    result
 }
 
 fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
@@ -1653,6 +1669,39 @@ mod screen_tests {
         }
         harness.drop_at(to);
         settle(harness);
+    }
+
+    #[test]
+    fn sizes_stay_put() {
+        let mut harness = harness();
+        let screen = harness.get_by_label("Screen 1").rect();
+        let bank = harness.get_by_label("Fader screen 1").rect();
+        assert!((screen.top() - bank.top()).abs() < 1.0 && (screen.bottom() - bank.bottom()).abs() < 1.0, "{screen:?} {bank:?}");
+
+        tap(&mut harness, "Wheels");
+        assert!(harness.state().show.selection.is_empty());
+        let wheels = harness.get_by_label("Wheel 1").rect();
+        let dimmer = harness.get_by_label("Wheels Dimmer").rect();
+        assert!(dimmer.bottom() < wheels.top(), "attribute buttons sit above the wheels");
+        assert_eq!(harness.state().wheel_pages().1[0][0], super::wheels::WheelTarget::Channel(Channel::Dimmer), "wheels show something even with nothing selected");
+        tap(&mut harness, "Wheels");
+
+        harness.state_mut().show.select(&[1]);
+        tap(&mut harness, "Effects");
+        tap(&mut harness, "Effect Intensity");
+        let width = harness.get_by_label("Effect shape").rect().width();
+        tap(&mut harness, "Form");
+        tap(&mut harness, "Form PWM");
+        assert_eq!(harness.get_by_label("Effect shape").rect().width(), width, "PWM does not stretch the panel");
+
+        harness.state_mut().open_exec_editor(1, 1, None);
+        settle(&mut harness);
+        let close = harness.get_by_label("Close").rect();
+        tap(&mut harness, "Tab Priority");
+        assert_eq!(harness.get_by_label("Close").rect(), close, "changing tabs keeps the window size");
+        tap(&mut harness, "Tab Cues");
+        assert_eq!(harness.get_by_label("Close").rect(), close);
+        save(&mut harness, "42-exec-steady");
     }
 
     #[test]

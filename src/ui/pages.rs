@@ -69,7 +69,7 @@ impl Console {
             .inner_margin(egui::Margin::same(12));
         let mut chosen = None;
         egui::Area::new(Id::unique("pages-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
-            frame.show(ui, |ui| {
+            frame.show(ui, |ui| super::steady(ui, "pages", |ui| {
                 let spacing = 6.0;
                 ui.set_width(TILE.x + spacing);
                 ui.horizontal(|ui| {
@@ -91,7 +91,7 @@ impl Console {
                         }
                     });
                 });
-            });
+            }));
         });
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pages-tab"))).rect_filled(tab, 0.0, tint);

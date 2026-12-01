@@ -52,7 +52,7 @@ impl Console {
         let mut drawing = self.show.styles.get(&key).cloned().unwrap_or_default();
         let before = drawing.clone();
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique("style")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("style")).show(ctx, |ui| super::steady(ui, "style", |ui| {
             ui.set_width(420.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Style for {} {number}", pool_name(kind))).size(18.0).strong());
@@ -105,7 +105,7 @@ impl Console {
             ui.painter().rect_filled(preview, 4.0, crate::theme::PANEL2);
             draw_style(&ui.painter().with_clip_rect(preview), preview, &drawing);
             ui.painter().text(preview.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Shown in the pool when the grid is square or 8x16 or smaller", FontId::proportional(12.0), DIM);
-        });
+        }));
         if drawing != before {
             if drawing.lines.is_empty() {
                 self.show.styles.remove(&key);

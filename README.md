@@ -22,8 +22,19 @@ teclados propios.
   Tocar un preset guardado lo aplica a la selección; tocar uno vacío guarda
   ahí los valores actuales.
 - **Fixtures:** en la hoja se seleccionan varios arrastrando.
-- **Línea de comandos:** entiende `Fixture 1 Thru 8 At 80`, `+`, `-`, `Full`
-  y `Out`. El botón Command abre el programador como ventana flotante.
+- **Línea de comandos:** entiende `Fixture 1 Thru 8 At 80`, `Group 2`, `+`,
+  `-`, `Full` y `Out`.
+- **Command:** abre el programador como panel acoplado a la barra lateral.
+  Tiene Store, Move, Copy, Delete y Label (se aplican tocando un preset o un
+  efecto), Highlight (selección a blanco full), Blind (los cambios no salen
+  hasta apagarlo), Attribute (elige si At y el fader cambian Dimmer, Pan o
+  Tilt), Fixture y Group. Assign y Set todavía no hacen nada.
+- **Effects:** ventana flotante para crear efectos de Dimmer, Pan o Tilt.
+  Pueden ser universales (corren sobre la selección del momento) o selectivos
+  (siempre sobre sus fixtures). Cada efecto tiene forma (Sine, Saw, Triangle,
+  Square, PWM o una forma propia con puntos), phase (de menos a más, de más a
+  menos, desde el centro o desde afuera), velocidad, Attack, Release, Width,
+  High y Low.
 - **Setup:**
   - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
   - **Fixtures:** grupos con sus fixtures, cada uno con ID y dirección

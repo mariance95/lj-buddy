@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use egui::{Color32, Pos2, pos2};
 use serde::{Deserialize, Serialize};
 
+use crate::effects::{Channel, Effect, Run, Scope};
+
 pub const UNIVERSE_SIZE: u16 = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -140,7 +142,7 @@ fn colour(name: &str, r: u8, g: u8, b: u8) -> Colour {
     Colour { name: name.into(), rgb: Color32::from_rgb(r, g, b) }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Fixture {
     pub id: u32,
     pub name: String,
@@ -152,6 +154,16 @@ pub struct Fixture {
     pub tilt: f32,
     pub colour: Colour,
     pub stage: Pos2,
+}
+
+impl Fixture {
+    pub fn channel(&self, channel: Channel) -> f32 {
+        match channel {
+            Channel::Dimmer => self.dimmer,
+            Channel::Pan => self.pan,
+            Channel::Tilt => self.tilt,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -184,6 +196,23 @@ pub struct Show {
     #[serde(skip)]
     pub selection: Vec<u32>,
     pub pools: Vec<Pool>,
+    #[serde(default)]
+    pub effects: Vec<Effect>,
+    #[serde(skip)]
+    pub highlight: bool,
+    #[serde(skip)]
+    pub blind: Option<Vec<Fixture>>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Look {
+    pub id: u32,
+    pub kind: Kind,
+    pub dimmer: f32,
+    pub pan: f32,
+    pub tilt: f32,
+    pub colour: Color32,
+    pub stage: Pos2,
 }
 
 pub const TRUSSES: [(&str, f32); 3] = [("BACK TRUSS", 0.22), ("MID TRUSS", 0.52), ("FRONT TRUSS", 0.82)];
@@ -249,7 +278,7 @@ impl Show {
             .into(),
         );
 
-        Self { name: "Demo".into(), groups, fixtures, selection: Vec::new(), pools }
+        Self { name: "Demo".into(), groups, fixtures, selection: Vec::new(), pools, effects: Vec::new(), highlight: false, blind: None }
     }
 
     pub fn fixture(&self, id: u32) -> Option<&Fixture> {
@@ -434,12 +463,181 @@ impl Show {
     }
 
     pub fn set_dimmer(&mut self, level: f32) -> usize {
+        self.set_channel(Channel::Dimmer, level)
+    }
+
+    pub fn selected_value(&self, channel: Channel) -> Option<f32> {
+        let values: Vec<f32> = self.fixtures.iter().filter(|f| self.is_selected(f.id) && channel.applies(f.kind)).map(|f| f.channel(channel)).collect();
+        (!values.is_empty()).then(|| values.iter().sum::<f32>() / values.len() as f32)
+    }
+
+    pub fn set_channel(&mut self, channel: Channel, level: f32) -> usize {
         let level = level.clamp(0.0, 1.0);
-        self.selected_mut().map(|fixture| fixture.dimmer = level).count()
+        self.selected_mut()
+            .filter(|f| channel.applies(f.kind))
+            .map(|f| match channel {
+                Channel::Dimmer => f.dimmer = level,
+                Channel::Pan => f.pan = level,
+                Channel::Tilt => f.tilt = level,
+            })
+            .count()
+    }
+
+    pub fn set_blind(&mut self, on: bool) {
+        self.blind = on.then(|| self.fixtures.clone());
+    }
+
+    pub fn group_members(&self, group: u32) -> Vec<u32> {
+        self.group_fixtures(group).map(|f| f.id).collect()
+    }
+
+    pub fn effect(&self, id: u32) -> Option<&Effect> {
+        self.effects.iter().find(|e| e.id == id)
+    }
+
+    pub fn effect_mut(&mut self, id: u32) -> Option<&mut Effect> {
+        self.effects.iter_mut().find(|e| e.id == id)
+    }
+
+    pub fn add_effect(&mut self) -> u32 {
+        let id = self.effects.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        self.effects.push(Effect::new(id, self.selection.clone()));
+        id
+    }
+
+    pub fn copy_effect(&mut self, id: u32) -> Option<u32> {
+        let mut copy = self.effect(id)?.clone();
+        copy.id = self.effects.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        copy.name = format!("{} copy", copy.name);
+        copy.run = None;
+        let new_id = copy.id;
+        self.effects.push(copy);
+        Some(new_id)
+    }
+
+    pub fn remove_effect(&mut self, id: u32) {
+        self.effects.retain(|e| e.id != id);
+    }
+
+    pub fn effect_targets(&self, id: u32) -> Vec<u32> {
+        let Some(effect) = self.effect(id) else { return Vec::new() };
+        let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.channel.applies(f.kind));
+        match effect.scope {
+            Scope::Universal => {
+                let picked: Vec<u32> = self.selection.iter().copied().filter(fits).collect();
+                if picked.is_empty() { self.fixtures.iter().map(|f| f.id).filter(fits).collect() } else { picked }
+            }
+            Scope::Selective => effect.fixtures.iter().copied().filter(fits).collect(),
+        }
+    }
+
+    pub fn start_effect(&mut self, id: u32, now: f64) -> Result<usize, String> {
+        let fixtures = self.effect_targets(id);
+        let effect = self.effect_mut(id).ok_or("Unknown effect")?;
+        if fixtures.is_empty() {
+            return Err(format!("No fixtures with {} for {}", effect.channel.name(), effect.name));
+        }
+        let count = fixtures.len();
+        effect.run = Some(Run { fixtures, started: now, released: None });
+        Ok(count)
+    }
+
+    pub fn stop_effect(&mut self, id: u32, now: f64) {
+        if let Some(effect) = self.effect_mut(id)
+            && let Some(run) = &mut effect.run
+            && run.released.is_none()
+        {
+            run.released = Some(now);
+            if effect.release == 0 {
+                effect.run = None;
+            }
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.effects.iter().any(|e| e.run.is_some())
+    }
+
+    pub fn tick(&mut self, now: f64) {
+        for effect in &mut self.effects {
+            if effect.finished(now) {
+                effect.run = None;
+            }
+        }
+    }
+
+    pub fn live(&self, now: f64) -> Vec<Look> {
+        let base = self.blind.as_ref().unwrap_or(&self.fixtures);
+        let mut looks: Vec<Look> =
+            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: f.dimmer, pan: f.pan, tilt: f.tilt, colour: f.colour.rgb, stage: f.stage }).collect();
+        for effect in &self.effects {
+            let Some(run) = &effect.run else { continue };
+            let level = effect.level(now);
+            let count = run.fixtures.len();
+            for (index, id) in run.fixtures.iter().enumerate() {
+                let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
+                if !effect.channel.applies(look.kind) {
+                    continue;
+                }
+                let value = effect.value(effect.position(index, count, now - run.started));
+                match effect.channel {
+                    Channel::Dimmer => look.dimmer += ((value + 100.0) / 200.0 - look.dimmer) * level,
+                    Channel::Pan => look.pan += value / 200.0 * level,
+                    Channel::Tilt => look.tilt += value / 200.0 * level,
+                }
+                look.dimmer = look.dimmer.clamp(0.0, 1.0);
+                look.pan = look.pan.clamp(0.0, 1.0);
+                look.tilt = look.tilt.clamp(0.0, 1.0);
+            }
+        }
+        if self.highlight {
+            for look in looks.iter_mut().filter(|l| self.selection.contains(&l.id)) {
+                look.dimmer = 1.0;
+                look.colour = Color32::WHITE;
+            }
+        }
+        looks
     }
 
     pub fn pool(&self, attribute: Attribute) -> &Pool {
         self.pools.iter().find(|pool| pool.attribute == attribute).unwrap()
+    }
+
+    fn pool_mut(&mut self, attribute: Attribute) -> &mut Pool {
+        self.pools.iter_mut().find(|pool| pool.attribute == attribute).unwrap()
+    }
+
+    pub fn delete_preset(&mut self, attribute: Attribute, number: u16) -> bool {
+        self.pool_mut(attribute).presets.remove(&number).is_some()
+    }
+
+    pub fn copy_preset(&mut self, attribute: Attribute, from: u16, to: u16) -> bool {
+        let pool = self.pool_mut(attribute);
+        match pool.presets.get(&from).cloned() {
+            Some(preset) if from != to => {
+                pool.presets.insert(to, preset);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn move_preset(&mut self, attribute: Attribute, from: u16, to: u16) -> bool {
+        let pool = self.pool_mut(attribute);
+        if from == to {
+            return false;
+        }
+        let Some(moving) = pool.presets.remove(&from) else { return false };
+        if let Some(swapped) = pool.presets.insert(to, moving) {
+            pool.presets.insert(from, swapped);
+        }
+        true
+    }
+
+    pub fn rename_preset(&mut self, attribute: Attribute, number: u16, name: &str) {
+        if let Some(preset) = self.pool_mut(attribute).presets.get_mut(&number) {
+            preset.name = name.into();
+        }
     }
 
     pub fn apply(&mut self, attribute: Attribute, number: u16) -> Option<usize> {
@@ -471,8 +669,7 @@ impl Show {
             Attribute::Colour => Value::Colour(first.colour),
             _ => Value::Empty,
         };
-        let pool = self.pools.iter_mut().find(|pool| pool.attribute == attribute).unwrap();
-        pool.presets.insert(number, Preset { name: format!("{} {number}", attribute.name()), value });
+        self.pool_mut(attribute).presets.insert(number, Preset { name: format!("{} {number}", attribute.name()), value });
         true
     }
 }
@@ -580,6 +777,68 @@ mod tests {
         assert_eq!(show.apply(Attribute::Position, 2), Some(1));
         assert_eq!(show.fixtures[0].tilt, 0.3);
         assert_eq!(show.apply(Attribute::Dimmer, 99), None);
+    }
+
+    #[test]
+    fn preset_move_copy_delete_and_label() {
+        let mut show = Show::demo();
+        assert!(show.copy_preset(Attribute::Colour, 2, 20));
+        assert_eq!(show.pool(Attribute::Colour).presets[&20].name, "Red");
+        assert!(show.move_preset(Attribute::Colour, 20, 1));
+        assert_eq!(show.pool(Attribute::Colour).presets[&1].name, "Red");
+        assert_eq!(show.pool(Attribute::Colour).presets[&20].name, "White");
+        assert!(!show.move_preset(Attribute::Colour, 500, 1));
+        show.rename_preset(Attribute::Colour, 20, "Cold");
+        assert_eq!(show.pool(Attribute::Colour).presets[&20].name, "Cold");
+        assert!(show.delete_preset(Attribute::Colour, 20));
+        assert!(!show.delete_preset(Attribute::Colour, 20));
+    }
+
+    #[test]
+    fn universal_effects_follow_the_selection_selective_ones_keep_theirs() {
+        let mut show = Show::demo();
+        show.select(&[1, 2, 3]);
+        let universal = show.add_effect();
+        show.select(&[5, 6]);
+        assert_eq!(show.effect_targets(universal), vec![5, 6]);
+        show.selection.clear();
+        assert_eq!(show.effect_targets(universal).len(), show.fixtures.len());
+        show.effect_mut(universal).unwrap().channel = Channel::Pan;
+        assert_eq!(show.effect_targets(universal), (1..=8).collect::<Vec<_>>());
+
+        show.select(&[1, 11]);
+        let selective = show.add_effect();
+        show.effect_mut(selective).unwrap().scope = Scope::Selective;
+        show.select(&[2]);
+        assert_eq!(show.effect_targets(selective), vec![1, 11]);
+    }
+
+    #[test]
+    fn running_effects_change_the_live_look_only() {
+        let mut show = Show::demo();
+        show.select(&[21, 22]);
+        let id = show.add_effect();
+        show.effect_mut(id).unwrap().form = crate::effects::Form::Square;
+        show.effect_mut(id).unwrap().release = 1000;
+        assert_eq!(show.start_effect(id, 0.0), Ok(2));
+        let look = show.live(0.1);
+        assert_eq!(look.iter().find(|l| l.id == 21).unwrap().dimmer, 1.0);
+        assert_eq!(look.iter().find(|l| l.id == 22).unwrap().dimmer, 0.0, "second fixture is half a cycle behind");
+        assert_eq!(show.fixture(21).unwrap().dimmer, 0.0);
+        show.stop_effect(id, 1.0);
+        show.tick(1.5);
+        assert!(show.running());
+        show.tick(2.0);
+        assert!(!show.running());
+
+        show.highlight = true;
+        assert_eq!(show.live(3.0).iter().find(|l| l.id == 22).unwrap().colour, Color32::WHITE);
+        show.highlight = false;
+        show.set_blind(true);
+        show.set_dimmer(0.6);
+        assert_eq!(show.live(3.0).iter().find(|l| l.id == 22).unwrap().dimmer, 0.0);
+        show.set_blind(false);
+        assert_eq!(show.live(3.0).iter().find(|l| l.id == 22).unwrap().dimmer, 0.6);
     }
 
     #[test]

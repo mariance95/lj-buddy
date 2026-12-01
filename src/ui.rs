@@ -5,14 +5,17 @@ use egui::{
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::command;
+use crate::effects::Channel;
 use crate::output::{self, Adapter, Output, UsbDevice};
 use crate::screens::{self, Grid, Screen, View};
 use crate::show::{Attribute, Kind, POOL_SIZE, Show, TRUSSES, Value};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
+mod effects;
+mod programmer;
 mod setup;
 
+use programmer::Function;
 use setup::{AddFixtures, Confirm, Entry, SetupTab};
 
 const SCREEN_COUNT: usize = 9;
@@ -29,13 +32,6 @@ struct Settings {
     output: Output,
 }
 
-const KEYS: [[&str; 5]; 4] = [
-    ["7", "8", "9", "Thru", "+"],
-    ["4", "5", "6", "At", "-"],
-    ["1", "2", "3", "Full", "Clear"],
-    ["0", ".", "Fixture", "Out", "Enter"],
-];
-
 struct Picker {
     cell: (u8, u8),
     category: usize,
@@ -51,6 +47,7 @@ enum Action {
     Open(u8, u8),
     Apply(Attribute, u16),
     Store(Attribute, u16),
+    Function(Attribute, u16),
     Scroll(usize, i16),
     SetScroll(usize, u16),
 }
@@ -95,6 +92,14 @@ pub struct Console {
     adapters: Vec<Adapter>,
     usb_picker: Option<usize>,
     usb_devices: Vec<UsbDevice>,
+    function: Option<Function>,
+    function_source: Option<(Attribute, u16)>,
+    channel: Channel,
+    attribute_bank: bool,
+    command_button: Rect,
+    effects_open: bool,
+    effect_edit: Option<u32>,
+    point_drag: Option<usize>,
 }
 
 impl Console {
@@ -132,6 +137,14 @@ impl Console {
             adapters: output::adapters(),
             usb_picker: None,
             usb_devices: output::usb_devices(),
+            function: None,
+            function_source: None,
+            channel: Channel::Dimmer,
+            attribute_bank: false,
+            command_button: Rect::NOTHING,
+            effects_open: false,
+            effect_edit: None,
+            point_drag: None,
         }
     }
 
@@ -167,44 +180,6 @@ impl Console {
             self.press = None;
         }
         false
-    }
-
-    fn run(&mut self) {
-        let input = std::mem::take(&mut self.line);
-        self.message = match command::parse(&input) {
-            Ok(parsed) => {
-                let mut parts = Vec::new();
-                if let Some(ids) = &parsed.selection {
-                    parts.push(format!("{} selected", self.show.select(ids)));
-                }
-                if let Some(level) = parsed.level {
-                    let changed = self.show.set_dimmer(level);
-                    parts.push(format!("{changed} at {:.0}%", level * 100.0));
-                }
-                Ok(format!("{input}  →  {}", parts.join(", ")))
-            }
-            Err(error) => {
-                self.line = input;
-                Err(error.to_string())
-            }
-        };
-    }
-
-    fn press(&mut self, key: &str) {
-        match key {
-            "Enter" => self.run(),
-            "Clear" if self.line.is_empty() => {
-                self.show.selection.clear();
-                self.message = Ok("Selection cleared".into());
-            }
-            "Clear" => self.line.clear(),
-            "Full" | "Out" => {
-                command::append(&mut self.line, key);
-                self.run();
-            }
-            _ => command::append(&mut self.line, key),
-        }
-        self.focus_line = true;
     }
 
     fn select_screen(&mut self, index: usize) {
@@ -356,27 +331,22 @@ impl Console {
             self.menu = None;
         }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            let fill = if self.programmer_open { ACCENT } else { PANEL2 };
-            let ink = if self.programmer_open { BG } else { TEXT };
-            if ui.add(egui::Button::new(RichText::new("Command").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
-                self.programmer_open = true;
+            let command = toggle_button(ui, "Command", self.programmer_open, width);
+            if command.clicked() {
+                self.programmer_open = !self.programmer_open;
+            }
+            self.command_button = command.rect;
+            let running = self.show.effects.iter().filter(|e| e.run.is_some()).count();
+            let effects = toggle_button(ui, "Effects", self.effects_open, width);
+            if running > 0 {
+                let dot = egui::Rect::from_center_size(effects.rect.right_top() + vec2(-12.0, 12.0), vec2(16.0, 16.0));
+                ui.painter().rect_filled(dot, 8.0, ERROR);
+                ui.painter().text(dot.center(), Align2::CENTER_CENTER, running.to_string(), FontId::monospace(10.0), BG);
+            }
+            if effects.clicked() {
+                self.effects_open = !self.effects_open;
             }
         });
-    }
-
-    fn floating_programmer(&mut self, ctx: &egui::Context) {
-        let mut open = self.programmer_open;
-        egui::Window::new("Programmer")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(380.0)
-            .default_pos(ctx.content_rect().right_bottom() - vec2(510.0, 470.0))
-            .show(ctx, |ui| {
-                ui.set_width(380.0);
-                self.programmer(ui);
-            });
-        self.programmer_open = open;
     }
 
     fn screen(&mut self, ui: &mut Ui) {
@@ -538,6 +508,7 @@ impl Console {
                         Err("Select fixtures, then tap an empty preset to store it".into())
                     };
                 }
+                Action::Function(attribute, number) => self.pool_function(attribute, number),
                 Action::Scroll(index, rows) => {
                     let panel = &mut self.screens[self.current].panels[index];
                     let max = max_scroll(panel.area.w, panel.area.h);
@@ -578,7 +549,7 @@ impl Console {
             }
             let number = number as u16;
             let response = ui.interact(slot, id.with(("preset", number)), Sense::click());
-            let pressed = response.hovered() || response.is_pointer_button_down_on();
+            let pressed = response.hovered() || response.is_pointer_button_down_on() || self.function_source == Some((attribute, number));
             match pool.presets.get(&number) {
                 Some(preset) => {
                     painter.rect(slot, 4.0, if pressed { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if pressed { ACCENT } else { LINE }), StrokeKind::Inside);
@@ -600,7 +571,7 @@ impl Console {
                     }
                     painter.text(slot.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, &preset.name, FontId::proportional(name_size), TEXT);
                     if response.clicked() {
-                        actions.push(Action::Apply(attribute, number));
+                        actions.push(if self.function.is_some() { Action::Function(attribute, number) } else { Action::Apply(attribute, number) });
                     }
                 }
                 None => {
@@ -608,7 +579,7 @@ impl Console {
                     painter.rect(slot, 4.0, if pressed { PANEL2 } else { BG }, stroke, StrokeKind::Inside);
                     painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                     if response.clicked() {
-                        actions.push(Action::Store(attribute, number));
+                        actions.push(if self.function.is_some() { Action::Function(attribute, number) } else { Action::Store(attribute, number) });
                     }
                 }
             }
@@ -624,7 +595,8 @@ impl Console {
         painter.text(header.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, view.name().to_uppercase(), FontId::monospace(11.0), DIM);
         let info = match view {
             View::Fixtures | View::Programmer => format!("{} selected", self.show.selection.len()),
-            View::Stage => "top".into(),
+            View::Stage if self.show.blind.is_some() => "BLIND · live stays".into(),
+            View::Stage => "live".into(),
             View::Pool(_) => String::new(),
         };
         painter.text(header.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, info, FontId::monospace(11.0), ACCENT);
@@ -750,25 +722,31 @@ impl Console {
 
         let mut nearest: Option<(u32, f32)> = None;
         let pointer = response.interact_pointer_pos();
-        for fixture in &self.show.fixtures {
-            let center = at(fixture.stage);
-            let lit = fixture.colour.rgb.gamma_multiply(0.15 + fixture.dimmer * 0.85);
-            if fixture.dimmer > 0.0 {
-                painter.circle_filled(center, 10.0 + fixture.dimmer * 14.0, fixture.colour.rgb.gamma_multiply(0.12 * fixture.dimmer));
+        for look in self.show.live(ui.input(|i| i.time)) {
+            let center = at(look.stage);
+            let lit = look.colour.gamma_multiply(0.15 + look.dimmer * 0.85);
+            if look.dimmer > 0.0 {
+                painter.circle_filled(center, 10.0 + look.dimmer * 14.0, look.colour.gamma_multiply(0.12 * look.dimmer));
             }
-            let (shape, radius) = if fixture.kind == Kind::Blinder {
+            if look.kind == Kind::Spot {
+                let angle = (look.pan - 0.5) * std::f32::consts::PI * 1.5;
+                let reach = 10.0 + look.tilt * 26.0;
+                let tip = center + vec2(angle.sin(), angle.cos()) * reach;
+                painter.line_segment([center, tip], Stroke::new(3.0, look.colour.gamma_multiply(0.25 + look.dimmer * 0.75)));
+            }
+            let (shape, radius) = if look.kind == Kind::Blinder {
                 (Rect::from_center_size(center, vec2(34.0, 16.0)), CornerRadius::same(3))
             } else {
                 (Rect::from_center_size(center, vec2(18.0, 18.0)), CornerRadius::same(9))
             };
             painter.rect(shape, radius, lit, Stroke::new(2.0, Color32::BLACK), StrokeKind::Outside);
-            if self.show.is_selected(fixture.id) {
+            if self.show.is_selected(look.id) {
                 painter.rect_stroke(shape.expand(4.0), radius, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
             }
             if let Some(pointer) = pointer {
                 let distance = shape.distance_to_pos(pointer);
                 if distance < 8.0 && nearest.is_none_or(|(_, best)| distance < best) {
-                    nearest = Some((fixture.id, distance));
+                    nearest = Some((look.id, distance));
                 }
             }
         }
@@ -776,43 +754,6 @@ impl Console {
             && let Some((id, _)) = nearest
         {
             self.show.toggle(id);
-        }
-    }
-
-    fn programmer(&mut self, ui: &mut Ui) {
-        let width = ((ui.available_width() - 4.0 * 5.0) / 5.0).max(20.0);
-        let mut pressed = None;
-        egui::Grid::new("keys").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
-            for row in KEYS {
-                for key in row {
-                    let mut button = egui::Button::new(RichText::new(key).monospace().size(14.0));
-                    if key == "Enter" {
-                        button = button.fill(ACCENT.gamma_multiply(0.85));
-                    } else if key == "Clear" {
-                        button = button.fill(ERROR.gamma_multiply(0.6));
-                    }
-                    if ui.add_sized([width, 44.0], button).clicked() {
-                        pressed = Some(key);
-                    }
-                }
-                ui.end_row();
-            }
-        });
-        if let Some(key) = pressed {
-            self.press(key);
-        }
-        ui.add_space(10.0);
-        match self.show.selected_dimmer() {
-            Some(level) => {
-                let mut percent = level * 100.0;
-                ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(40.0);
-                if ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").fixed_decimals(0).text("Dimmer")).changed() {
-                    self.show.set_dimmer(percent / 100.0);
-                }
-            }
-            None => {
-                ui.label(RichText::new("Select fixtures to change their level").color(DIM));
-            }
         }
     }
 
@@ -879,7 +820,10 @@ impl Console {
 
     fn command_line(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("[Fixture]>").monospace().color(DIM));
+            match self.function {
+                Some(function) => ui.label(RichText::new(format!("[{}]>", function.name())).monospace().strong().color(ACCENT)),
+                None => ui.label(RichText::new("[Fixture]>").monospace().color(DIM)),
+            };
             let edit = egui::TextEdit::singleline(&mut self.line)
                 .font(egui::TextStyle::Monospace)
                 .frame(egui::Frame::NONE)
@@ -925,6 +869,11 @@ fn max_scroll(w: u8, h: u8) -> u16 {
     missing.div_ceil(w as u32) as u16
 }
 
+fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32) -> Response {
+    let (fill, ink) = if on { (ACCENT, BG) } else { (PANEL2, TEXT) };
+    ui.add(egui::Button::new(RichText::new(text).strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0)))
+}
+
 fn level_bar(ui: &mut Ui, level: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(56.0, 6.0), Sense::hover());
     ui.painter().rect(rect, 3.0, Color32::BLACK, Stroke::new(1.0, LINE), StrokeKind::Inside);
@@ -934,6 +883,11 @@ fn level_bar(ui: &mut Ui, level: f32) {
 
 impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let now = ui.input(|i| i.time);
+        self.show.tick(now);
+        if self.show.running() || self.effects_open {
+            ui.ctx().request_repaint();
+        }
         let gap = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(6));
         egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 16.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("command")
@@ -944,7 +898,8 @@ impl eframe::App for Console {
         egui::CentralPanel::default().frame(gap).show(ui, |ui| if self.setup_open { self.setup(ui) } else { self.screen(ui) });
         let ctx = ui.ctx().clone();
         self.menu(&ctx);
-        self.floating_programmer(&ctx);
+        self.command_drawer(&ctx);
+        self.effects_window(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
         self.adapter_dialog(&ctx);
@@ -981,9 +936,10 @@ mod screen_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::{Console, SCREEN_COUNT, Target};
+    use super::{Console, Function, SCREEN_COUNT, Target};
     use crate::output::{Protocol, UsbDevice};
     use crate::screens::{Area, Grid, View};
+    use crate::effects::{Channel, Form, Phasing, Scope};
     use crate::show::{Attribute, Kind, Patch};
 
     #[derive(Default)]
@@ -1018,13 +974,22 @@ mod screen_tests {
         pos2(grid.left() + (x as f32 + 0.5) * w, grid.top() + (y as f32 + 0.5) * h)
     }
 
+    fn settle(harness: &mut Harness<'_, Console>) {
+        harness.step();
+        if harness.state().effects_open || harness.state().show.running() {
+            harness.run_steps(3);
+        } else {
+            harness.run();
+        }
+    }
+
     fn click(harness: &mut Harness<'_, Console>, pos: Pos2) {
         harness.hover_at(pos);
-        harness.run();
+        settle(harness);
         harness.drag_at(pos);
-        harness.run();
+        harness.step();
         harness.drop_at(pos);
-        harness.run();
+        settle(harness);
     }
 
     fn open(harness: &mut Harness<'_, Console>, at: (u8, u8), category: &str, view: &str) {
@@ -1032,10 +997,15 @@ mod screen_tests {
         click(harness, pos);
         assert!(harness.state().picker.is_some(), "picker should open at {at:?}");
         harness.get_by_label(category).click();
-        harness.run();
+        settle(harness);
         harness.get_by_label(view).click();
-        harness.run();
+        settle(harness);
         assert!(harness.state().picker.is_none());
+    }
+
+    fn topmost(harness: &mut Harness<'_, Console>, label: &str) {
+        harness.get_all_by_label(label).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+        harness.run();
     }
 
     fn hold(harness: &mut Harness<'_, Console>, label: &str) {
@@ -1187,8 +1157,7 @@ mod screen_tests {
         assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Screen(0)));
         assert_eq!(harness.state().current, 0);
         save(&mut harness, "06-screen-menu");
-        harness.get_by_label("Copy").click();
-        harness.run();
+        topmost(&mut harness, "Copy");
         assert!(harness.state().menu.is_none());
 
         hold(&mut harness, "Screen 3");
@@ -1197,8 +1166,7 @@ mod screen_tests {
         assert_eq!(harness.state().screens[2], harness.state().screens[0]);
 
         hold(&mut harness, "Screen 3");
-        harness.get_by_label("Move").click();
-        harness.run();
+        topmost(&mut harness, "Move");
         harness.get_by_label("Screen 5").click();
         harness.run();
         assert!(harness.state().screens[2].panels.is_empty());
@@ -1206,28 +1174,159 @@ mod screen_tests {
         assert_eq!(harness.state().current, 4);
 
         hold(&mut harness, "Screen 5");
-        harness.get_all_by_label("Clear").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
-        harness.run();
+        topmost(&mut harness, "Clear");
         assert!(harness.state().screens[4].panels.is_empty());
         assert_eq!(harness.state().screens[0].panels.len(), 6);
         save(&mut harness, "07-after-clear");
     }
 
     #[test]
-    fn command_opens_floating_programmer() {
+    fn command_drawer_is_docked_to_the_sidebar() {
         let mut harness = harness();
         assert!(!harness.state().programmer_open);
-        harness.get_by_label("Command").click();
-        harness.run();
+        tap(&mut harness, "Command");
         assert!(harness.state().programmer_open);
-        harness.get_by_label("Enter").click();
-        harness.run();
-        assert!(harness.state().programmer_open);
+        let button = harness.get_by_label("Command").rect();
+        let enter = harness.get_by_label("Enter").rect();
+        let store = harness.get_by_label("Store").rect();
         save(&mut harness, "08-programmer");
-        harness.get_by_label("Setup").click();
-        harness.run();
+        assert!(enter.right() < button.left() && button.left() - enter.right() < 40.0, "drawer sits right next to the sidebar");
+        assert!(button.bottom() - enter.bottom() < 60.0, "drawer bottom lines up with the Command button");
+        assert!(store.top() < enter.top());
+        tap(&mut harness, "Enter");
         assert!(harness.state().programmer_open);
-        assert!(harness.state().setup_open);
+        tap(&mut harness, "Setup");
+        assert!(harness.state().programmer_open && harness.state().setup_open);
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "Command");
+        assert!(!harness.state().programmer_open);
+        assert!(harness.query_by_label("Store").is_none());
+    }
+
+    #[test]
+    fn function_keys_work_on_presets() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Pools", "Colour");
+        tap(&mut harness, "Command");
+        let preset = |harness: &Harness<'_, Console>, n: u16| harness.state().show.pool(Attribute::Colour).presets.get(&n).map(|p| p.name.clone());
+
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Store");
+        assert_eq!(harness.state().function, Some(Function::Store));
+        let pos = cell(&harness, 5, 0);
+        click(&mut harness, pos);
+        assert_eq!(preset(&harness, 5).as_deref(), Some("Colour 5"));
+        assert_eq!(harness.state().function, None);
+
+        tap(&mut harness, "Copy");
+        let (from, to) = (cell(&harness, 1, 0), cell(&harness, 3, 1));
+        click(&mut harness, from);
+        save(&mut harness, "18-copy-source");
+        click(&mut harness, to);
+        assert_eq!(preset(&harness, 11).as_deref(), Some("White"));
+        assert_eq!(preset(&harness, 1).as_deref(), Some("White"));
+
+        tap(&mut harness, "Move");
+        let (from, to) = (cell(&harness, 2, 0), cell(&harness, 6, 1));
+        click(&mut harness, from);
+        click(&mut harness, to);
+        assert_eq!(preset(&harness, 14).as_deref(), Some("Red"));
+        assert_eq!(preset(&harness, 2), None);
+
+        tap(&mut harness, "Delete");
+        let pos = cell(&harness, 4, 0);
+        click(&mut harness, pos);
+        assert_eq!(preset(&harness, 4), None);
+
+        tap(&mut harness, "Label");
+        let pos = cell(&harness, 1, 0);
+        click(&mut harness, pos);
+        type_in(&mut harness, "cool");
+        assert_eq!(preset(&harness, 1).as_deref(), Some("Cool"));
+
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Clear");
+        assert_eq!(harness.state().function, None);
+
+        tap(&mut harness, "Highlight");
+        assert!(harness.state().show.highlight);
+        tap(&mut harness, "Blind");
+        assert!(harness.state().show.blind.is_some());
+        tap(&mut harness, "Blind");
+        assert!(harness.state().show.blind.is_none());
+
+        tap(&mut harness, "Attribute");
+        tap(&mut harness, "Attribute Pan");
+        assert_eq!(harness.state().channel, Channel::Pan);
+        for key in ["Fixture", "3", "At", "2", "5", "Enter"] {
+            tap(&mut harness, key);
+        }
+        assert_eq!(harness.state().show.fixture(3).unwrap().pan, 0.25);
+        assert_eq!(harness.state().show.fixture(3).unwrap().dimmer, 0.8);
+        save(&mut harness, "19-functions");
+
+        for key in ["Group", "2", "Enter"] {
+            tap(&mut harness, key);
+        }
+        assert_eq!(harness.state().show.selection, vec![11, 12, 13, 14]);
+        tap(&mut harness, "Assign");
+        assert!(harness.state().message.as_ref().unwrap().contains("not defined"));
+    }
+
+    #[test]
+    fn effects_window_builds_and_runs_an_effect() {
+        let mut harness = harness();
+        open(&mut harness, (0, 4), "Fixtures", "Stage view");
+        harness.state_mut().show.select(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        tap(&mut harness, "Effects");
+        assert!(harness.state().effects_open);
+        tap(&mut harness, "+ New effect");
+        let id = harness.state().effect_edit.unwrap();
+        let effect = |harness: &Harness<'_, Console>| harness.state().show.effect(id).unwrap().clone();
+        assert_eq!(effect(&harness).fixtures, (1..=8).collect::<Vec<_>>());
+
+        tap(&mut harness, "Effect Pan");
+        tap(&mut harness, "Selective");
+        tap(&mut harness, "Center out");
+        tap(&mut harness, "Speed");
+        type_in(&mut harness, "120");
+        tap(&mut harness, "Low");
+        type_in(&mut harness, "-50");
+        tap(&mut harness, "Width");
+        type_in(&mut harness, "0");
+        assert!(harness.state().entry.as_ref().unwrap().error.is_some());
+        type_in(&mut harness, "50");
+        let e = effect(&harness);
+        assert_eq!((e.channel, e.scope, e.phasing, e.speed, e.low, e.width), (Channel::Pan, Scope::Selective, Phasing::CenterOut, 120.0, -50.0, 50.0));
+
+        tap(&mut harness, "Custom");
+        assert_eq!(effect(&harness).form, Form::Custom);
+        let plot = super::effects::graph_plot(harness.get_by_label("Effect shape").rect());
+        let at = |x: f32, y: f32| pos2(plot.left() + x / 360.0 * plot.width(), plot.center().y - y / 100.0 * plot.height() / 2.0);
+        save(&mut harness, "20-effects");
+        click(&mut harness, at(135.0, 25.0));
+        let points = effect(&harness).points;
+        assert_eq!(points.len(), 4);
+        assert!(points.iter().any(|p| (p.x - 270.0).abs() <= 2.0 && p.y.abs() <= 2.0), "{points:?}");
+        save(&mut harness, "21-custom-point");
+        click(&mut harness, at(45.0, 100.0));
+        assert_eq!(effect(&harness).points.len(), 3, "tapping a point removes it");
+
+        harness.state_mut().show.selection.clear();
+        tap(&mut harness, "Effect 1 go");
+        assert!(harness.state().show.running());
+        assert_eq!(effect(&harness).run.unwrap().fixtures, (1..=8).collect::<Vec<_>>());
+        tap(&mut harness, "Run effect");
+        assert!(!harness.state().show.running());
+
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Copy");
+        tap(&mut harness, "Effect 1 select");
+        assert_eq!(harness.state().show.effects.len(), 2);
+        tap(&mut harness, "Delete");
+        tap(&mut harness, "Effect 1 select");
+        assert_eq!(harness.state().show.effects.len(), 1);
+        assert_eq!(harness.state().show.effects[0].name, "Effect 1 copy");
     }
 
     #[test]
@@ -1244,7 +1343,7 @@ mod screen_tests {
 
     fn tap(harness: &mut Harness<'_, Console>, label: &str) {
         harness.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).click();
-        harness.run();
+        settle(harness);
     }
 
     fn type_in(harness: &mut Harness<'_, Console>, text: &str) {

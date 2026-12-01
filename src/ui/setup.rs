@@ -3,9 +3,10 @@ use std::net::Ipv4Addr;
 use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use super::Console;
+use super::effects::EffectParam;
 use crate::output::{self, Adapter, Protocol, Route, UsbDevice};
 use crate::screens::Grid;
-use crate::show::{Kind, Patch, Show};
+use crate::show::{Attribute, Kind, Patch, Show};
 use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,6 +40,9 @@ pub(super) enum Field {
     AddPatch,
     Universe(usize),
     Destination(usize),
+    PresetName(Attribute, u16),
+    EffectName(u32),
+    EffectValue(u32, EffectParam),
 }
 
 pub(super) struct Entry {
@@ -51,11 +55,11 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
+    pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
         Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None }
     }
 
-    fn letters(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
+    pub(super) fn letters(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
         Self { letters: true, ..Self::numbers(field, title, text) }
     }
 
@@ -63,7 +67,7 @@ impl Entry {
         if self.letters {
             let upper = self.caps || self.text.is_empty() || self.text.ends_with(' ');
             self.text.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
-        } else if c.is_ascii_digit() || c == '.' {
+        } else if c.is_ascii_digit() || c == '.' || c == '-' {
             self.text.push(c);
         }
     }
@@ -103,17 +107,17 @@ pub(super) enum Confirm {
     Route(usize),
 }
 
-fn big_button(ui: &mut Ui, text: impl Into<String>, size: Vec2) -> Response {
+pub(super) fn big_button(ui: &mut Ui, text: impl Into<String>, size: Vec2) -> Response {
     ui.add(egui::Button::new(RichText::new(text.into()).size(15.0)).min_size(size))
 }
 
-fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
+pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
     let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     response
 }
 
-fn accent_button(ui: &mut Ui, text: &str, size: Vec2) -> Response {
+pub(super) fn accent_button(ui: &mut Ui, text: &str, size: Vec2) -> Response {
     ui.add(egui::Button::new(RichText::new(text).size(15.0).strong().color(BG)).fill(ACCENT).min_size(size))
 }
 
@@ -128,7 +132,7 @@ fn parse_patch(text: &str) -> Result<Option<Patch>, String> {
     Patch::parse(text).map(Some).ok_or_else(|| "Use universe.address, for example 1.001".into())
 }
 
-fn non_empty(text: &str) -> Result<&str, String> {
+pub(super) fn non_empty(text: &str) -> Result<&str, String> {
     if text.is_empty() { Err("Type a name".into()) } else { Ok(text) }
 }
 
@@ -684,6 +688,11 @@ impl Console {
                         if big_button(ui, "Clear", vec2(100.0, 56.0)).clicked() {
                             pressed = Some("Clear");
                         }
+                        let minus = ui.add(egui::Button::new(RichText::new("-").monospace().size(20.0)).min_size(vec2(100.0, 56.0)));
+                        minus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Key -"));
+                        if minus.clicked() {
+                            pressed = Some("-");
+                        }
                     });
                 });
             }
@@ -763,6 +772,15 @@ impl Console {
                     Some(text.parse::<Ipv4Addr>().map_err(|_| "Type an IP like 192.168.1.50".to_string())?)
                 };
                 self.settings.output.routes[index].destination = destination;
+            }
+            Field::PresetName(attribute, number) => self.show.rename_preset(attribute, number, non_empty(&text)?),
+            Field::EffectName(id) => {
+                let name = non_empty(&text)?.to_string();
+                self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
+            }
+            Field::EffectValue(id, param) => {
+                let value: f32 = text.parse().map_err(|_| "Type a number".to_string())?;
+                param.set(self.show.effect_mut(id).ok_or("Unknown effect")?, value)?;
             }
         }
         Ok(())

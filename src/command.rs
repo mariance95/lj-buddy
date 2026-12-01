@@ -28,6 +28,7 @@ impl fmt::Display for Error {
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Word<'a> {
     Fixture,
+    Group,
     Thru,
     At,
     Full,
@@ -41,6 +42,7 @@ enum Word<'a> {
 fn word(text: &str) -> Word<'_> {
     match text.to_ascii_lowercase().as_str() {
         "fixture" | "fix" | "f" => Word::Fixture,
+        "group" | "g" => Word::Group,
         "thru" | "t" => Word::Thru,
         "at" | "@" => Word::At,
         "full" => Word::Full,
@@ -52,12 +54,13 @@ fn word(text: &str) -> Word<'_> {
     }
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'g> {
     words: Vec<Word<'a>>,
     index: usize,
+    groups: &'g dyn Fn(u32) -> Vec<u32>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn peek(&self) -> Option<Word<'a>> {
         self.words.get(self.index).copied()
     }
@@ -76,16 +79,30 @@ impl<'a> Parser<'a> {
     }
 
     fn range(&mut self) -> Result<Vec<u32>, Error> {
-        if self.peek() == Some(Word::Fixture) {
+        let group = self.peek() == Some(Word::Group);
+        if matches!(self.peek(), Some(Word::Group | Word::Fixture)) {
             self.next();
         }
-        let start = self.id("Fixture")?;
-        if self.peek() != Some(Word::Thru) {
-            return Ok(vec![start]);
+        let start = self.id(if group { "Group" } else { "Fixture" })?;
+        let numbers: Vec<u32> = if self.peek() == Some(Word::Thru) {
+            self.next();
+            let end = self.id("Thru")?;
+            if start <= end { (start..=end).collect() } else { (end..=start).rev().collect() }
+        } else {
+            vec![start]
+        };
+        if !group {
+            return Ok(numbers);
         }
-        self.next();
-        let end = self.id("Thru")?;
-        Ok(if start <= end { (start..=end).collect() } else { (end..=start).rev().collect() })
+        let mut ids = Vec::new();
+        for number in numbers {
+            for id in (self.groups)(number) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        Ok(ids)
     }
 
     fn selection(&mut self) -> Result<Vec<u32>, Error> {
@@ -133,6 +150,7 @@ fn unexpected(word: Word<'_>) -> Error {
     let text = match word {
         Word::Number(text) | Word::Other(text) => text,
         Word::Fixture => "Fixture",
+        Word::Group => "Group",
         Word::Thru => "Thru",
         Word::At => "At",
         Word::Full => "Full",
@@ -143,11 +161,11 @@ fn unexpected(word: Word<'_>) -> Error {
     Error::Unexpected(text.into())
 }
 
-pub fn parse(input: &str) -> Result<Command, Error> {
-    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0 };
+pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, Error> {
+    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups };
     let selection = match parser.peek() {
         None => return Err(Error::Empty),
-        Some(Word::Fixture) | Some(Word::Number(_)) => Some(parser.selection()?),
+        Some(Word::Fixture | Word::Group | Word::Number(_)) => Some(parser.selection()?),
         _ => None,
     };
     let level = parser.level()?;
@@ -170,8 +188,28 @@ pub fn append(line: &mut String, key: &str) {
 mod tests {
     use super::*;
 
+    fn groups(group: u32) -> Vec<u32> {
+        match group {
+            1 => vec![1, 2, 3],
+            2 => vec![11, 12],
+            _ => vec![],
+        }
+    }
+
+    fn parse(input: &str) -> Result<Command, Error> {
+        super::parse(input, &groups)
+    }
+
     fn ok(input: &str) -> Command {
         parse(input).unwrap_or_else(|error| panic!("{input}: {error}"))
+    }
+
+    #[test]
+    fn groups_select_their_fixtures() {
+        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(0.5) });
+        assert_eq!(ok("Group 1 Thru 2 - 2").selection, Some(vec![1, 3, 11, 12]));
+        assert_eq!(ok("g 2 + Fixture 5").selection, Some(vec![11, 12, 5]));
+        assert_eq!(parse("Group"), Err(Error::ExpectedNumber("Group".into())));
     }
 
     #[test]
@@ -204,7 +242,7 @@ mod tests {
         assert_eq!(parse("Fixture 1 Thru"), Err(Error::ExpectedNumber("Thru".into())));
         assert_eq!(parse("Fixture 1 At 120"), Err(Error::LevelOutOfRange));
         assert_eq!(parse("Fixture 1 At 50 9"), Err(Error::Unexpected("9".into())));
-        assert_eq!(parse("Group 1"), Err(Error::Unexpected("Group".into())));
+        assert_eq!(parse("Cue 1"), Err(Error::Unexpected("Cue".into())));
     }
 
     #[test]

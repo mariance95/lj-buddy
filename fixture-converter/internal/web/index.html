@@ -69,26 +69,61 @@ button.ghost{background:none}
 .tag{font:11px var(--mono);padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
 .tag.cells{color:var(--purple);border-color:#b388ff66}
 .tag.warn{color:var(--amber);border-color:#ffb00066}
-.tree-pane{background:#0e0e0e;border:1px solid var(--line);border-radius:9px;padding:12px 14px;min-width:0;overflow:auto;max-height:620px}
-.tree-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px}
-.tree-head b{font-size:16px}
-.tree-head .grow{flex:1}
-.tree-head button{padding:3px 9px;font-size:12px}
-.tree details{margin-left:14px;border-left:1px solid #262626;padding-left:10px}
-.tree>details{margin-left:0;border-left:none;padding-left:0}
-.tree summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;padding:3px 4px;border-radius:5px;flex-wrap:wrap}
-.tree summary::-webkit-details-marker{display:none}
-.tree summary::before{content:'▸';color:var(--dim);width:10px;flex:none;transition:transform .12s}
-.tree details[open]>summary::before{transform:rotate(90deg)}
-.tree summary:hover{background:#ffffff0a}
-.tree .leaf{margin-left:24px;padding:2px 4px;display:flex;gap:8px;align-items:center;font-size:13px}
-.lvl-mode>summary{font-weight:650;font-size:14px}
-.lvl-module>summary{color:var(--purple);font-weight:600}
-.lvl-group>summary{text-transform:uppercase;letter-spacing:1px;font-size:11.5px;color:var(--dim);font-weight:650}
-.dmx{font:11.5px var(--mono);color:var(--sky);min-width:56px}
-.rng{font:11.5px var(--mono);color:var(--dim);min-width:64px}
+.tree-pane{background:#0e0e0e;border:1px solid var(--line);border-radius:9px;padding:16px 18px;min-width:0;overflow:auto;max-height:680px}
+.fxhead{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px}
+.fxhead .t{flex:1;min-width:200px}
+.fxhead .t b{display:block;font-size:17px;line-height:1.25}
+.fxhead .t .mf{color:var(--dim);font-size:13px}
+.fxhead .facts{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.fact{font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:#cfcfcf}
+.fxhead .src{color:var(--dim);font-size:11.5px;margin-top:6px;font-family:var(--mono);word-break:break-all}
+.tools{display:flex;gap:6px}
+.tools button{padding:4px 10px;font-size:12px}
+.modes{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.modetab{all:unset;cursor:pointer;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:13px;display:flex;gap:8px;align-items:center}
+.modetab:hover{border-color:var(--dim)}
+.modetab.on{border-color:var(--amber);background:#ffb00014}
+.modetab span{color:var(--dim);font:11px var(--mono)}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);font-weight:650;margin:0 0 7px}
+.dmxmap{display:flex;flex-wrap:wrap;gap:3px;margin-bottom:8px}
+.cellbox{all:unset;cursor:pointer;width:26px;height:24px;border-radius:4px;display:grid;place-items:center;font:10px var(--mono);color:#0a0a0a;font-weight:700;position:relative}
+.cellbox.fine{opacity:.55}
+.cellbox.free{background:#1c1c1c;color:#555;cursor:default}
+.cellbox.cell::after{content:'';position:absolute;left:3px;right:3px;bottom:2px;height:2px;border-radius:2px;background:#0a0a0a55}
+.cellbox:hover{outline:2px solid #fff}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);margin-bottom:16px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.module{border:1px solid var(--line);border-radius:10px;margin-bottom:12px;background:#121212;overflow:hidden}
+.module>summary{list-style:none;cursor:pointer;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#171717}
+.module>summary::-webkit-details-marker{display:none}
+.module>summary .k{font-size:10.5px;text-transform:uppercase;letter-spacing:1.2px;color:var(--purple);border:1px solid #b388ff55;border-radius:5px;padding:1px 6px}
+.module>summary b{font-size:14px}
+.module .note{color:var(--dim);font-size:12px;padding:8px 14px 0}
+.group{margin:10px 14px 12px;border-left:3px solid var(--gc);padding-left:12px}
+.group h4{margin:0 0 4px;font-size:11.5px;text-transform:uppercase;letter-spacing:1.2px;color:var(--gc);font-weight:700}
+.ch{border-radius:7px}
+.ch>summary,.ch>.row{list-style:none;display:grid;grid-template-columns:18px 66px minmax(110px,auto) 1fr;gap:8px;align-items:center;padding:5px 6px;border-radius:7px}
+.ch>summary{cursor:pointer}
+.ch>summary::-webkit-details-marker{display:none}
+.ch>summary:hover{background:#ffffff08}
+.ch>summary::before{content:'▸';color:var(--dim);transition:transform .12s}
+.ch[open]>summary::before{transform:rotate(90deg)}
+.ch>.row::before{content:''}
+.ch.flash{background:#ffb0001f;transition:background .8s}
+.ch .addr{font:12px var(--mono);color:var(--sky)}
+.ch .an{font-weight:600}
+.ch .meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
+.badge{font:10.5px var(--mono);padding:1px 6px;border-radius:5px;background:#ffffff0d;color:#bdbdbd;white-space:nowrap}
+.orig{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ranges{margin:2px 0 8px 32px;border-left:1px dashed #2c2c2c;padding-left:12px}
+.rsub{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:8px 0 3px;font-weight:650}
+.rg{display:grid;grid-template-columns:72px 120px 14px 1fr;gap:8px;align-items:center;font-size:12.5px;padding:2px 0}
+.rg .v{font:11.5px var(--mono);color:#bdbdbd}
+.bar{height:6px;border-radius:3px;background:#222;position:relative;overflow:hidden}
+.bar span{position:absolute;top:0;bottom:0;border-radius:3px;background:var(--gc);min-width:2px}
+.sw{width:12px;height:12px;border-radius:3px;border:1px solid #ffffff40}
+.sw.none{border:none}
 .muted{color:var(--dim);font-size:12px}
-.sw{width:11px;height:11px;border-radius:3px;border:1px solid #ffffff40;flex:none}
 .empty-tree{color:var(--dim);padding:20px 0}
 </style>
 </head>
@@ -158,13 +193,13 @@ function accept(list) {
 }
 
 const GROUPS = [
-  ['Intensidad', ['dimmer','shutter']],
-  ['Posición', ['pan','tilt','pan-tilt-speed']],
-  ['Color', ['red','green','blue','white','warm-white','cool-white','amber','uv','lime','cyan','magenta','yellow','cto','color-wheel','color-macro','hue','saturation']],
-  ['Gobo', ['gobo-wheel','gobo-rotation']],
-  ['Haz', ['prism','prism-rotation','iris','frost']],
-  ['Foco', ['focus','zoom']],
-  ['Control', ['effect','effect-speed','lamp','reset','control','generic']],
+  ['Intensidad', '#ffb000', ['dimmer','shutter']],
+  ['Posición', '#5ccbff', ['pan','tilt','pan-tilt-speed']],
+  ['Color', '#ff7ac8', ['red','green','blue','white','warm-white','cool-white','amber','uv','lime','cyan','magenta','yellow','cto','color-wheel','color-macro','hue','saturation']],
+  ['Gobo', '#1fd6ae', ['gobo-wheel','gobo-rotation']],
+  ['Haz', '#b388ff', ['prism','prism-rotation','iris','frost']],
+  ['Foco', '#9bd36b', ['focus','zoom']],
+  ['Control', '#9a9a9a', ['effect','effect-speed','lamp','reset','control','generic']],
 ];
 const ATTR = {
   'dimmer':'Dimmer','shutter':'Shutter / Strobe','pan':'Pan','tilt':'Tilt','pan-tilt-speed':'Velocidad P/T',
@@ -177,7 +212,7 @@ const ATTR = {
 };
 const KIND = {slot:'Slots', spin:'Giro / rotación', index:'Posición', strobe:'Strobe', open:'Abierto', closed:'Cerrado', proportional:'Proporcional', other:'Funciones'};
 const FKIND = {'moving-head':'Cabeza móvil', scanner:'Scanner', led:'LED', strobe:'Strobo', laser:'Láser', effect:'Efecto', dimmer:'Convencional', other:'Otro'};
-let fixtures = [], badItems = [], selected = 0, inspectSeq = 0;
+let fixtures = [], badItems = [], selected = 0, selectedMode = 0, inspectSeq = 0;
 
 async function inspect() {
   const seq = ++inspectSeq;
@@ -227,70 +262,90 @@ function renderList() {
     </button>`;
   }).join('') + (shown.length > max ? `<div class="count">y ${shown.length - max} más: usá la búsqueda.</div>` : '') +
   badItems.map(i => `<div class="fx bad"><span class="n">${esc(i.source.split(/[\\/]/).pop())}</span><span class="m">${esc(i.error)}</span></div>`).join('');
-  document.querySelectorAll('.fx[data-i]').forEach(b => b.onclick = () => { selected = +b.dataset.i; renderList(); renderTree(); });
+  document.querySelectorAll('.fx[data-i]').forEach(b => b.onclick = () => { selected = +b.dataset.i; selectedMode = 0; renderList(); renderTree(); });
 }
 
-const swatch = hex => hex ? `<span class="sw" style="background:${esc(hex)}"></span>` : '';
+const swatch = hex => `<span class="sw${hex ? '' : ' none'}"${hex ? ` style="background:${esc(hex)}"` : ''}></span>`;
+const groupOf = attr => GROUPS.find(([, , attrs]) => attrs.includes(attr)) || GROUPS[GROUPS.length - 1];
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-function rangeLeaf(r) {
+function attrLabel(c) {
+  return (ATTR[c.attribute] || c.attribute) + (c.index ? ` ${c.index}` : '');
+}
+
+function rangeRow(r) {
   const span = r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`;
-  return `<div class="leaf"><span class="rng">${span}</span>${swatch(r.color)}<span>${esc(r.name || '—')}</span></div>`;
+  const left = r.from / 256 * 100, width = (r.to - r.from + 1) / 256 * 100;
+  return `<div class="rg"><span class="v">${span}</span><span class="bar"><span style="left:${left}%;width:${width}%"></span></span>${swatch(r.color)}<span>${esc(r.name || '—')}</span></div>`;
 }
 
-function channelNode(c, open) {
+function channelRow(c) {
   const offs = c.offsets || [];
-  const bits = offs.length > 1 ? ` · ${offs.length * 8} bit` : '';
-  const dmx = offs.length > 1 ? `${offs[0]}+${offs.slice(1).join('+')}` : `${offs[0]}`;
-  const label = ATTR[c.attribute] || c.attribute;
-  const idx = c.index ? ` ${c.index}` : '';
-  const head = `<span class="dmx">DMX ${dmx}</span><span>${esc(label + idx)}</span>` +
-    (c.name && c.name.toLowerCase() !== (label + idx).toLowerCase() ? `<span class="muted">“${esc(c.name)}”</span>` : '') +
-    `<span class="muted">${bits}${c.default ? ` · por defecto ${c.default}` : ''}</span>`;
+  const label = attrLabel(c);
+  const badges = (offs.length > 1 ? `<span class="badge">${offs.length * 8} bit · fino en ${offs.slice(1).join(', ')}</span>` : '') +
+    (c.default ? `<span class="badge">inicio ${c.default}</span>` : '');
+  const orig = c.name && c.name.toLowerCase() !== label.toLowerCase() ? `<span class="orig" title="Nombre en el archivo">${esc(c.name)}</span>` : '';
+  const head = `<span class="addr">DMX ${offs[0]}</span><span class="an">${esc(label)}</span><span class="meta">${badges}${orig}</span>`;
   const ranges = c.ranges || [];
-  if (!ranges.length) return `<div class="leaf" style="margin-left:14px">${head}</div>`;
+  const id = `ch-${offs[0]}`;
+  if (!ranges.length) return `<div class="ch" id="${id}"><div class="row">${head}</div></div>`;
   const kinds = [...new Set(ranges.map(r => r.kind))];
-  let inner;
-  if (kinds.length > 1) {
-    inner = kinds.map(k => {
-      const rs = ranges.filter(r => r.kind === k);
-      return `<details><summary>${esc(KIND[k] || k)} <span class="muted">${rs.length}</span></summary>${rs.map(rangeLeaf).join('')}</details>`;
-    }).join('');
-  } else {
-    inner = ranges.map(rangeLeaf).join('');
-  }
-  return `<details${open ? ' open' : ''}><summary>${head}<span class="muted">· ${ranges.length} rango${ranges.length === 1 ? '' : 's'}</span></summary>${inner}</details>`;
+  const body = kinds.length > 1
+    ? kinds.map(k => `<div class="rsub">${esc(KIND[k] || k)}</div>` + ranges.filter(r => r.kind === k).map(rangeRow).join('')).join('')
+    : ranges.map(rangeRow).join('');
+  return `<details class="ch" id="${id}"><summary>${head.replace('</span><span class="meta">', `</span><span class="meta"><span class="badge">${plural(ranges.length, 'rango', 'rangos')}</span>`)}</summary><div class="ranges">${body}</div></details>`;
 }
 
 function groupsOf(chs) {
-  return GROUPS.map(([name, attrs]) => [name, chs.filter(c => attrs.includes(c.attribute))])
-    .concat([['Otros', chs.filter(c => !GROUPS.some(([, a]) => a.includes(c.attribute)))]])
+  return GROUPS.map(g => [g, chs.filter(c => groupOf(c.attribute) === g)])
     .filter(([, cs]) => cs.length)
-    .map(([name, cs]) => `<details class="lvl-group" open><summary>${esc(name)} <span class="muted">${cs.length}</span></summary>${cs.map(c => channelNode(c, false)).join('')}</details>`)
+    .map(([[name, color], cs]) => `<div class="group" style="--gc:${color}"><h4>${esc(name)}</h4>${cs.map(channelRow).join('')}</div>`)
     .join('');
 }
 
-function cellSignature(chs) {
-  const base = Math.min(...chs.map(c => c.offsets[0]));
-  return chs.map(c => `${c.attribute}/${c.offsets.map(o => o - base).join(',')}`).join(';');
-}
-
-function modulesOf(m) {
-  const main = m.channels.filter(c => !c.cell);
+function cellRuns(m) {
   const byCell = new Map();
   for (const c of m.channels) if (c.cell) { if (!byCell.has(c.cell)) byCell.set(c.cell, []); byCell.get(c.cell).push(c); }
-  if (!byCell.size) return groupsOf(m.channels);
-  let html = main.length ? `<details class="lvl-module" open><summary>Módulo principal <span class="muted">${main.length} canales</span></summary>${groupsOf(main)}</details>` : '';
   const runs = [];
   for (const [cell, chs] of [...byCell.entries()].sort((a, b) => a[0] - b[0])) {
-    const sig = cellSignature(chs), last = runs[runs.length - 1];
-    if (last && last.sig === sig && cell === last.to + 1) { last.to = cell; last.starts.push(Math.min(...chs.map(c => c.offsets[0]))); }
-    else runs.push({sig, from: cell, to: cell, chs, starts: [Math.min(...chs.map(c => c.offsets[0]))]});
+    const base = Math.min(...chs.map(c => c.offsets[0]));
+    const sig = chs.map(c => `${c.attribute}/${c.offsets.map(o => o - base).join(',')}`).join(';');
+    const last = runs[runs.length - 1];
+    if (last && last.sig === sig && cell === last.to + 1) { last.to = cell; last.starts.push(base); }
+    else runs.push({sig, from: cell, to: cell, chs, starts: [base]});
   }
+  return runs;
+}
+
+function dmxMap(m) {
+  const size = Math.max(0, ...m.channels.flatMap(c => c.offsets));
+  const slots = Array(size + 1).fill(null);
+  for (const c of m.channels) c.offsets.forEach((o, i) => { if (!slots[o]) slots[o] = {c, fine: i > 0}; });
+  let html = '';
+  for (let o = 1; o <= size; o++) {
+    const s = slots[o];
+    if (!s) { html += `<span class="cellbox free" title="DMX ${o}: sin uso">${o}</span>`; continue; }
+    const [, color] = groupOf(s.c.attribute);
+    const tip = `DMX ${o}: ${attrLabel(s.c)}${s.fine ? ' (fino)' : ''}${s.c.cell ? ` · celda ${s.c.cell}` : ''}`;
+    html += `<button class="cellbox${s.fine ? ' fine' : ''}${s.c.cell ? ' cell' : ''}" style="background:${color}" title="${esc(tip)}" data-go="${s.c.offsets[0]}">${o}</button>`;
+  }
+  const used = GROUPS.filter(g => m.channels.some(c => groupOf(c.attribute) === g));
+  return `<div class="label">Mapa DMX · ${plural(size, 'canal', 'canales')}</div><div class="dmxmap">${html}</div>
+    <div class="legend">${used.map(([n, col]) => `<span><i style="background:${col}"></i>${esc(n)}</span>`).join('')}
+    <span>atenuado = byte fino</span>${m.channels.some(c => c.cell) ? '<span>con raya = celda</span>' : ''}</div>`;
+}
+
+function modeBody(m) {
+  const main = m.channels.filter(c => !c.cell);
+  const runs = cellRuns(m);
+  if (!runs.length) return `<div class="label">Canales por grupo</div><div class="module" style="padding-top:2px">${groupsOf(main)}</div>`;
+  let html = '<div class="label">Módulos</div>';
+  if (main.length) html += `<details class="module" open><summary><span class="k">Módulo</span><b>Principal</b><span class="muted">${plural(main.length, 'canal', 'canales')}</span></summary>${groupsOf(main)}</details>`;
   for (const r of runs) {
     const n = r.to - r.from + 1;
-    const title = n > 1 ? `Celdas ${r.from}–${r.to}` : `Celda ${r.from}`;
-    const note = n > 1 ? `<div class="leaf muted">Todas iguales; se muestra la celda ${r.from}. Empiezan en DMX ${r.starts.slice(0, 24).join(', ')}${r.starts.length > 24 ? '…' : ''}</div>` : '';
-    html += `<details class="lvl-module"${runs.length === 1 ? ' open' : ''}><summary>${title} <span class="muted">${n > 1 ? `${n} × ` : ''}${r.chs.length} canal${r.chs.length === 1 ? '' : 'es'}</span></summary>${note}${groupsOf(r.chs)}</details>`;
+    const title = n > 1 ? `Celdas ${r.from} a ${r.to}` : `Celda ${r.from}`;
+    const note = n > 1 ? `<div class="note">Las ${n} celdas son iguales: se muestra la celda ${r.from}. Cada una empieza en DMX ${r.starts.slice(0, 32).join(', ')}${r.starts.length > 32 ? '…' : ''}.</div>` : '';
+    html += `<details class="module"${runs.length === 1 && !main.length ? ' open' : ''}><summary><span class="k">${n > 1 ? `${n} celdas` : 'Celda'}</span><b>${title}</b><span class="muted">${plural(r.chs.length, 'canal', 'canales')} cada una</span></summary>${note}${groupsOf(r.chs)}</details>`;
   }
   return html;
 }
@@ -303,17 +358,29 @@ function renderTree() {
     return;
   }
   const fx = f.fixture;
-  const facts = [FKIND[fx.kind], fx.beamAngle ? `${fx.beamAngle}°` : '', fx.weightKg ? `${fx.weightKg} kg` : ''].filter(Boolean).join(' · ');
-  $('treeHead').innerHTML = `<b>${esc(fullName(f))}</b><span class="muted">${esc(facts)}</span><span class="grow"></span>
-    <button class="ghost" id="expand">Expandir todo</button><button class="ghost" id="collapse">Contraer todo</button>
-    <div class="muted" style="flex-basis:100%">Desde: ${esc(f.sources.join(', '))}</div>`;
-  $('tree').innerHTML = fx.modes.map((m, i) => {
-    const cells = cellsOf(m);
-    const fp = Math.max(0, ...m.channels.flatMap(c => c.offsets));
-    return `<details class="lvl-mode"${i === 0 ? ' open' : ''}><summary>Modo: ${esc(m.name)} <span class="muted">${fp} canales DMX${cells ? ` · ${cells} celdas` : ''}</span></summary>${modulesOf(m)}</details>`;
-  }).join('');
+  selectedMode = Math.min(selectedMode, fx.modes.length - 1);
+  const facts = [FKIND[fx.kind], fx.beamAngle ? `Haz ${fx.beamAngle}°` : '', fx.weightKg ? `${fx.weightKg} kg` : '',
+    fx.panDegrees ? `Pan ${fx.panDegrees}°` : '', fx.tiltDegrees ? `Tilt ${fx.tiltDegrees}°` : '', plural(fx.modes.length, 'modo', 'modos')].filter(Boolean);
+  $('treeHead').innerHTML = `<div class="fxhead"><div class="t"><b>${esc(fx.name)}</b><span class="mf">${esc(fx.manufacturer || '')}</span>
+      <div class="facts">${facts.map(x => `<span class="fact">${esc(x)}</span>`).join('')}</div>
+      <div class="src">${esc(f.sources.join(' · '))}</div></div>
+    <div class="tools"><button class="ghost" id="expand">Abrir todo</button><button class="ghost" id="collapse">Cerrar todo</button></div></div>
+    <div class="label">Modos</div>
+    <div class="modes">${fx.modes.map((m, i) => `<button class="modetab${i === selectedMode ? ' on' : ''}" data-m="${i}">${esc(m.name)}<span>${Math.max(0, ...m.channels.flatMap(c => c.offsets))} ch</span></button>`).join('')}</div>`;
+  const m = fx.modes[selectedMode];
+  $('tree').innerHTML = dmxMap(m) + modeBody(m);
+  document.querySelectorAll('.modetab').forEach(b => b.onclick = () => { selectedMode = +b.dataset.m; renderTree(); });
   $('expand').onclick = () => $('tree').querySelectorAll('details').forEach(d => d.open = true);
   $('collapse').onclick = () => $('tree').querySelectorAll('details').forEach(d => d.open = false);
+  $('tree').querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
+    const el = document.getElementById('ch-' + b.dataset.go);
+    if (!el) return;
+    let p = el.parentElement;
+    while (p && p !== $('tree')) { if (p.tagName === 'DETAILS') p.open = true; p = p.parentElement; }
+    if (el.tagName === 'DETAILS') el.open = true;
+    el.scrollIntoView({behavior: 'smooth', block: 'center'});
+    el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 900);
+  });
 }
 
 function render() {

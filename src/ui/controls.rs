@@ -107,6 +107,7 @@ const SWATCHES: [[u8; 3]; 12] = [
     [255, 0, 255],
     [255, 0, 100],
 ];
+const BODY_HEIGHT: f32 = 280.0;
 const COMMANDS: [(&str, f32); 4] = [("Idle", 0.0), ("Lamp On", 0.2), ("Lamp Off", 0.4), ("Reset", 0.8)];
 
 impl Wheel {
@@ -403,31 +404,7 @@ impl Console {
                     self.message = Ok(format!("{} {}", kind.name(), kind.slots()[index]));
                 }
             }
-            Element::Picker => {
-                let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && Channel::Red.applies(f.kind)).map_or(Color32::WHITE, |f| f.colour.rgb);
-                let side = (extent - 50.0).clamp(100.0, 260.0);
-                ui.allocate_ui_with_layout(vec2(side + 44.0, extent), Layout::top_down(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    ui.horizontal(|ui| {
-                        let picked = super::pools::colour_field_sized(ui, colour, side);
-                        if picked != colour && selected {
-                            self.set_colour(picked);
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.set_max_width(side + 40.0);
-                        for (index, [r, g, b]) in SWATCHES.iter().enumerate() {
-                            let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch colour {}", index + 1)));
-                            let swatch = Color32::from_rgb(*r, *g, *b);
-                            ui.painter().rect(rect, 4.0, swatch, Stroke::new(1.0, if swatch == colour { ACCENT } else { LINE }), StrokeKind::Inside);
-                            if response.clicked() && selected {
-                                self.set_colour(swatch);
-                            }
-                        }
-                    });
-                });
-            }
+            Element::Picker => self.colour_picker_body(ui, extent),
             Element::Commands => {
                 let current = self.show.selected_value(Channel::Control);
                 let size = if vertical { vec2(extent, 44.0) } else { vec2(110.0, 44.0) };
@@ -445,54 +422,122 @@ impl Console {
         }
     }
 
-    fn feature_body(&mut self, ui: &mut Ui, feature: Feature, vertical: bool) {
-        let room = ui.available_size();
-        if self.show.selection.is_empty() {
-            ui.label(RichText::new("Select fixtures to use these controls").color(DIM));
+    fn colour_picker_body(&mut self, ui: &mut Ui, side: f32) {
+        let selected = !self.show.selection.is_empty();
+        let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && Channel::Red.applies(f.kind)).map_or(Color32::WHITE, |f| f.colour.rgb);
+        ui.allocate_ui_with_layout(vec2(side + 44.0, side + 70.0), Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.horizontal(|ui| {
+                let picked = super::pools::colour_field_sized(ui, colour, side);
+                if picked != colour && selected {
+                    self.set_colour(picked);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(side + 40.0);
+                for (index, [r, g, b]) in SWATCHES.iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch colour {}", index + 1)));
+                    let swatch = Color32::from_rgb(*r, *g, *b);
+                    ui.painter().rect(rect, 4.0, swatch, Stroke::new(1.0, if swatch == colour { ACCENT } else { LINE }), StrokeKind::Inside);
+                    if response.clicked() && selected {
+                        self.set_colour(swatch);
+                    }
+                }
+            });
+        });
+    }
+
+    fn feature_channels(&self) -> Vec<Channel> {
+        let picked: Vec<&crate::show::Fixture> = self.show.fixtures.iter().filter(|f| self.show.is_selected(f.id)).collect();
+        let fixtures = if picked.is_empty() { self.show.fixtures.iter().collect() } else { picked };
+        let mut channels: Vec<Channel> = fixtures.iter().flat_map(|f| f.kind.channels().iter().copied()).collect();
+        channels.sort();
+        channels.dedup();
+        channels
+    }
+
+    fn elements_for(&self, feature: Feature) -> Vec<Element> {
+        let channels = self.feature_channels();
+        feature
+            .elements()
+            .iter()
+            .copied()
+            .filter(|element| match element {
+                Element::Fader(channel, _) => channels.contains(channel),
+                Element::Pad => channels.contains(&Channel::Pan),
+                Element::Picker => channels.contains(&Channel::Red),
+                Element::Wheel(wheel) => channels.contains(&wheel.channel()),
+                Element::Commands => channels.contains(&Channel::Control),
+            })
+            .collect()
+    }
+
+    fn feature_body(&mut self, ui: &mut Ui, feature: Feature) {
+        let elements = self.elements_for(feature);
+        if elements.is_empty() {
+            ui.label(RichText::new("No fixture has these attributes").color(DIM));
+            return;
         }
-        let layout = if vertical { Layout::top_down(egui::Align::Min) } else { Layout::left_to_right(egui::Align::Min) };
-        ui.with_layout(layout, |ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let extent = if vertical { room.x } else { room.y - 4.0 };
-            for element in feature.elements() {
+            for element in elements {
                 let extent = match element {
-                    Element::Wheel(_) | Element::Pad if vertical => extent.min(260.0),
-                    _ => extent,
+                    Element::Picker => 210.0,
+                    _ => BODY_HEIGHT,
                 };
-                self.element(ui, *element, vertical, extent.max(60.0));
+                self.element(ui, element, false, extent);
             }
         });
     }
 
-    fn feature_tab(&self, ui: &mut Ui, feature: Feature, on: bool, size: Vec2, label: String) -> bool {
+    fn feature_button(&self, ui: &mut Ui, feature: Feature, size: Vec2, label: String) -> bool {
+        let on = self.controls_open == Some(feature);
         let (fill, ink) = if on { (ACCENT, BG) } else { (PANEL2, TEXT) };
-        let response = ui.add(egui::Button::new(RichText::new(feature.name()).size(13.0).strong().color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(size));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+        let stroke = Stroke::new(1.0, if response.hovered() { ACCENT } else { LINE });
+        ui.painter().rect(rect, 6.0, if response.is_pointer_button_down_on() && !on { PANEL3 } else { fill }, stroke, StrokeKind::Inside);
+        ui.painter().with_clip_rect(rect).text(rect.center(), Align2::CENTER_CENTER, feature.name(), FontId::proportional(14.0), ink);
         response.clicked()
     }
 
-    pub(super) fn controls_bar(&mut self, ui: &mut Ui) {
-        let width = ui.available_width();
-        ui.label(RichText::new("ATTR").monospace().size(10.0).color(DIM));
-        for feature in Feature::ALL {
-            let on = self.controls_open == Some(feature);
-            if self.feature_tab(ui, feature, on, vec2(width, 46.0), format!("Bar {}", feature.name())) {
-                self.controls_open = if on { None } else { Some(feature) };
-                if self.controls_open.is_some() {
-                    self.programmer_open = false;
-                    self.pages_open = false;
-                    self.open_effects(false);
-                }
-            }
+    fn toggle_feature(&mut self, feature: Feature) {
+        self.controls_open = if self.controls_open == Some(feature) { None } else { Some(feature) };
+        if self.controls_open.is_some() {
+            self.programmer_open = false;
+            self.pages_open = false;
+            self.open_effects(false);
         }
+    }
+
+    pub(super) fn attributes_list(&mut self, ctx: &egui::Context) {
+        if !self.attributes_open {
+            self.attributes_rect = Rect::NOTHING;
+            return;
+        }
+        let anchor = self.attributes_button;
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8).inner_margin(egui::Margin::same(8));
+        let shown = egui::Area::new(egui::Id::unique("attributes-list")).pivot(Align2::RIGHT_TOP).fixed_pos(pos2(anchor.left() - 6.0, anchor.top())).show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for feature in Feature::ALL {
+                    if self.feature_button(ui, feature, vec2(110.0, 46.0), format!("Attribute {}", feature.name())) {
+                        self.toggle_feature(feature);
+                    }
+                }
+            });
+        });
+        self.attributes_rect = shown.response.rect;
     }
 
     pub(super) fn controls_drawer(&mut self, ctx: &egui::Context) {
         let Some(feature) = self.controls_open else { return };
         let anchor = self.command_button;
         let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8).inner_margin(egui::Margin::same(12));
-        let pivot = pos2(anchor.left() - 6.0, self.drawer_bottom(anchor));
-        let shown = Self::drawer_area(ctx, "controls-drawer", pivot).show(ctx, |ui| {
+        let left = if self.attributes_rect.is_positive() { self.attributes_rect.left() } else { anchor.left() };
+        let pivot = pos2(left - 6.0, self.drawer_bottom(anchor));
+        let shown = Self::drawer_area(ctx, &format!("controls-{}", feature.name()), pivot).show(ctx, |ui| {
             super::unclip(ui);
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -504,56 +549,42 @@ impl Console {
                         }
                     });
                 });
-                ui.allocate_ui_with_layout(vec2(ui.available_width().max(300.0), 300.0), Layout::left_to_right(egui::Align::Min), |ui| {
-                    ui.set_min_height(300.0);
-                    self.feature_body(ui, feature, false);
-                });
+                if self.show.selection.is_empty() {
+                    ui.label(RichText::new("Select fixtures to use these controls").color(DIM));
+                }
+                self.feature_body(ui, feature);
             });
         });
         Self::fit_drawer(ctx, &shown.response, pivot);
     }
 
-    pub(super) fn controls_window(&mut self, ui: &mut Ui, index: usize, option: u16) {
+    pub(super) fn controls_window(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
-        let vertical = area.height() > area.width();
-        let open = Feature::ALL.get((option as usize).wrapping_sub(1)).copied();
-        let mut toggled = None;
-        let body = |this: &mut Self, ui: &mut Ui| {
-            if let Some(feature) = open {
-                egui::ScrollArea::both().id_salt(("controls", index)).auto_shrink([false, false]).show(ui, |ui| this.feature_body(ui, feature, vertical));
-            } else {
-                ui.label(RichText::new("Tap an attribute to open its controls").color(DIM));
-            }
-        };
-        if vertical {
-            ui.horizontal_wrapped(|ui| {
-                for (position, feature) in Feature::ALL.into_iter().enumerate() {
-                    if self.feature_tab(ui, feature, open == Some(feature), vec2(84.0, 40.0), format!("Window {}", feature.name())) {
-                        toggled = Some(position);
-                    }
-                }
-            });
-            ui.separator();
-            body(self, ui);
+        let vertical = area.height() >= area.width();
+        let count = Feature::ALL.len() as f32;
+        let gap = 4.0;
+        let size = if vertical {
+            vec2(area.width(), ((area.height() - gap * (count - 1.0)) / count).max(24.0))
         } else {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (position, feature) in Feature::ALL.into_iter().enumerate() {
-                        if self.feature_tab(ui, feature, open == Some(feature), vec2(90.0, ((area.height() - 24.0) / 7.0).clamp(26.0, 46.0)), format!("Window {}", feature.name())) {
-                            toggled = Some(position);
-                        }
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| body(self, ui));
-            });
-        }
-        if let Some(position) = toggled {
-            let value = if option as usize == position + 1 { 0 } else { position as u16 + 1 };
-            if let Some(panel) = self.screens[self.current].panels.get_mut(index) {
-                panel.option = value;
+            vec2(((area.width() - gap * (count - 1.0)) / count).max(40.0), area.height())
+        };
+        let layout = if vertical { Layout::top_down(egui::Align::Min) } else { Layout::left_to_right(egui::Align::Min) };
+        ui.with_layout(layout, |ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            for feature in Feature::ALL {
+                if self.feature_button(ui, feature, size, format!("Window {}", feature.name())) {
+                    self.toggle_feature(feature);
+                }
             }
+        });
+    }
+
+    pub(super) fn colour_picker_window(&mut self, ui: &mut Ui) {
+        let room = ui.available_size();
+        let side = (room.y - 80.0).min(room.x - 50.0).max(80.0);
+        if self.show.selection.is_empty() {
+            ui.label(RichText::new("Select fixtures to pick their colour").color(DIM));
         }
+        self.colour_picker_body(ui, side);
     }
 }

@@ -123,10 +123,12 @@ pub enum Attribute {
     Beam,
     Focus,
     Control,
+    Shapers,
+    Video,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 8] = [
+    pub const ALL: [Attribute; 10] = [
         Attribute::All,
         Attribute::Dimmer,
         Attribute::Position,
@@ -135,6 +137,8 @@ impl Attribute {
         Attribute::Beam,
         Attribute::Focus,
         Attribute::Control,
+        Attribute::Shapers,
+        Attribute::Video,
     ];
 
     pub fn index(self) -> u8 {
@@ -155,6 +159,8 @@ impl Attribute {
             Attribute::Beam => "Beam",
             Attribute::Focus => "Focus",
             Attribute::Control => "Control",
+            Attribute::Shapers => "Shapers",
+            Attribute::Video => "Video",
         }
     }
 
@@ -168,6 +174,8 @@ impl Attribute {
             Attribute::Beam => Color32::from_rgb(222, 108, 48),
             Attribute::Focus => Color32::from_rgb(120, 96, 210),
             Attribute::Control => Color32::from_rgb(110, 110, 120),
+            Attribute::Shapers => Color32::from_rgb(40, 170, 170),
+            Attribute::Video => Color32::from_rgb(170, 60, 60),
         }
     }
 }
@@ -1064,7 +1072,7 @@ impl Show {
             return false;
         }
         effect.id = slot;
-        effect.name = format!("Effect {slot}");
+        effect.name = self.effect(slot).map_or_else(|| format!("Effect {slot}"), |e| e.name.clone());
         self.effects.retain(|e| e.id != slot);
         effect.run = None;
         if from == DRAFT {
@@ -1072,6 +1080,26 @@ impl Show {
         }
         self.effects.push(effect);
         self.effects.sort_by_key(|e| e.id);
+        true
+    }
+
+    pub fn merge_effect(&mut self, from: u32, slot: u32) -> bool {
+        let Some(source) = self.effect(from).cloned() else { return false };
+        let Some(target) = self.effects.iter_mut().find(|e| e.id == slot) else { return self.store_effect(from, slot) };
+        for layer in source.layers {
+            match target.layers.iter_mut().find(|l| l.target == layer.target) {
+                Some(existing) => *existing = layer,
+                None => target.layers.push(layer),
+            }
+        }
+        for fixture in source.fixtures {
+            if !target.fixtures.contains(&fixture) {
+                target.fixtures.push(fixture);
+            }
+        }
+        if from == DRAFT {
+            self.discard_draft();
+        }
         true
     }
 
@@ -1230,7 +1258,7 @@ impl Show {
                     }
                     let level = effect.level(layer, index, count, now);
                     let params = layer.params(index, count);
-                    let degrees = layer.position(&params, now - run.started, effect.rate);
+                    let degrees = effect.degrees(layer, &params, index, now);
                     match layer.target {
                         Target::Position => {
                             let (x, y) = layer.point(&params, degrees, &self.forms);

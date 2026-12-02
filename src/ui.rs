@@ -224,6 +224,10 @@ pub struct Console {
     remote: remote::Remote,
     device: screens::Device,
     controls_open: Option<controls::Feature>,
+    effect_store_choice: Option<u32>,
+    attributes_open: bool,
+    attributes_button: Rect,
+    attributes_rect: Rect,
 }
 
 impl Console {
@@ -344,6 +348,10 @@ impl Console {
             remote: remote::Remote::default(),
             device: screens::Device::Console,
             controls_open: None,
+            effect_store_choice: None,
+            attributes_open: false,
+            attributes_button: Rect::NOTHING,
+            attributes_rect: Rect::NOTHING,
         }
     }
 
@@ -385,6 +393,7 @@ impl Console {
             || self.confirm_new
             || self.exec_editor.is_some()
             || self.store_choice.is_some()
+            || self.effect_store_choice.is_some()
             || self.attribute_picker
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
@@ -646,13 +655,22 @@ impl Console {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
+        let attributes = small_toggle(ui, "<< Attributes", self.attributes_open, width, ACCENT);
+        attributes.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Attributes"));
+        self.attributes_button = attributes.rect;
+        if attributes.clicked() {
+            self.attributes_open = !self.attributes_open;
+            if !self.attributes_open {
+                self.controls_open = None;
+            }
+        }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            let wheels = main_button(ui, "Wheels", self.wheels_open, width);
+            let wheels = main_button(ui, "Wheels", self.wheels_open, width, ACCENT);
             self.wheels_button = wheels.rect;
             if wheels.clicked() {
                 self.wheels_open = !self.wheels_open;
             }
-            let command = main_button(ui, "Command", self.programmer_open, width);
+            let command = main_button(ui, "Command", self.programmer_open, width, ACCENT);
             if command.clicked() {
                 self.programmer_open = !self.programmer_open;
                 if self.programmer_open {
@@ -663,7 +681,8 @@ impl Console {
             }
             self.command_button = command.rect;
             let running = self.show.effects.iter().filter(|e| e.running()).count();
-            let effects = small_toggle(ui, "Effects", self.effects_open, width, GREEN);
+            let effects = main_button(ui, "FX", self.effects_open, width, crate::theme::PINK);
+            effects.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Effects"));
             self.effects_button = effects.rect;
             if running > 0 {
                 let dot = egui::Rect::from_center_size(effects.rect.right_top() + vec2(-12.0, 12.0), vec2(18.0, 18.0));
@@ -893,7 +912,8 @@ impl Console {
             ui.set_clip_rect(content);
             match view {
                 View::Clock => self.clock(ui, panel.option),
-                View::Controls => self.controls_window(ui, index, panel.option),
+                View::Controls => self.controls_window(ui),
+                View::ColourPicker => self.colour_picker_window(ui),
                 View::Stage => self.stage(ui),
                 View::Stage3d => self.stage3d(ui),
                 View::Programmer => self.programmer(ui),
@@ -1060,10 +1080,10 @@ fn steady<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     result
 }
 
-fn main_button(ui: &mut Ui, text: &str, open: bool, width: f32) -> Response {
+fn main_button(ui: &mut Ui, text: &str, open: bool, width: f32, fill: Color32) -> Response {
     let size = if width < 100.0 { 13.0 } else { 15.0 };
     let stroke = if open { Stroke::new(3.0, TEXT) } else { Stroke::NONE };
-    ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(BG)).fill(ACCENT).stroke(stroke).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 60.0)))
+    ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(BG)).fill(fill).stroke(stroke).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 60.0)))
 }
 
 fn small_toggle(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
@@ -1112,9 +1132,6 @@ impl eframe::App for Console {
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
         let narrow = ui.available_width() < 600.0;
-        if !narrow {
-            egui::Panel::right("attributes").exact_size(84.0).frame(gap).show(ui, |ui| self.controls_bar(ui));
-        }
         egui::Panel::right("sidebar").exact_size(if narrow { 84.0 } else { 110.0 }).frame(gap).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().frame(gap).show(ui, |ui| match (self.setup_open, self.main) {
             (true, _) => self.setup(ui),
@@ -1125,6 +1142,7 @@ impl eframe::App for Console {
         self.menu(&ctx);
         self.wheels_drawer(&ctx);
         self.command_drawer(&ctx);
+        self.attributes_list(&ctx);
         self.controls_drawer(&ctx);
         self.effects_drawer(&ctx);
         self.pages_drawer(&ctx);
@@ -1140,6 +1158,7 @@ impl eframe::App for Console {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.store_choice_dialog(&ctx);
+        self.effect_overwrite_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
         self.adapter_dialog(&ctx);
@@ -1272,12 +1291,12 @@ mod screen_tests {
     }
 
     fn layout(harness: &mut Harness<'_, Console>) {
-        open(harness, (0, 0), "Pools", "Dimmer");
-        open(harness, (0, 2), "Pools", "Colour");
+        open(harness, (0, 0), "Presets", "Dimmer");
+        open(harness, (0, 2), "Presets", "Colour");
         open(harness, (8, 0), "Sheets", "Fixture sheet");
-        open(harness, (0, 4), "Views", "Stage view");
+        open(harness, (0, 4), "Others", "Stage view");
         open(harness, (8, 4), "Pools", "Effects");
-        open(harness, (8, 6), "Pools", "Position");
+        open(harness, (8, 6), "Presets", "Position");
     }
 
     #[test]
@@ -1318,8 +1337,7 @@ mod screen_tests {
         let pos = cell(&harness, 7, 3);
         click(&mut harness, pos);
         assert!(harness.state().show.pool(Attribute::Colour).presets.contains_key(&15));
-        assert!(harness.state().entry.as_ref().is_some_and(|e| !e.keyboard), "storing asks for a name with the keyboard folded");
-        tap(&mut harness, "Close");
+        assert!(harness.state().entry.is_none(), "storing does not ask for a name");
         assert_eq!(harness.state().show.pool(Attribute::Colour).presets[&15].name, "Colour 15");
 
         let pos = cell(&harness, 1, 0);
@@ -1457,7 +1475,7 @@ mod screen_tests {
     #[test]
     fn function_keys_work_on_presets() {
         let mut harness = harness();
-        open(&mut harness, (0, 0), "Pools", "Colour");
+        open(&mut harness, (0, 0), "Presets", "Colour");
         tap(&mut harness, "Command");
         let preset = |harness: &Harness<'_, Console>, n: u16| harness.state().show.pool(Attribute::Colour).presets.get(&n).map(|p| p.name.clone());
 
@@ -1467,8 +1485,8 @@ mod screen_tests {
         let pos = cell(&harness, 5, 0);
         click(&mut harness, pos);
         assert_eq!(harness.state().function, None);
-        type_in(&mut harness, "flash");
-        assert_eq!(preset(&harness, 5).as_deref(), Some("Flash"));
+        assert!(harness.state().entry.is_none(), "storing does not ask for a name");
+        assert!(preset(&harness, 5).is_some());
 
         tap(&mut harness, "Copy");
         let (from, to) = (cell(&harness, 1, 0), cell(&harness, 3, 1));
@@ -1559,7 +1577,7 @@ mod screen_tests {
     fn effects_drawer_builds_stores_and_runs_effects() {
         let mut harness = harness();
         open(&mut harness, (0, 0), "Pools", "Effects");
-        open(&mut harness, (0, 4), "Views", "Stage view");
+        open(&mut harness, (0, 4), "Others", "Stage view");
         harness.state_mut().show.select(&[1, 2, 3, 4, 5, 6, 7, 8]);
         tap(&mut harness, "Command");
         tap(&mut harness, "Effects");
@@ -1674,10 +1692,12 @@ mod screen_tests {
         tap(&mut harness, "Command");
         tap(&mut harness, "Store");
         tap(&mut harness, "Effect 3");
-        tap(&mut harness, "Close");
         assert_eq!(harness.state().show.effect(3).unwrap().name, "Effect 3");
         assert!(harness.state().show.effect(DRAFT).is_none());
         harness.state_mut().show.selection.clear();
+        tap(&mut harness, "Effect 3");
+        assert_eq!(harness.state().show.selection, (1..=8).collect::<Vec<_>>(), "a selective effect selects its fixtures first");
+        harness.run_steps(3);
         tap(&mut harness, "Effect 3");
         assert_eq!(harness.state().show.effect(3).unwrap().run.as_ref().unwrap().fixtures, (1..=8).collect::<Vec<_>>());
         save(&mut harness, "23-effect-running");
@@ -1787,7 +1807,7 @@ mod screen_tests {
     #[test]
     fn three_d_view() {
         let mut harness = harness();
-        open(&mut harness, (0, 0), "Views", "3D view");
+        open(&mut harness, (0, 0), "Others", "3D view");
         harness.state_mut().show.select(&[1, 2]);
         tap(&mut harness, "Gobo");
         tap(&mut harness, "Narrow beam");
@@ -1980,7 +2000,7 @@ mod screen_tests {
     #[test]
     fn stage_views_are_edited_on_a_grid() {
         let mut harness = harness();
-        open(&mut harness, (0, 0), "Views", "Stage view");
+        open(&mut harness, (0, 0), "Others", "Stage view");
         tap(&mut harness, "Edit");
         assert!(harness.state().stage_edit);
         let stage = harness.get_by_label("Stage").rect();
@@ -2042,7 +2062,7 @@ mod screen_tests {
 
         tap(&mut harness, "Effects");
         tap(&mut harness, "Wheels");
-        open(&mut harness, (8, 0), "Views", "3D view");
+        open(&mut harness, (8, 0), "Others", "3D view");
         tap(&mut harness, "Pan");
         let view = harness.get_by_label("3D view").rect().center();
         let target = harness.state().view3d.target;
@@ -2139,7 +2159,7 @@ mod screen_tests {
         open(&mut harness, (0, 0), "Sheets", "Preset sheet");
         open(&mut harness, (8, 0), "Sheets", "Effects sheet");
         open(&mut harness, (0, 4), "Pools", "Views");
-        open(&mut harness, (8, 4), "Views", "Stage view");
+        open(&mut harness, (8, 4), "Others", "Stage view");
         assert!(harness.query_by_label("No All presets stored").is_some());
         tap(&mut harness, "Preset sheet option");
         assert_eq!(harness.state().screens[0].panels[0].option, 1);
@@ -2159,7 +2179,6 @@ mod screen_tests {
         tap(&mut harness, "Store");
         let pos = cell(&harness, 5, 4);
         click(&mut harness, pos);
-        tap(&mut harness, "Close");
         let view = harness.state().show.views[&5].clone();
         assert_eq!((view.name.as_str(), view.fixtures.len(), view.camera.zoom), ("View 5", 2, 1.25));
         assert_eq!(harness.state().current_view, Some(5));
@@ -2176,7 +2195,7 @@ mod screen_tests {
     #[test]
     fn pages_switch_screens() {
         let mut harness = harness();
-        open(&mut harness, (0, 0), "Pools", "Dimmer");
+        open(&mut harness, (0, 0), "Presets", "Dimmer");
         tap(&mut harness, "Pages");
         assert!(harness.state().pages_open);
         save(&mut harness, "25-pages");
@@ -2237,7 +2256,7 @@ mod screen_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Gig.buddy");
         let mut harness = harness();
-        open(&mut harness, (0, 0), "Pools", "Colour");
+        open(&mut harness, (0, 0), "Presets", "Colour");
         harness.state_mut().show.select(&[1]);
         harness.state_mut().show.new_draft(crate::effects::Target::Channel(crate::effects::Channel::Dimmer));
         harness.state_mut().show.store_effect(DRAFT, 4);
@@ -2491,7 +2510,7 @@ mod screen_tests {
         tap(&mut harness, "Edit phone layout");
         assert_eq!(harness.state().device, crate::screens::Device::Phone);
         assert!(harness.state().screens[0].panels.is_empty());
-        open(&mut harness, (0, 0), "Pools", "Dimmer");
+        open(&mut harness, (0, 0), "Presets", "Dimmer");
         save(&mut harness, "edit-phone");
         tap(&mut harness, "Done");
         assert_eq!(harness.state().device, crate::screens::Device::Console);
@@ -2506,33 +2525,80 @@ mod screen_tests {
     fn attribute_controls_in_bar_and_window() {
         let mut harness = harness();
         harness.state_mut().show.select(&[1, 2]);
-        tap(&mut harness, "Bar Colour");
+        tap(&mut harness, "Attributes");
+        assert!(harness.state().attributes_open);
+        tap(&mut harness, "Attribute Colour");
         assert_eq!(harness.state().controls_open, Some(super::controls::Feature::Colour));
         tap(&mut harness, "Colour wheel slot Blue");
         assert_eq!(harness.state().show.fixture(1).unwrap().channel(Channel::ColourWheel), 2.5 / 14.0);
-        save(&mut harness, "controls-bar-colour");
-        tap(&mut harness, "Bar Beam");
+        save(&mut harness, "controls-list-colour");
+        tap(&mut harness, "Attribute Beam");
         tap(&mut harness, "Prism wheel slot 8-Facet");
         assert!(harness.state().show.fixture(2).unwrap().channel(Channel::Prism) > 0.75);
-        save(&mut harness, "controls-bar-beam");
-        tap(&mut harness, "Bar Beam");
+        save(&mut harness, "controls-list-beam");
+        harness.state_mut().show.select(&[21]);
+        tap(&mut harness, "Attribute Beam");
+        tap(&mut harness, "Attribute Beam");
+        assert!(harness.query_by_label("Prism wheel").is_none(), "a blinder has no beam wheels");
+        tap(&mut harness, "Attribute Beam");
+        tap(&mut harness, "Attributes");
         assert!(harness.state().controls_open.is_none());
 
+        harness.state_mut().show.select(&[1, 2]);
         open(&mut harness, (0, 0), "System", "Attribute controls");
-        let index = harness.state().screens[0].panels.len() - 1;
         tap(&mut harness, "Window Gobo");
-        assert_eq!(harness.state().screens[0].panels[index].option, 4);
+        assert_eq!(harness.state().controls_open, Some(super::controls::Feature::Gobo));
         tap(&mut harness, "Gobo wheel slot Star");
         assert!(harness.state().show.fixture(1).unwrap().gobo > 0.1);
-        save(&mut harness, "controls-window-wide");
+        save(&mut harness, "controls-window");
         tap(&mut harness, "Window Gobo");
-        assert_eq!(harness.state().screens[0].panels[index].option, 0, "tapping the open attribute folds it");
-        harness.state_mut().screens[0].panels[index].area = Area { x: 0, y: 0, w: 4, h: 8 };
-        tap(&mut harness, "Window Dimmer");
-        let fader = harness.get_by_label("Dimmer fader").rect();
-        click(&mut harness, pos2(fader.left() + fader.width() * 0.75, fader.center().y));
-        let level = harness.state().show.fixture(1).unwrap().dimmer;
-        assert!(level > 0.5, "the horizontal fader sets the dimmer ({level})");
-        save(&mut harness, "controls-window-tall");
+        assert!(harness.state().controls_open.is_none());
+
+        open(&mut harness, (8, 0), "Others", "Color picker");
+        tap(&mut harness, "Swatch colour 9");
+        assert_eq!(harness.state().show.fixture(2).unwrap().colour.rgb, egui::Color32::from_rgb(0, 0, 255));
+        save(&mut harness, "colour-picker-window");
+    }
+
+    #[test]
+    fn effects_select_run_and_merge() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        open(&mut harness, (0, 0), "Pools", "Effects");
+        {
+            let show = &mut harness.state_mut().show;
+            show.select(&[1, 2]);
+            show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            show.effect_mut(DRAFT).unwrap().scope = Scope::Selective;
+            show.store_effect(DRAFT, 1);
+            show.select(&[]);
+        }
+        tap(&mut harness, "Effect 1");
+        assert_eq!(harness.state().show.selection, vec![1, 2], "the first tap selects its fixtures");
+        harness.run_steps(3);
+        tap(&mut harness, "Effect 1");
+        assert!(harness.state().show.effect(1).unwrap().running());
+        save(&mut harness, "effect-running-badge");
+        harness.run_steps(3);
+        tap(&mut harness, "Effect 1");
+        assert!(!harness.state().show.effect(1).unwrap().running());
+        harness.state_mut().show.select(&[5]);
+        harness.run_steps(3);
+        tap(&mut harness, "Effect 1");
+        assert!(!harness.state().show.effect(1).unwrap().running(), "a selection outside a selective effect does nothing");
+        assert_eq!(harness.state().show.selection, vec![5]);
+
+        harness.state_mut().show.select(&[3]);
+        harness.state_mut().show.new_draft(crate::effects::Target::Position);
+        harness.state_mut().effect_edit = Some(DRAFT);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Effect 1");
+        assert_eq!(harness.state().effect_store_choice, Some(1));
+        tap(&mut harness, "Merge");
+        let effect = harness.state().show.effect(1).unwrap();
+        assert_eq!(effect.layers.len(), 2);
+        assert!(effect.fixtures.contains(&3));
+        assert_eq!(effect.layers[1].speed.from, 3.0, "pan/tilt effects start at 3 bpm");
     }
 }

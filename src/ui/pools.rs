@@ -109,11 +109,12 @@ struct Slot {
     links: Vec<u32>,
     programmer: bool,
     applied: bool,
+    effect: Option<(bool, usize)>,
 }
 
 impl Slot {
     fn plain(name: String, lit: bool) -> Self {
-        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false }
+        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false, effect: None }
     }
 }
 
@@ -183,11 +184,13 @@ impl Console {
                 links: preset.fixtures.clone(),
                 programmer: self.show.preset_in_programmer(attribute, number),
                 applied: self.show.preset_applied(attribute, number, &preset.fixtures),
+                effect: None,
             }),
             PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| Slot { links: g.fixtures.clone(), ..Slot::plain(g.name.clone(), false) }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| {
                 let links = if e.scope == crate::effects::Scope::Selective { e.fixtures.clone() } else { Vec::new() };
-                Slot { links, ..Slot::plain(e.name.clone(), e.running()) }
+                let active = e.run.as_ref().filter(|r| r.released.is_none()).map_or(0, |r| r.fixtures.len());
+                Slot { links, effect: Some((e.scope == crate::effects::Scope::Selective, active)), ..Slot::plain(e.name.clone(), e.running()) }
             }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { links: v.fixtures.keys().copied().collect(), ..Slot::plain(v.name.clone(), self.current_view == Some(number)) }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot::plain(p.name.clone(), number == self.page)),
@@ -260,6 +263,13 @@ impl Console {
                         draw_style(&painter.with_clip_rect(slot.shrink(2.0)), slot.shrink(2.0), drawing);
                     }
                     painter.text(slot.left_top() + vec2(5.0, 6.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
+                    if let Some((selective, active)) = content.effect {
+                        let corner = slot.right_top() + vec2(-6.0, 6.0);
+                        painter.text(corner, Align2::RIGHT_TOP, if selective { "S" } else { "U" }, FontId::monospace(11.0), TEXT);
+                        if active > 0 {
+                            painter.text(corner + vec2(-14.0, 0.0), Align2::RIGHT_TOP, active.to_string(), FontId::monospace(11.0), Color32::from_rgb(0, 230, 255));
+                        }
+                    }
                     match content.swatch.map(|c| c.gamma_multiply(dim)) {
                         _ if style.is_some() => {}
                         Some(colour) if !compact => {
@@ -302,6 +312,9 @@ impl Console {
                     actions.push(Action::SlotHold(kind, number));
                 }
             }
+            if response.secondary_clicked() {
+                actions.push(Action::SlotHold(kind, number));
+            }
             if response.clicked() {
                 if self.long_pressed {
                     self.long_pressed = false;
@@ -313,10 +326,6 @@ impl Console {
             }
         }
         body
-    }
-
-    fn name_entry(&mut self, field: Field, what: String, generic: String) {
-        self.entry = Some(Entry::name(field, format!("Name for {what}"), generic));
     }
 
     pub(super) fn pool_tap(&mut self, kind: PoolKind, number: u16, now: f64) {
@@ -369,7 +378,7 @@ impl Console {
             }
             PoolKind::Groups => self.message = Err("Select fixtures, press Store and tap here to make a group".into()),
             PoolKind::Effects if exists && self.effects_open => self.open_effect(number as u32),
-            PoolKind::Effects if exists => self.message = self.show.toggle_effect(number as u32, now),
+            PoolKind::Effects if exists => self.effect_tap(number as u32, now),
             PoolKind::Effects => {
                 self.effect_edit = None;
                 self.effect_slot = Some(number as u32);
@@ -396,6 +405,18 @@ impl Console {
     }
 
     pub(super) fn slot_hold(&mut self, kind: PoolKind, number: u16) {
+        if kind == PoolKind::Effects {
+            if self.slot(kind, number).is_some() {
+                self.open_effects(true);
+                self.open_effect(number as u32);
+            } else {
+                self.effect_edit = None;
+                self.effect_slot = Some(number as u32);
+                self.open_effects(true);
+                self.message = Ok(format!("Pick an attribute for the new effect in Effect {number}"));
+            }
+            return;
+        }
         if kind == PoolKind::Groups && self.slot(kind, number).is_some() {
             let members = self.show.group_members(number as u32);
             let rest: Vec<u32> = self.show.selection.iter().copied().filter(|id| !members.contains(id)).collect();
@@ -435,13 +456,10 @@ impl Console {
         self.pool_function(kind, number);
     }
 
-    fn store_preset(&mut self, attribute: Attribute, number: u16) {
-        if self.show.store(attribute, number) {
-            self.message = Ok(format!("Stored {} {number}", attribute.name()));
-            self.name_entry(Field::PresetName(attribute, number), format!("{} {number}", attribute.name()), format!("{} {number}", attribute.name()));
-        } else {
-            self.message = Err("Select fixtures, then store".into());
-        }
+    fn store_preset(&mut self, attribute: Attribute, number: u16) -> bool {
+        let stored = self.show.store(attribute, number);
+        self.message = if stored { Ok(format!("Stored {} {number}", attribute.name())) } else { Err("Select fixtures, then store".into()) };
+        stored
     }
 
     fn store_view(&mut self, number: u16) {
@@ -453,22 +471,91 @@ impl Console {
             return;
         }
         self.message = Ok(format!("Stored View {number}"));
-        self.name_entry(Field::ViewName(number), format!("View {number}"), format!("View {number}"));
     }
 
-    pub(super) fn store_effect_into(&mut self, slot: u32) {
+    pub(super) fn store_effect_into(&mut self, slot: u32) -> bool {
         let Some(from) = self.effect_edit else {
             self.message = Err("Open an effect in Effects before storing it".into());
-            return;
+            return false;
         };
+        if from != slot && self.show.effect(slot).is_some() {
+            self.effect_store_choice = Some(slot);
+            return false;
+        }
+        self.store_effect_as(from, slot, false)
+    }
+
+    fn store_effect_as(&mut self, from: u32, slot: u32, merge: bool) -> bool {
         self.checkpoint();
-        if self.show.store_effect(from, slot) {
+        let stored = if merge { self.show.merge_effect(from, slot) } else { self.show.store_effect(from, slot) };
+        if stored {
             self.effect_edit = Some(slot);
             self.effect_original = self.show.effect(slot).cloned();
             self.effect_slot = None;
-            self.message = Ok(format!("Stored Effect {slot}"));
-            self.name_entry(Field::EffectName(slot), format!("Effect {slot}"), format!("Effect {slot}"));
+            self.message = Ok(format!("{} Effect {slot}", if merge { "Merged into" } else { "Stored" }));
         }
+        stored
+    }
+
+    pub(super) fn effect_overwrite_dialog(&mut self, ctx: &egui::Context) {
+        let Some(slot) = self.effect_store_choice else { return };
+        let mut choice = None;
+        let modal = egui::Modal::new(Id::unique("effect-store-choice")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Effect {slot} already exists")).size(18.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::close_x(ui) {
+                        choice = Some("Cancel");
+                    }
+                });
+            });
+            ui.label(egui::RichText::new("Overwrite replaces it, Merge adds the new layers and fixtures to it.").color(DIM));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for option in ["Overwrite", "Merge", "Cancel"] {
+                    let fill = if option == "Cancel" { PANEL2 } else { crate::theme::RED };
+                    if ui.add(egui::Button::new(egui::RichText::new(option).size(16.0).color(TEXT)).fill(fill).min_size(vec2(126.0, 52.0))).clicked() {
+                        choice = Some(option);
+                    }
+                }
+            });
+        });
+        let Some(choice) = choice.or(modal.should_close().then_some("Cancel")) else { return };
+        self.effect_store_choice = None;
+        self.function = None;
+        let Some(from) = self.effect_edit else { return };
+        match choice {
+            "Overwrite" => {
+                self.store_effect_as(from, slot, false);
+            }
+            "Merge" => {
+                self.store_effect_as(from, slot, true);
+            }
+            _ => self.message = Ok("Store cancelled".into()),
+        }
+    }
+
+    fn effect_tap(&mut self, id: u32, now: f64) {
+        let Some(effect) = self.show.effect(id) else { return };
+        if effect.running() {
+            self.message = self.show.toggle_effect(id, now);
+            return;
+        }
+        if effect.scope == crate::effects::Scope::Selective {
+            let fixtures: Vec<u32> = effect.fixtures.iter().copied().filter(|f| self.show.fixture(*f).is_some()).collect();
+            let name = effect.name.clone();
+            if self.show.selection.is_empty() {
+                let count = self.show.select(&fixtures);
+                self.message = Ok(format!("{name}: {count} fixtures selected. Tap again to run it"));
+                return;
+            }
+            if !self.show.selection.iter().all(|f| fixtures.contains(f)) {
+                self.message = Err(format!("The selection does not belong to {name}"));
+                return;
+            }
+        }
+        self.message = self.show.toggle_effect(id, now);
     }
 
     pub(super) fn pool_function(&mut self, kind: PoolKind, number: u16) {
@@ -499,13 +586,10 @@ impl Console {
                 self.message = Err(format!("{} works with executors: tap a pool item, then the executor", function.name()));
                 false
             }
-            (Function::Store, PoolKind::Preset(attribute)) => {
-                self.store_preset(attribute, number);
-                self.entry.is_some()
-            }
+            (Function::Store, PoolKind::Preset(attribute)) => self.store_preset(attribute, number),
             (Function::Store, PoolKind::Effects) => {
-                self.store_effect_into(number as u32);
-                self.entry.is_some()
+                let stored = self.store_effect_into(number as u32);
+                stored || self.effect_store_choice.is_some()
             }
             (Function::Store, PoolKind::Views) => {
                 self.store_view(number);
@@ -515,7 +599,6 @@ impl Console {
                 let stored = self.show.store_group(number as u32, self.show.selection.clone());
                 if stored {
                     self.message = Ok(format!("Stored {name} with {} fixtures", self.show.selection.len()));
-                    self.name_entry(Field::PoolGroupName(number as u32), name.clone(), self.show.pool_groups[&(number as u32)].name.clone());
                 } else {
                     self.message = Err("Select fixtures to store a group".into());
                 }

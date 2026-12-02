@@ -553,7 +553,7 @@ impl Layer {
             center: Point { x: 0.0, y: 0.0 },
             rotation: 0.0,
             phasing: Phasing::LowToHigh,
-            speed: Range::single(60.0),
+            speed: Range::single(if target == Target::Position { 3.0 } else { 60.0 }),
             phase: Range::span(0.0, 360.0),
             width: Range::single(100.0),
             size: Range::single(50.0),
@@ -599,10 +599,16 @@ impl Layer {
         let (x, y) = (x * cos - y * sin, x * sin + y * cos);
         (x * params.size / 100.0 + self.center.x, y * params.size / 100.0 + self.center.y)
     }
+}
 
-    pub fn position(&self, params: &Params, elapsed: f64, rate: f32) -> f32 {
-        let turn = (elapsed * params.speed as f64 * rate as f64 / 60.0).rem_euclid(1.0) as f32 * 360.0;
-        (turn - params.phase).rem_euclid(360.0)
+type Offsets = std::collections::BTreeMap<(usize, usize), (f32, f64)>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Pace(std::cell::RefCell<(f64, Offsets)>);
+
+impl PartialEq for Pace {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 
@@ -630,6 +636,8 @@ pub struct Effect {
     pub master: f32,
     #[serde(skip, default = "one")]
     pub rate: f32,
+    #[serde(skip)]
+    pub pace: Pace,
 }
 
 fn fade(elapsed: f64, ms: f32) -> f32 {
@@ -638,7 +646,7 @@ fn fade(elapsed: f64, ms: f32) -> f32 {
 
 impl Effect {
     pub fn new(id: u32, target: Target, fixtures: Vec<u32>) -> Self {
-        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0 }
+        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default() }
     }
 
     pub fn applies(&self, kind: Kind) -> bool {
@@ -655,6 +663,24 @@ impl Effect {
 
     pub fn running(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.released.is_none())
+    }
+
+    pub fn degrees(&self, layer: &Layer, params: &Params, index: usize, now: f64) -> f32 {
+        let slot = self.layers.iter().position(|l| std::ptr::eq(l, layer)).unwrap_or(0);
+        let origin = self.run.as_ref().map_or(0.0, |r| r.started);
+        let elapsed = now - origin;
+        let pace = params.speed * self.rate;
+        let mut state = self.pace.0.borrow_mut();
+        if state.0 != origin {
+            *state = (origin, Default::default());
+        }
+        let entry = state.1.entry((slot, index)).or_insert((pace, 0.0));
+        if entry.0 != pace {
+            entry.1 += elapsed * (entry.0 - pace) as f64 / 60.0;
+            entry.0 = pace;
+        }
+        let turn = (elapsed * pace as f64 / 60.0 + entry.1).rem_euclid(1.0) as f32 * 360.0;
+        (turn - params.phase).rem_euclid(360.0)
     }
 
     pub fn finished(&self, now: f64) -> bool {
@@ -819,7 +845,10 @@ mod tests {
         assert!(!effect.finished(20.25));
         assert!(effect.finished(20.5));
         let params = layer.params(0, 1);
-        assert!(close(layer.position(&params, 0.25, 1.0), 90.0));
-        assert!(close(layer.position(&params, 0.25, 2.0), 180.0));
+        effect.run.as_mut().unwrap().released = None;
+        assert!(close(effect.degrees(&layer, &params, 0, 10.25), 90.0));
+        effect.rate = 2.0;
+        assert!(close(effect.degrees(&layer, &params, 0, 10.25), 90.0), "changing the speed does not jump");
+        assert!(close(effect.degrees(&layer, &params, 0, 10.375), 180.0), "it only runs faster");
     }
 }

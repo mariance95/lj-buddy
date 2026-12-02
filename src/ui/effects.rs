@@ -776,10 +776,9 @@ impl Console {
                 (pos2(x - stop.soft_left * gap(i, true) / 2.0 * bar.width(), marker_y), pos2(x + stop.soft_right * gap(i, false) / 2.0 * bar.width(), marker_y))
             })
             .collect();
-        let elapsed = effect.run.as_ref().map_or(now, |r| now - r.started);
         for (index, id) in preview.iter().enumerate() {
             let params = layer.params(index, preview.len());
-            let x = layer.position(&params, elapsed, effect.rate) / 360.0 * (params.width / 100.0).max(0.01);
+            let x = effect.degrees(layer, &params, index, now) / 360.0 * (params.width / 100.0).max(0.01);
             let at = pos2(x_of(x.min(0.999)), bar.top() - 8.0);
             painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
             if preview.len() <= 16 {
@@ -927,13 +926,12 @@ impl Console {
 
     fn preview_points(&self, effect: &Effect, layer: &Layer, preview: &[u32], now: f64, forms: &[CustomForm]) -> Vec<(u32, f32, f32)> {
         let count = preview.len();
-        let elapsed = effect.run.as_ref().map_or(now, |r| now - r.started);
         preview
             .iter()
             .enumerate()
             .map(|(index, id)| {
                 let params = layer.params(index, count);
-                let degrees = layer.position(&params, elapsed, effect.rate);
+                let degrees = effect.degrees(layer, &params, index, now);
                 if layer.target == EffectTarget::Position {
                     let (x, y) = layer.point(&params, degrees, forms);
                     (*id, x, y)

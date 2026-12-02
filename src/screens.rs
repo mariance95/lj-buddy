@@ -53,6 +53,7 @@ pub enum View {
     DmxSheet,
     Clock,
     Controls,
+    ColourPicker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +86,7 @@ impl View {
             View::DmxSheet => "DMX sheet",
             View::Clock => "System time",
             View::Controls => "Attribute controls",
+            View::ColourPicker => "Color picker",
         }
     }
 
@@ -105,7 +107,8 @@ impl View {
             _ if self.pool().is_some() => (1, 1),
             View::Stage | View::Stage3d => (4, 3),
             View::Clock => (3, 1),
-            View::Controls => (3, 3),
+            View::Controls => (2, 2),
+            View::ColourPicker => (4, 4),
             View::Programmer => (4, 4),
             _ => (5, 3),
         }
@@ -143,12 +146,10 @@ pub struct Category {
 
 pub fn categories() -> Vec<Category> {
     vec![
-        Category {
-            name: "Pools",
-            views: Attribute::ALL.iter().map(|&a| View::Pool(a)).chain([View::GroupPool, View::EffectPool, View::PagePool, View::SequencePool, View::CameraPool]).collect(),
-        },
+        Category { name: "Presets", views: Attribute::ALL.iter().map(|&a| View::Pool(a)).collect() },
+        Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool] },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
-        Category { name: "Views", views: vec![View::Stage, View::Stage3d] },
+        Category { name: "Others", views: vec![View::ColourPicker, View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![View::Clock, View::Controls] },
     ]
 }

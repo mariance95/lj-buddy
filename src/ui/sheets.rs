@@ -1,8 +1,9 @@
-use egui::{Align, Layout, RichText, Sense, Ui, vec2};
+use egui::{Align, Layout, RichText, Sense, Stroke, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 
 use super::{Console, Target, level_bar};
 use crate::screens::View;
+use crate::effects::Channel;
 use crate::show::{Attribute, DRAFT, Kind, Value};
 use crate::theme::{DIM, GREEN, PANEL3, TEXT};
 
@@ -80,6 +81,44 @@ impl Console {
         let mut clicked = None;
         let mut started = None;
         let mut rows: Vec<(usize, egui::Rect)> = Vec::new();
+        let mut effected: std::collections::BTreeMap<u32, Vec<Channel>> = std::collections::BTreeMap::new();
+        for effect in self.show.effects.iter().filter(|e| e.running()) {
+            let Some(run) = &effect.run else { continue };
+            for layer in &effect.layers {
+                let channels: &[Channel] = match layer.target {
+                    crate::effects::Target::Channel(channel) => &[channel],
+                    crate::effects::Target::Position => &[Channel::Pan, Channel::Tilt],
+                    crate::effects::Target::ColourMix => &[Channel::Red],
+                };
+                for id in &run.fixtures {
+                    effected.entry(*id).or_default().extend_from_slice(channels);
+                }
+            }
+        }
+        let programmer = self.show.programmer.clone();
+        let status = |ui: &mut Ui, id: u32, channels: Option<&[Channel]>| {
+            let cell = ui.max_rect();
+            ui.painter().rect_stroke(cell, 0.0, Stroke::new(1.0, crate::theme::LINE), egui::StrokeKind::Inside);
+            let Some(channels) = channels else { return };
+            let any = channels.is_empty();
+            let red = programmer.get(&id).is_some_and(|t| t.iter().any(|(c, m)| m.stored() && (any || channels.contains(c))));
+            let pink = effected.get(&id).is_some_and(|list| list.iter().any(|c| any || channels.contains(c)));
+            let bar = egui::Rect::from_min_size(cell.min + vec2(2.0, 1.0), vec2(cell.width() - 4.0, 3.0));
+            match (red, pink) {
+                (true, true) => {
+                    let (left, right) = bar.split_left_right_at_fraction(0.5);
+                    ui.painter().rect_filled(left, 1.0, crate::theme::RED);
+                    ui.painter().rect_filled(right, 1.0, crate::theme::PINK);
+                }
+                (true, false) => {
+                    ui.painter().rect_filled(bar, 1.0, crate::theme::RED);
+                }
+                (false, true) => {
+                    ui.painter().rect_filled(bar, 1.0, crate::theme::PINK);
+                }
+                _ => {}
+            }
+        };
         TableBuilder::new(ui)
             .striped(true)
             .sense(Sense::click_and_drag())
@@ -102,30 +141,38 @@ impl Console {
                     let position = row.index();
                     let fixture = &self.show.fixtures[list[position]];
                     row.set_selected(self.show.is_selected(fixture.id));
+                    let id = fixture.id;
                     row.col(|ui| {
+                        status(ui, id, None);
                         ui.label(RichText::new(fixture.id.to_string()).monospace());
                     });
                     row.col(|ui| {
+                        status(ui, id, Some(&[]));
                         ui.label(&fixture.name);
                     });
                     row.col(|ui| {
+                        status(ui, id, None);
                         let patch = fixture.patch.map(|p| p.label()).unwrap_or_else(|| "—".into());
                         ui.label(RichText::new(patch).monospace().color(DIM));
                     });
                     row.col(|ui| {
+                        status(ui, id, None);
                         ui.label(RichText::new(fixture.kind.label()).color(DIM));
                     });
                     row.col(|ui| {
+                        status(ui, id, Some(&[Channel::Dimmer]));
                         level_bar(ui, fixture.dimmer);
                         ui.label(RichText::new(percent(fixture.dimmer)).monospace());
                     });
-                    for value in [fixture.pan, fixture.tilt] {
+                    for (value, channel) in [(fixture.pan, Channel::Pan), (fixture.tilt, Channel::Tilt)] {
                         row.col(|ui| {
+                            status(ui, id, Some(&[channel]));
                             let text = if fixture.kind == Kind::Spot { percent(value) } else { "—".into() };
                             ui.label(RichText::new(text).monospace().color(DIM));
                         });
                     }
                     row.col(|ui| {
+                        status(ui, id, Some(&[Channel::Red, Channel::Green, Channel::Blue]));
                         let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         ui.painter().rect_filled(rect, 2.0, fixture.colour.rgb);
                         ui.label(&fixture.colour.name);

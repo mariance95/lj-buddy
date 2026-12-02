@@ -264,7 +264,19 @@ impl Console {
         for screen in &mut self.screens {
             screen.rescale(old, grid);
         }
-        self.settings.grid = grid;
+        let (device, current) = (self.device, self.page);
+        for (number, page) in &mut self.pages {
+            if *number != current {
+                for screen in page.screens_for_mut(device) {
+                    screen.rescale(old, grid);
+                }
+            }
+        }
+        match self.device {
+            crate::screens::Device::Console => self.settings.grid = grid,
+            crate::screens::Device::Tablet => self.show.devices.tablet = grid,
+            crate::screens::Device::Phone => self.show.devices.phone = grid,
+        }
         self.drag = None;
         self.pool_drag = None;
         self.message = Ok(format!("Screen grid is now {}", grid.label()));

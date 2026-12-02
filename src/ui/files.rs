@@ -27,8 +27,9 @@ fn size_label(bytes: u64) -> String {
 
 impl Console {
     pub(super) fn sync_page(&mut self) {
+        let device = self.device;
         let page = self.pages.entry(self.page).or_insert_with(|| Page::new(self.page));
-        page.screens = self.screens.clone();
+        *page.screens_for_mut(device) = self.screens.clone();
     }
 
     pub(super) fn document(&mut self) -> Document {
@@ -44,6 +45,7 @@ impl Console {
                 backups: self.backups,
                 styles: self.show.styles.clone(),
                 pool_colours: self.show.pool_colours.clone(),
+                devices: self.show.devices,
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone() },
@@ -70,6 +72,7 @@ impl Console {
         show.sequences = sequences;
         show.styles = common.styles;
         show.pool_colours = common.pool_colours;
+        show.devices = common.devices;
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;
@@ -77,6 +80,7 @@ impl Console {
         self.pages = common.pages;
         self.page = common.page.max(1);
         self.pages.entry(self.page).or_insert_with(|| Page::new(self.page));
+        self.device = crate::screens::Device::Console;
         self.screens = self.pages[&self.page].screens.clone();
         self.fader_screens = common.fader_screens;
         self.backups = common.backups;

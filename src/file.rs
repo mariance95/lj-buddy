@@ -45,6 +45,8 @@ pub struct Common {
     pub styles: BTreeMap<String, Drawing>,
     #[serde(default)]
     pub pool_colours: BTreeMap<String, [u8; 3]>,
+    #[serde(default)]
+    pub devices: crate::screens::DeviceGrids,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

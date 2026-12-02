@@ -393,11 +393,10 @@ impl Console {
             .stroke(Stroke::new(1.0, ACCENT))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
-        egui::Area::new(Id::unique("command-drawer"))
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor)))
-            .constrain(true)
+        let pivot = pos2(anchor.left() - 6.0, self.drawer_bottom(anchor));
+        let shown = Self::drawer_area(ctx, "command-drawer", pivot)
             .show(ctx, |ui| {
+                super::unclip(ui);
                 frame.show(ui, |ui| super::steady(ui, "command", |ui| {
                     ui.set_width(DRAWER_WIDTH);
                     ui.horizontal(|ui| {
@@ -409,6 +408,7 @@ impl Console {
                     self.programmer_keys(ui);
                 }));
             });
+        Self::fit_drawer(ctx, &shown.response, pivot);
         let tab = egui::Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("command-tab"))).rect_filled(tab, 0.0, ACCENT);
     }

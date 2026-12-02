@@ -39,7 +39,7 @@ impl Console {
         self.show.selection = selection;
         self.pages = snapshot.pages;
         self.fader_screens = snapshot.fader_screens;
-        self.screens = self.pages.entry(self.page).or_insert_with(|| Page::new(self.page)).screens.clone();
+        self.screens = self.device_screens();
         if self.effect_edit.is_some_and(|id| self.show.effect(id).is_none()) {
             self.effect_edit = None;
         }

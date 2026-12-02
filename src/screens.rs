@@ -196,11 +196,86 @@ pub struct Page {
     pub levels: BTreeMap<u32, f32>,
     #[serde(default)]
     pub executors: BTreeMap<u32, Executor>,
+    #[serde(default)]
+    pub tablet: Vec<Screen>,
+    #[serde(default)]
+    pub phone: Vec<Screen>,
 }
 
 impl Page {
     pub fn new(number: u16) -> Self {
-        Self { name: format!("Page {number}"), screens: vec![Screen::default(); SCREENS_PER_PAGE], levels: BTreeMap::new(), executors: BTreeMap::new() }
+        Self {
+            name: format!("Page {number}"),
+            screens: vec![Screen::default(); SCREENS_PER_PAGE],
+            levels: BTreeMap::new(),
+            executors: BTreeMap::new(),
+            tablet: Vec::new(),
+            phone: Vec::new(),
+        }
+    }
+
+    pub fn screens_for(&self, device: Device) -> &Vec<Screen> {
+        match device {
+            Device::Console => &self.screens,
+            Device::Tablet => &self.tablet,
+            Device::Phone => &self.phone,
+        }
+    }
+
+    pub fn screens_for_mut(&mut self, device: Device) -> &mut Vec<Screen> {
+        match device {
+            Device::Console => &mut self.screens,
+            Device::Tablet => &mut self.tablet,
+            Device::Phone => &mut self.phone,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Device {
+    #[default]
+    Console,
+    Tablet,
+    Phone,
+}
+
+impl Device {
+    pub fn name(self) -> &'static str {
+        match self {
+            Device::Console => "Console",
+            Device::Tablet => "Tablet",
+            Device::Phone => "Phone",
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn grid_options(self) -> Vec<Grid> {
+        match self {
+            Device::Console => Grid::OPTIONS.to_vec(),
+            Device::Tablet => vec![Grid::new(6, 8), Grid::new(8, 12), Grid::new(12, 16)],
+            Device::Phone => vec![Grid::new(6, 3), Grid::new(9, 4), Grid::new(12, 6)],
+        }
+    }
+
+    pub fn aspect(self) -> f32 {
+        match self {
+            Device::Console => 0.0,
+            Device::Tablet => 1.52,
+            Device::Phone => 0.43,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceGrids {
+    pub tablet: Grid,
+    pub phone: Grid,
+}
+
+impl Default for DeviceGrids {
+    fn default() -> Self {
+        Self { tablet: Grid::new(8, 12), phone: Grid::new(9, 4) }
     }
 }
 

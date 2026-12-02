@@ -14,9 +14,9 @@ impl Console {
         }
         self.sync_page();
         let created = !self.pages.contains_key(&number);
-        let page = self.pages.entry(number).or_insert_with(|| Page::new(number));
-        self.screens = page.screens.clone();
+        self.pages.entry(number).or_insert_with(|| Page::new(number));
         self.page = number;
+        self.screens = self.device_screens();
         self.current = 0;
         self.drag = None;
         self.menu = None;
@@ -52,7 +52,7 @@ impl Console {
                 self.page = from;
             }
         }
-        self.screens = self.pages.entry(self.page).or_insert_with(|| Page::new(self.page)).screens.clone();
+        self.screens = self.device_screens();
     }
 
     pub(super) fn pages_drawer(&mut self, ctx: &egui::Context) {
@@ -67,7 +67,9 @@ impl Console {
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
         let mut chosen = None;
-        egui::Area::new(Id::unique("pages-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
+        let pivot = pos2(anchor.left() - 6.0, self.drawer_bottom(anchor));
+        let shown = Self::drawer_area(ctx, "pages-drawer", pivot).show(ctx, |ui| {
+            super::unclip(ui);
             frame.show(ui, |ui| super::steady(ui, "pages", |ui| {
                 let spacing = 6.0;
                 ui.set_width(TILE.x + spacing);
@@ -92,6 +94,7 @@ impl Console {
                 });
             }));
         });
+        Self::fit_drawer(ctx, &shown.response, pivot);
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pages-tab"))).rect_filled(tab, 0.0, tint);
         if let Some(number) = chosen {

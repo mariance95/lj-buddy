@@ -314,6 +314,8 @@ pub struct Show {
     pub pool_groups: BTreeMap<u32, PoolGroup>,
     #[serde(default)]
     pub pool_colours: BTreeMap<String, [u8; 3]>,
+    #[serde(default)]
+    pub devices: crate::screens::DeviceGrids,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -563,6 +565,7 @@ impl Show {
             styles: BTreeMap::new(),
             pool_groups,
             pool_colours: BTreeMap::new(),
+            devices: Default::default(),
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,

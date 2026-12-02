@@ -334,7 +334,9 @@ impl Console {
             .stroke(Stroke::new(1.0, GREEN))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
-        let area = egui::Area::new(Id::unique("effects-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
+        let pivot = pos2(anchor.left() - 6.0, self.drawer_bottom(anchor));
+        let area = Self::drawer_area(ctx, "effects-drawer", pivot).show(ctx, |ui| {
+            super::unclip(ui);
             frame.show(ui, |ui| super::steady(ui, if self.wheels_open { "effects-compact" } else { "effects" }, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
@@ -364,7 +366,8 @@ impl Console {
         });
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("effects-tab"))).rect_filled(tab, 0.0, GREEN);
-        self.form_menu(ctx, area.response.rect);
+        let fitted = Self::fit_drawer(ctx, &area.response, pivot);
+        self.form_menu(ctx, fitted);
         self.attribute_dialog(ctx);
         self.effect_store_dialog(ctx);
     }

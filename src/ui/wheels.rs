@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::Console;
 use super::setup::{Entry, Field};
@@ -269,7 +269,9 @@ impl Console {
         }
         let anchor = self.wheels_button;
         let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 }).inner_margin(egui::Margin::same(12));
-        let area = egui::Area::new(Id::unique("wheels-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom())).constrain(true).show(ctx, |ui| {
+        let pivot = pos2(anchor.left() - 6.0, anchor.bottom());
+        let area = Self::drawer_area(ctx, "wheels-drawer", pivot).show(ctx, |ui| {
+            super::unclip(ui);
             frame.show(ui, |ui| {
                 super::steady(ui, "wheels", |ui| {
                     ui.set_width(WHEELS_WIDTH);
@@ -278,7 +280,7 @@ impl Console {
                 })
             });
         });
-        self.wheels_rect = area.response.rect;
+        self.wheels_rect = Self::fit_drawer(ctx, &area.response, pivot);
     }
 
     fn wheels_body(&mut self, ui: &mut Ui) {

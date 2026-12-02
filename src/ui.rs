@@ -221,6 +221,7 @@ pub struct Console {
     stage_setup: bool,
     shape_colour: usize,
     remote: remote::Remote,
+    device: screens::Device,
 }
 
 impl Console {
@@ -339,11 +340,34 @@ impl Console {
             stage_setup: false,
             shape_colour: 0,
             remote: remote::Remote::default(),
+            device: screens::Device::Console,
         }
     }
 
     fn grid(&self) -> Grid {
-        self.settings.grid
+        match self.device {
+            screens::Device::Console => self.settings.grid,
+            screens::Device::Tablet => self.show.devices.tablet,
+            screens::Device::Phone => self.show.devices.phone,
+        }
+    }
+
+    fn device_screens(&mut self) -> Vec<Screen> {
+        let device = self.device;
+        let grid = self.grid();
+        let console = self.settings.grid;
+        let page = self.pages.entry(self.page).or_insert_with(|| Page::new(self.page));
+        if page.screens_for(device).is_empty() {
+            let mut screens = if device == screens::Device::Tablet { page.screens.clone() } else { Vec::new() };
+            screens.resize_with(SCREEN_COUNT, Screen::default);
+            for screen in &mut screens {
+                screen.rescale(console, grid);
+            }
+            *page.screens_for_mut(device) = screens;
+        }
+        let mut screens = page.screens_for(device).clone();
+        screens.resize_with(SCREEN_COUNT, Screen::default);
+        screens
     }
 
     fn modal_open(&self) -> bool {
@@ -431,6 +455,23 @@ impl Console {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        if ui.available_width() < 900.0 {
+            egui::ScrollArea::horizontal()
+                .id_salt("narrow-bar")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        for index in 0..SCREEN_COUNT {
+                            self.screen_button(ui, index);
+                        }
+                        ui.separator();
+                        self.bank_buttons(ui);
+                        ui.separator();
+                        self.link_status(ui);
+                    });
+                });
+            return;
+        }
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("LJ").strong().size(18.0).color(ACCENT));
             ui.add_space(-6.0);
@@ -456,7 +497,9 @@ impl Console {
                     });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if cfg!(target_arch = "wasm32") {
+                if self.device != screens::Device::Console && !cfg!(target_arch = "wasm32") {
+                    self.device_done(ui);
+                } else if cfg!(target_arch = "wasm32") {
                     self.link_status(ui);
                 } else {
                     self.save_button(ui);
@@ -645,7 +688,10 @@ impl Console {
 
     fn screen(&mut self, ui: &mut Ui) {
         let grid = self.grid();
-        let (area, background) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let available = ui.available_rect_before_wrap();
+        ui.allocate_rect(available, Sense::hover());
+        let area = self.device_area(ui, available);
+        let background = ui.interact(area, Id::unique("screen-background"), Sense::click());
         self.grid_rect = area;
         let cell = vec2(area.width() / grid.columns as f32, area.height() / grid.rows as f32);
         let cell_rect = |x: u8, y: u8, w: u8, h: u8| {
@@ -915,6 +961,7 @@ impl Console {
     }
 
     fn command_line(&mut self, ui: &mut Ui) {
+        let narrow = ui.available_width() < 600.0;
         ui.horizontal_centered(|ui| {
             match self.function {
                 Some(function) => ui.label(RichText::new(format!("[{}]>", function.name())).monospace().strong().color(ACCENT)),
@@ -923,11 +970,11 @@ impl Console {
             let edit = egui::TextEdit::singleline(&mut self.line)
                 .font(egui::TextStyle::Monospace)
                 .frame(egui::Frame::NONE)
-                .desired_width(ui.available_width() * 0.45)
+                .desired_width(ui.available_width() * if narrow { 0.62 } else { 0.45 })
                 .hint_text("Fixture 1 Thru 8 At 80")
                 .align(Align2::LEFT_CENTER);
             let response = ui.add(edit);
-            if self.focus_line && !self.modal_open() && !self.setup_open {
+            if self.focus_line && !self.modal_open() && !self.setup_open && !cfg!(target_arch = "wasm32") {
                 response.request_focus();
                 self.focus_line = false;
             }
@@ -936,6 +983,10 @@ impl Console {
                 self.focus_line = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if narrow {
+                    ui.label(RichText::new(format!("{} sel", self.show.selection.len())).monospace().color(DIM));
+                    return;
+                }
                 let total = self.show.fixtures.len();
                 let universes = self.settings.output.routes.len();
                 ui.label(RichText::new(format!("{total} fixtures · {} selected · {universes} universes out", self.show.selection.len())).monospace().color(DIM));
@@ -964,8 +1015,31 @@ fn dropdown_arrow(painter: &egui::Painter, rect: Rect, colour: Color32) {
 }
 
 impl Console {
+    fn drawer_area(ctx: &egui::Context, id: &str, pivot: Pos2) -> egui::Area {
+        let narrow = ctx.content_rect().width() < 900.0;
+        egui::Area::new(Id::unique(id)).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pivot).constrain(!narrow)
+    }
+
+    fn fit_drawer(ctx: &egui::Context, response: &Response, pivot: Pos2) -> Rect {
+        if ctx.content_rect().width() >= 900.0 {
+            ctx.set_transform_layer(response.layer_id, egui::emath::TSTransform::IDENTITY);
+            return response.rect;
+        }
+        let rect = response.rect;
+        let scale = ((pivot.x - 4.0) / rect.width()).min((pivot.y - 4.0) / rect.height()).clamp(0.3, 1.0);
+        let transform = egui::emath::TSTransform::new(pivot.to_vec2() * (1.0 - scale), scale);
+        ctx.set_transform_layer(response.layer_id, transform);
+        transform * rect
+    }
+
     fn drawer_bottom(&self, anchor: Rect) -> f32 {
         if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { anchor.bottom() }
+    }
+}
+
+fn unclip(ui: &mut Ui) {
+    if ui.ctx().content_rect().width() < 900.0 {
+        ui.set_clip_rect(Rect::EVERYTHING);
     }
 }
 
@@ -987,7 +1061,8 @@ fn steady<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
     let (fill, ink) = if on { (accent, BG) } else { (PANEL2, TEXT) };
-    ui.add(egui::Button::new(RichText::new(text).strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0)))
+    let size = if width < 100.0 { 13.0 } else { 15.0 };
+    ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 60.0)))
 }
 
 fn level_bar(ui: &mut Ui, level: f32) {
@@ -1001,6 +1076,12 @@ impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let now = ui.input(|i| i.time);
         self.now = now;
+        let size = ui.ctx().content_rect().size();
+        if cfg!(target_arch = "wasm32") && self.device == screens::Device::Console && size.x > 0.0 {
+            self.device = if size.x.min(size.y) < 600.0 { screens::Device::Phone } else { screens::Device::Tablet };
+            self.screens = self.device_screens();
+            self.current = 0;
+        }
         self.sync_remote(ui.ctx(), now);
         if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
             self.long_pressed = false;
@@ -1016,7 +1097,8 @@ impl eframe::App for Console {
             .exact_size(42.0)
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
-        egui::Panel::right("sidebar").exact_size(110.0).frame(gap).show(ui, |ui| self.sidebar(ui));
+        let narrow = ui.available_width() < 600.0;
+        egui::Panel::right("sidebar").exact_size(if narrow { 84.0 } else { 110.0 }).frame(gap).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().frame(gap).show(ui, |ui| match (self.setup_open, self.main) {
             (true, _) => self.setup(ui),
             (false, Main::Grid) => self.screen(ui),
@@ -2371,5 +2453,31 @@ mod screen_tests {
         let restored = Console::new(Some(&storage));
         assert_eq!(restored.settings, harness.state().settings);
         assert_eq!(restored.show.fixture(21).unwrap().patch, Some(Patch::new(4, 1)));
+    }
+
+    #[test]
+    fn webserver_tab_edits_tablet_and_phone_layouts() {
+        let mut harness = harness();
+        layout(&mut harness);
+        let console = harness.state().screens.clone();
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "Webserver");
+        assert!(harness.query_by_label("Tablet preview").is_some());
+        save(&mut harness, "webserver");
+        tap(&mut harness, "6x3");
+        assert_eq!(harness.state().show.devices.phone, Grid::new(6, 3));
+        assert_eq!(harness.state().screens, console, "changing the phone grid leaves the console alone");
+        tap(&mut harness, "Edit phone layout");
+        assert_eq!(harness.state().device, crate::screens::Device::Phone);
+        assert!(harness.state().screens[0].panels.is_empty());
+        open(&mut harness, (0, 0), "Pools", "Dimmer");
+        save(&mut harness, "edit-phone");
+        tap(&mut harness, "Done");
+        assert_eq!(harness.state().device, crate::screens::Device::Console);
+        assert_eq!(harness.state().screens, console);
+        let page = &harness.state().pages[&1];
+        assert_eq!(page.phone[0].panels[0].view, View::Pool(Attribute::Dimmer));
+        assert_eq!(page.tablet[0].panels.len(), console[0].panels.len(), "the tablet starts from the console layout");
+        save(&mut harness, "webserver-after");
     }
 }

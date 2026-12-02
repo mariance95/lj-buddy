@@ -83,14 +83,6 @@ impl Console {
         }
     }
 
-    pub(super) fn exec_cue_label(&self, page: u16, index: u32) -> Option<String> {
-        let Assignment::Sequence(id) = self.executor(page, index).assignment else { return None };
-        let sequence = self.show.sequences.get(&id)?;
-        let state = self.exec_state(page, index);
-        let cue = sequence.cues.get(state.cue)?;
-        Some(if state.shown() { format!("Cue {} / {}", cue.number, sequence.cues.len()) } else { format!("{} cues", sequence.cues.len()) })
-    }
-
     pub(super) fn exec_values(&self, executor: &Executor, state: &ExecState, now: f64) -> BTreeMap<u32, Values> {
         if !state.shown() {
             return BTreeMap::new();
@@ -359,10 +351,6 @@ impl Console {
         match function {
             Function::Store => {
                 let values = self.programmer_or_selection();
-                if values.is_empty() && self.show.effect(crate::show::DRAFT).is_none() {
-                    self.message = Err("The programmer is empty: select fixtures and set values first".into());
-                    return true;
-                }
                 match self.executor(page, index).assignment {
                     Assignment::Sequence(id) if self.show.sequences.get(&id).is_some_and(|s| !s.cues.is_empty()) => {
                         self.store_choice = Some((page, index));
@@ -374,8 +362,7 @@ impl Console {
                         sequence.add_cue(values);
                         sequence.cues[0].effects = effects;
                         self.executor_mut(page, index).assignment = Assignment::Sequence(id);
-                        self.message = Ok(format!("Cue 1 stored in {label}"));
-                        self.entry = Some(Entry::name(Field::SequenceName(id), format!("Name for Sequence {id}"), format!("Sequence {id}")));
+                        self.message = Ok(format!("Cue 1 stored in {label} (Sequence {id})"));
                     }
                 }
             }
@@ -435,6 +422,11 @@ impl Console {
             self.line.clear();
         }
         true
+    }
+
+    pub(super) fn open_exec_cues(&mut self, page: u16, index: u32) {
+        self.checkpoint();
+        self.exec_editor = Some(ExecEditor { page, index, tab: ExecTab::Cues, cue: None });
     }
 
     pub(super) fn open_exec_editor(&mut self, page: u16, index: u32, cue: Option<u32>) {

@@ -230,6 +230,7 @@ pub struct Console {
     attributes_button: Rect,
     attributes_rect: Rect,
     library_open: bool,
+    controls_raw: bool,
 }
 
 impl Console {
@@ -355,6 +356,7 @@ impl Console {
             attributes_button: Rect::NOTHING,
             attributes_rect: Rect::NOTHING,
             library_open: false,
+            controls_raw: false,
         }
     }
 
@@ -2086,7 +2088,7 @@ mod screen_tests {
         tap(&mut harness, "Store");
         tap(&mut harness, "Fader 1.1 key 1");
         assert_eq!(harness.state().executor(1, 1).assignment, Assignment::Sequence(1));
-        tap(&mut harness, "Close");
+        assert!(harness.state().entry.is_none(), "storing does not ask for a name");
         assert_eq!(harness.state().show.sequences[&1].name, "Sequence 1");
 
         harness.state_mut().show.set_dimmer(0.5);
@@ -2537,6 +2539,10 @@ mod screen_tests {
         tap(&mut harness, "Colour wheel slot Blue");
         assert_eq!(harness.state().show.fixture(1).unwrap().channel(Channel::ColourWheel), 2.5 / 14.0);
         save(&mut harness, "controls-list-colour");
+        tap(&mut harness, "RAW");
+        assert!(harness.query_by_label("Color Wheel fader").is_some(), "RAW turns the colour controls into faders");
+        save(&mut harness, "controls-raw-colour");
+        tap(&mut harness, "RAW");
         tap(&mut harness, "Attribute Beam");
         tap(&mut harness, "Prism wheel slot 8-Facet");
         assert!(harness.state().show.fixture(2).unwrap().channel(Channel::Prism) > 0.75);
@@ -2632,5 +2638,55 @@ mod screen_tests {
         harness.run();
         save(&mut harness, "sheet-modules");
         assert!(harness.query_by_label(&format!("{first}.2")).is_some());
+    }
+
+    #[test]
+    fn empty_store_makes_a_cue_and_headers_open_options() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        harness.state_mut().show.select(&[]);
+        tap(&mut harness, "Fader screen 1");
+        save(&mut harness, "faders-empty");
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Fader 1.2 key 1");
+        let Assignment::Sequence(id) = harness.state().executor(1, 2).assignment else { panic!("no sequence") };
+        let sequence = &harness.state().show.sequences[&id];
+        assert_eq!(sequence.cues.len(), 1);
+        assert!(sequence.cues[0].values.is_empty(), "the cue is empty");
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Exec 1.2 header");
+        assert_eq!(harness.state().exec_editor.map(|e| e.tab), Some(super::executors::ExecTab::Actions));
+        tap(&mut harness, "Close");
+        let header = harness.get_by_label("Exec 1.2 header").rect().center();
+        harness.hover_at(header);
+        harness.run();
+        harness.event(egui::Event::PointerButton { pos: header, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+        harness.event(egui::Event::PointerButton { pos: header, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE });
+        harness.run();
+        assert_eq!(harness.state().exec_editor.map(|e| e.tab), Some(super::executors::ExecTab::Cues), "right click opens the cue list");
+        tap(&mut harness, "Close");
+        save(&mut harness, "faders-one-cue");
+
+        harness.state_mut().fader_screens.push(crate::screens::FaderScreen::buttons());
+        harness.state_mut().main = super::Main::Bank(1);
+        let first = crate::screens::first_index(&harness.state().fader_screens, 1);
+        harness.state_mut().function = Some(Function::Assign);
+        harness.state_mut().function_source = Some((crate::screens::PoolKind::Sequences, id as u16));
+        harness.run();
+        save(&mut harness, "buttons-empty");
+        tap(&mut harness, &format!("Button 1.{first}"));
+        assert_eq!(harness.state().executor(1, first).assignment, Assignment::Sequence(id));
+        let button = harness.get_by_label(&format!("Button 1.{first}")).rect();
+        click(&mut harness, pos2(button.center().x, button.top() + 6.0));
+        assert_eq!(harness.state().exec_editor.map(|e| e.tab), Some(super::executors::ExecTab::Actions), "the top opens the options");
+        tap(&mut harness, "Close");
+        harness.run_steps(3);
+        click(&mut harness, button.center());
+        assert_eq!(harness.state().exec_editor.map(|e| e.tab), Some(super::executors::ExecTab::Cues), "the middle opens the cues");
+        tap(&mut harness, "Close");
+        tap(&mut harness, &format!("Button 1.{first} action"));
+        assert!(harness.state().exec_state(1, first).shown(), "Go runs it");
+        save(&mut harness, "buttons-sequence");
     }
 }

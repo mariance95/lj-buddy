@@ -2,6 +2,7 @@ use egui::{Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKin
 
 use super::setup::big_button;
 use super::{Console, Main, Menu, Target};
+use crate::playback::Assignment;
 use crate::screens::{FaderScreen, first_index};
 use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
@@ -151,19 +152,80 @@ impl Console {
         }
     }
 
+    fn exec_summary(&self, index: u32) -> (bool, String, String, String, String) {
+        let page = self.page;
+        let executor = self.executor(page, index);
+        let empty = executor.assignment == Assignment::Empty;
+        let number = match executor.assignment {
+            Assignment::Sequence(id) => id.to_string(),
+            Assignment::Effect(id) => format!("FX{id}"),
+            Assignment::Group(id) => format!("G{id}"),
+            _ => String::new(),
+        };
+        let state = self.exec_state(page, index);
+        let cue = match executor.assignment {
+            Assignment::Sequence(id) => self.show.sequences.get(&id).map_or(String::new(), |s| match s.cues.get(state.cue) {
+                Some(cue) if state.shown() => format!("{} {}", cue.number, cue.name),
+                _ => format!("{} Cue{}", s.cues.len(), if s.cues.len() == 1 { "" } else { "s" }),
+            }),
+            _ => String::new(),
+        };
+        (empty, executor.priority.short().to_string(), number, self.exec_name(page, index), cue)
+    }
+
+    fn exec_header(&mut self, ui: &mut Ui, rect: Rect, index: u32) {
+        let page = self.page;
+        let label = self.bank_label(index);
+        let response = ui.interact(rect, Id::unique(("exec-header", index)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Exec {label} header")));
+        if response.secondary_clicked() || self.long_press(ui, &response, Target::Exec(index, 8)) {
+            self.open_exec_cues(page, index);
+        }
+        if response.clicked() {
+            if self.long_pressed {
+                self.long_pressed = false;
+            } else if !self.exec_function(index) {
+                self.open_exec_editor(page, index, None);
+            }
+        }
+        let (empty, priority, number, name, cue) = self.exec_summary(index);
+        let shown = self.exec_state(page, index).shown();
+        let painter = ui.painter();
+        let (fill, ink) = if empty {
+            (Color32::from_gray(44), Color32::from_gray(120))
+        } else if shown {
+            (GREEN, BG)
+        } else {
+            (PANEL3, TEXT)
+        };
+        painter.rect(rect, 4.0, fill, Stroke::new(1.0, if empty { LINE } else { ACCENT }), StrokeKind::Inside);
+        painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, index.to_string(), FontId::monospace(10.0), ink);
+        if empty {
+            return;
+        }
+        painter.text(rect.center_top() + vec2(0.0, 2.0), Align2::CENTER_TOP, &priority, FontId::monospace(11.0), ink);
+        painter.text(rect.right_top() + vec2(-4.0, 3.0), Align2::RIGHT_TOP, &number, FontId::monospace(10.0), ink);
+        painter.with_clip_rect(rect).text(pos2(rect.center().x, rect.top() + 24.0), Align2::CENTER_CENTER, &name, FontId::proportional(13.0), ink);
+        let cue_box = Rect::from_min_max(pos2(rect.left() + 3.0, rect.top() + 34.0), rect.max - vec2(3.0, 3.0));
+        painter.rect_filled(cue_box, 3.0, Color32::from_rgb(90, 80, 40));
+        painter.with_clip_rect(cue_box).text(cue_box.center(), Align2::CENTER_CENTER, &cue, FontId::proportional(11.0), TEXT);
+    }
+
     fn fader(&mut self, ui: &mut Ui, lane: Rect, index: u32) {
         let label = self.bank_label(index);
         let page = self.page;
         let now = ui.input(|i| i.time);
         let button = 44.0;
-        let mut y = lane.top();
+        let header = Rect::from_min_size(lane.min, vec2(lane.width(), 58.0));
+        self.exec_header(ui, header, index);
+        let mut y = header.bottom() + 4.0;
         for slot in 0..3 {
             let rect = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), button));
             self.exec_key(ui, rect, index, slot, format!("Fader {label} key {}", slot + 1), false);
             y += button + 4.0;
         }
         let bottom = lane.bottom() - 2.0 * (button + 4.0);
-        let track = Rect::from_min_max(pos2(lane.left(), y + 64.0), pos2(lane.right(), bottom - 42.0));
+        let track = Rect::from_min_max(pos2(lane.left(), y + 16.0), pos2(lane.right(), bottom - 40.0));
         let response = ui.interact(track, Id::unique(("fader", index)), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::slider(true, 0.0, format!("Fader {label}")));
         if response.secondary_clicked() || self.long_press(ui, &response, Target::Exec(index, 9)) {
@@ -182,14 +244,10 @@ impl Console {
         }
         let level = self.fader_level(page, index).unwrap_or(0.0);
         let state = self.exec_state(page, index);
-        let name = self.exec_name(page, index);
-        let cue = self.exec_cue_label(page, index).unwrap_or_default();
-        let effect = matches!(self.executor(page, index).assignment, crate::playback::Assignment::Effect(_));
-        let tint = if effect { GREEN } else { ACCENT };
+        let assignment = self.executor(page, index).assignment;
+        let effect = matches!(assignment, Assignment::Effect(_));
+        let tint = if assignment == Assignment::Empty { Color32::from_gray(90) } else if effect { GREEN } else { ACCENT };
         let painter = ui.painter();
-        painter.text(pos2(lane.center().x, y + 2.0), Align2::CENTER_TOP, &label, FontId::monospace(12.0), if state.shown() { tint } else { TEXT });
-        painter.text(pos2(lane.center().x, y + 18.0), Align2::CENTER_TOP, &name, FontId::proportional(12.0), if effect { GREEN } else { TEXT });
-        painter.text(pos2(lane.center().x, y + 33.0), Align2::CENTER_TOP, &cue, FontId::monospace(10.0), DIM);
         let slot = Rect::from_center_size(track.center(), vec2(8.0, track.height()));
         painter.rect_filled(slot, 4.0, Color32::from_gray(20));
         let filled = Rect::from_min_max(pos2(slot.left(), track.bottom() - level * track.height()), slot.max);
@@ -250,9 +308,85 @@ impl Console {
             let name = self.exec_name(page, index);
             painter.text(rect.center(), Align2::CENTER_CENTER, &name, FontId::proportional(12.0), if effect { GREEN } else { TEXT });
             painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, action.name(), FontId::monospace(10.0), DIM);
+        } else if executor.assignment == Assignment::Empty {
+            painter.text(rect.center(), Align2::CENTER_CENTER, "Empty", FontId::proportional(12.0), Color32::from_gray(110));
         } else {
             painter.text(rect.center(), Align2::CENTER_CENTER, action.name(), FontId::monospace(12.0), if action == crate::playback::Action::None { DIM } else { TEXT });
         }
+    }
+
+    fn exec_button(&mut self, ui: &mut Ui, rect: Rect, index: u32) {
+        let page = self.page;
+        let now = ui.input(|i| i.time);
+        let label = self.bank_label(index);
+        let executor = self.executor(page, index);
+        let action = executor.actions[0];
+        let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.34));
+        let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * 0.22), rect.max);
+        let centre = Rect::from_min_max(pos2(rect.left(), top.bottom()), pos2(rect.right(), bottom.top()));
+        let go = Rect::from_min_max(pos2(rect.center().x, bottom.top()), bottom.max);
+        let whole = ui.interact(rect, Id::unique(("exec-button", index)), Sense::click());
+        whole.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Button {label}")));
+        let go_response = ui.interact(go, Id::unique(("exec-go", index)), Sense::click());
+        go_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Button {label} action")));
+        let down = go_response.is_pointer_button_down_on();
+        let key = (index, 0);
+        if self.function.is_none() && action.held() {
+            if down && !self.pressed_keys.contains(&key) {
+                self.pressed_keys.insert(key);
+                self.exec_press(page, index, action, now);
+            } else if !down && self.pressed_keys.remove(&key) {
+                self.exec_release(page, index);
+            }
+        }
+        if go_response.clicked() && !self.exec_function(index) && !action.held() {
+            self.exec_action(page, index, action, now);
+        }
+        if go_response.secondary_clicked() || whole.secondary_clicked() || self.long_press(ui, &whole, Target::Exec(index, 0)) {
+            self.open_exec_cues(page, index);
+        }
+        if whole.clicked() {
+            if self.long_pressed {
+                self.long_pressed = false;
+            } else if !self.exec_function(index)
+                && let Some(pos) = whole.interact_pointer_pos()
+            {
+                if top.contains(pos) {
+                    self.open_exec_editor(page, index, None);
+                } else if centre.contains(pos) {
+                    self.open_exec_cues(page, index);
+                }
+            }
+        }
+        let (empty, priority, number, name, cue) = self.exec_summary(index);
+        let state = self.exec_state(page, index);
+        let painter = ui.painter();
+        if empty {
+            painter.rect(rect, 4.0, Color32::from_gray(44), Stroke::new(1.0, LINE), StrokeKind::Inside);
+            painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, index.to_string(), FontId::monospace(10.0), Color32::from_gray(130));
+            return;
+        }
+        let active = state.shown();
+        painter.rect(rect, 4.0, PANEL, Stroke::new(if active { 2.0 } else { 1.0 }, if active { ACCENT } else { LINE }), StrokeKind::Inside);
+        painter.rect_filled(top.shrink(1.0), 3.0, if active { ACCENT } else { PANEL3 });
+        let ink = if active { BG } else { TEXT };
+        painter.text(top.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, index.to_string(), FontId::monospace(10.0), ink);
+        painter.text(top.center_top() + vec2(0.0, 2.0), Align2::CENTER_TOP, &priority, FontId::monospace(10.0), ink);
+        painter.text(top.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, &number, FontId::monospace(10.0), ink);
+        painter.with_clip_rect(top).text(top.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, &name, FontId::proportional(12.0), ink);
+        let painter = painter.with_clip_rect(centre);
+        let mut parts = cue.splitn(2, ' ');
+        let (cue_number, cue_name) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
+        painter.text(centre.center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, &cue_number, FontId::proportional(13.0), Color32::from_rgb(90, 160, 255));
+        painter.text(centre.center(), Align2::LEFT_CENTER, &cue_name, FontId::proportional(12.0), TEXT);
+        let painter = ui.painter();
+        painter.line_segment([bottom.left_top(), bottom.right_top()], Stroke::new(1.0, LINE));
+        let meter = Rect::from_min_max(bottom.min + vec2(4.0, bottom.height() * 0.35), pos2(go.left() - 4.0, bottom.bottom() - bottom.height() * 0.35));
+        painter.rect_filled(meter, 2.0, Color32::from_gray(20));
+        let level = if active { self.fader_level(page, index).unwrap_or(1.0) } else { 0.0 };
+        painter.rect_filled(Rect::from_min_size(meter.min, vec2(meter.width() * level, meter.height())), 2.0, ACCENT);
+        painter.rect_filled(go.shrink(1.0), 2.0, if down { ACCENT.gamma_multiply(0.6) } else { PANEL2 });
+        painter.text(go.center(), Align2::CENTER_CENTER, action.name(), FontId::proportional(11.0), if active { ACCENT } else { TEXT });
     }
 
     fn button_groups(&mut self, ui: &mut Ui, area: Rect, first: u32, groups: u8, per_group: u8) {
@@ -280,8 +414,7 @@ impl Console {
             for b in 0..per_group as usize {
                 let index = first + (g * per_group as usize + b) as u32;
                 let rect = Rect::from_min_size(inner.min + vec2((b % columns) as f32 * cell.x, (b / columns) as f32 * cell.y), cell).shrink(3.0);
-                let label = self.bank_label(index);
-                self.exec_key(ui, rect, index, 0, format!("Button {label}"), true);
+                self.exec_button(ui, rect, index);
             }
         }
     }

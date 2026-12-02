@@ -32,6 +32,18 @@ impl Feature {
         }
     }
 
+    fn raw_channels(self) -> &'static [Channel] {
+        match self {
+            Feature::Dimmer => &[Channel::Dimmer, Channel::Shutter],
+            Feature::Position => &[Channel::Pan, Channel::Tilt],
+            Feature::Colour => &[Channel::Red, Channel::Green, Channel::Blue, Channel::White, Channel::ColourWheel],
+            Feature::Gobo => &[Channel::Gobo, Channel::GoboRotation],
+            Feature::Beam => &[Channel::Prism, Channel::PrismRotation, Channel::Frost, Channel::Iris],
+            Feature::Focus => &[Channel::Focus, Channel::Zoom],
+            Feature::Control => &[Channel::Speed, Channel::Control],
+        }
+    }
+
     fn elements(self) -> &'static [Element] {
         match self {
             Feature::Dimmer => &[Element::Fader(Channel::Dimmer, "Dimmer"), Element::Fader(Channel::Shutter, "Strobe")],
@@ -257,7 +269,7 @@ fn fader(ui: &mut Ui, size: Vec2, vertical: bool, label: &str, value: Option<f32
     let painter = ui.painter();
     painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, LINE), StrokeKind::Inside);
     let level = value.unwrap_or(0.0);
-    let text = value.map_or("--".to_string(), |v| format!("{:.0}%", v * 100.0));
+    let text = value.map_or("--".to_string(), |v| format!("{:.0}", v * 255.0));
     let track = if vertical {
         Rect::from_min_max(pos2(rect.center().x - 7.0, rect.top() + 26.0), pos2(rect.center().x + 7.0, rect.bottom() - 24.0))
     } else {
@@ -473,15 +485,36 @@ impl Console {
             .collect()
     }
 
-    fn feature_body(&mut self, ui: &mut Ui, feature: Feature) {
-        let elements = self.elements_for(feature);
+    fn body_elements(&self, feature: Feature) -> Vec<Element> {
+        if !self.controls_raw {
+            return self.elements_for(feature);
+        }
+        let channels = self.feature_channels();
+        feature.raw_channels().iter().filter(|c| channels.contains(c)).map(|c| Element::Fader(*c, c.name())).collect()
+    }
+
+    fn body_width(elements: &[Element]) -> f32 {
+        let widths: f32 = elements
+            .iter()
+            .map(|element| match element {
+                Element::Fader(..) => 64.0,
+                Element::Pad => BODY_HEIGHT,
+                Element::Wheel(_) => BODY_HEIGHT - 20.0,
+                Element::Picker => 254.0,
+                Element::Commands => 110.0,
+            })
+            .sum();
+        widths + 8.0 * elements.len().saturating_sub(1) as f32
+    }
+
+    fn feature_body(&mut self, ui: &mut Ui, elements: Vec<Element>) {
         if elements.is_empty() {
             ui.label(RichText::new("No fixture has these attributes").color(DIM));
             return;
         }
-        ui.horizontal_top(|ui| {
+        ui.with_layout(Layout::right_to_left(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for element in elements {
+            for element in elements.into_iter().rev() {
                 let extent = match element {
                     Element::Picker => 210.0,
                     _ => BODY_HEIGHT,
@@ -540,6 +573,8 @@ impl Console {
         let shown = Self::drawer_area(ctx, &format!("controls-{}", feature.name()), pivot).show(ctx, |ui| {
             super::unclip(ui);
             frame.show(ui, |ui| {
+                let elements = self.body_elements(feature);
+                ui.set_width(Self::body_width(&elements).max(330.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(feature.name().to_uppercase()).monospace().color(ACCENT));
                     ui.label(RichText::new(format!("{} selected", self.show.selection.len())).color(DIM));
@@ -547,12 +582,17 @@ impl Console {
                         if super::close_x(ui) {
                             self.controls_open = None;
                         }
+                        let raw = self.controls_raw;
+                        let button = egui::Button::new(RichText::new("RAW").size(15.0).strong().color(if raw { BG } else { TEXT })).fill(if raw { ACCENT } else { PANEL2 }).min_size(vec2(64.0, 44.0));
+                        if ui.add(button).clicked() {
+                            self.controls_raw = !raw;
+                        }
                     });
                 });
                 if self.show.selection.is_empty() {
                     ui.label(RichText::new("Select fixtures to use these controls").color(DIM));
                 }
-                self.feature_body(ui, feature);
+                self.feature_body(ui, elements);
             });
         });
         Self::fit_drawer(ctx, &shown.response, pivot);

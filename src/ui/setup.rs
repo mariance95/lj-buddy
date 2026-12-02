@@ -92,10 +92,6 @@ impl Entry {
         Self { letters: true, ..Self::numbers(field, title, text) }
     }
 
-    pub(super) fn name(field: Field, title: impl Into<String>, generic: impl Into<String>) -> Self {
-        Self { generic: Some(generic.into()), ..Self::letters(field, title, "") }
-    }
-
     fn add_thru(&mut self) {
         if self.thru && !self.text.to_ascii_lowercase().contains("thru") {
             self.text = format!("{} Thru ", self.text.trim_end());

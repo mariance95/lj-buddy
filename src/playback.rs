@@ -256,6 +256,15 @@ impl Priority {
             Priority::Otp => "OTP",
         }
     }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Priority::Low => "LO",
+            Priority::Mid => "MD",
+            Priority::High => "HI",
+            Priority::Otp => "OTP",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

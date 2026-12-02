@@ -9,7 +9,7 @@ use crate::screens::{FaderScreen, Page};
 use crate::show::{DRAFT, HistoryEntry, Show};
 use crate::theme::{ACCENT, DIM, ERROR, LINE, PANEL2, PANEL3, RED, TEXT};
 
-pub(super) const SAVE_WIDTH: f32 = 150.0;
+pub(super) const SAVE_WIDTH: f32 = 100.0;
 pub(super) const SETUP_WIDTH: f32 = 96.0;
 const DOUBLE_TAP: f64 = 0.35;
 const HISTORY_LIMIT: usize = 1000;
@@ -224,8 +224,8 @@ impl Console {
         let open = self.save_menu;
         painter.rect(rect, 6.0, if open { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if open { ACCENT } else { LINE }), StrokeKind::Inside);
         painter.text(rect.center_top() + vec2(0.0, 9.0), Align2::CENTER_TOP, "Save", FontId::proportional(16.0), TEXT);
-        let saved = if self.path.is_some() { "" } else { " · not saved" };
-        painter.text(rect.center_bottom() + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, format!("{}{saved}", self.show.name), FontId::monospace(10.0), DIM);
+        let saved = if self.path.is_some() { self.show.name.clone() } else { "not saved".into() };
+        painter.with_clip_rect(rect.shrink(4.0)).text(rect.center_bottom() + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, saved, FontId::monospace(10.0), DIM);
         if response.clicked() {
             match self.save_tap.take() {
                 Some(first) if now - first < DOUBLE_TAP => {
@@ -353,12 +353,22 @@ impl Console {
         let BackupSettings { minutes, limit } = self.backups;
         egui::Grid::new("backup-settings").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
             ui.label(RichText::new("Every").size(15.0));
-            if value_button(ui, format!("{minutes} min"), "Backup minutes".into(), vec2(160.0, 48.0)).clicked() {
+            let field = value_button(ui, format!("{minutes} min"), "Backup minutes".into(), vec2(160.0, 48.0));
+            let steps = super::setup::value_steps(ui, &field);
+            if steps != 0.0 {
+                self.backups.minutes = (minutes as f32 + steps).clamp(1.0, 240.0) as _;
+            }
+            if field.clicked() {
                 self.entry = Some(Entry::numbers(Field::BackupMinutes, "Minutes between automatic backups", minutes.to_string()));
             }
             ui.end_row();
             ui.label(RichText::new("Keep").size(15.0));
-            if value_button(ui, format!("{limit} backups"), "Backup limit".into(), vec2(160.0, 48.0)).clicked() {
+            let field = value_button(ui, format!("{limit} backups"), "Backup limit".into(), vec2(160.0, 48.0));
+            let steps = super::setup::value_steps(ui, &field);
+            if steps != 0.0 {
+                self.backups.limit = (limit as f32 + steps).clamp(1.0, file::MAX_BACKUPS as f32) as _;
+            }
+            if field.clicked() {
                 self.entry = Some(Entry::numbers(Field::BackupLimit, format!("Backups to keep (1 to {})", file::MAX_BACKUPS), limit.to_string()));
             }
             ui.end_row();

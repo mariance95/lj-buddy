@@ -342,8 +342,7 @@ impl Console {
             frame.show(ui, |ui| super::steady(ui, if self.wheels_open { "effects-compact" } else { "effects" }, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 ui.set_min_height((pivot.y - 104.0).max(200.0));
-                let in_window = self.screens[self.current].panels.iter().any(|p| p.view == crate::screens::View::EffectEditor);
-                match self.effect_edit.filter(|id| self.show.effect(*id).is_some() && !in_window) {
+                match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
                     Some(id) => self.effect_editor(ui, id),
                     None => {
                         ui.label(RichText::new("EFFECTS").monospace().color(PINK));
@@ -560,8 +559,12 @@ impl Console {
             if position {
                 ui.add_space(20.0);
                 ui.label(RichText::new("ANGLE").monospace().color(DIM));
-                let angle = ui.add(egui::Button::new(RichText::new(format!("{:.0}°", layer.rotation.rem_euclid(360.0))).monospace().size(15.0)).min_size(vec2(80.0, 44.0)));
+                let angle = ui.add(egui::Button::new(RichText::new(format!("{:.0}°", layer.rotation.rem_euclid(360.0))).monospace().size(15.0)).min_size(vec2(80.0, 44.0)).sense(Sense::click_and_drag()));
                 labeled(&angle, "Angle".into());
+                let steps = super::setup::value_steps(ui, &angle);
+                if steps != 0.0 {
+                    layer.rotation = (layer.rotation + steps).rem_euclid(360.0);
+                }
                 if angle.clicked() {
                     open_entry = Some(Entry::numbers(Field::EffectAngle(id, selected), "Angle of the shape (0 to 360)", format!("{:.0}", layer.rotation.rem_euclid(360.0))));
                 }

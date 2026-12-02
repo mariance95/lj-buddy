@@ -158,8 +158,26 @@ pub(super) fn big_button(ui: &mut Ui, text: impl Into<String>, size: Vec2) -> Re
     ui.add(egui::Button::new(RichText::new(text.into()).size(15.0)).min_size(size))
 }
 
+pub(super) fn value_steps(ui: &Ui, response: &Response) -> f32 {
+    let id = response.id.with("steps");
+    let mut pending: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    if response.drag_started() {
+        pending = 0.0;
+    }
+    if response.dragged() {
+        pending -= response.drag_delta().y / 6.0;
+    }
+    let mut steps = pending.trunc();
+    pending -= steps;
+    ui.data_mut(|d| d.insert_temp(id, pending));
+    if response.hovered() {
+        steps += ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum::<f32>());
+    }
+    steps
+}
+
 pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
-    let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size));
+    let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size).sense(Sense::click_and_drag()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     response
 }
@@ -222,7 +240,12 @@ impl Console {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Back! steps").size(15.0));
             let back = self.settings.back;
-            if value_button(ui, back.to_string(), "Back steps".into(), vec2(120.0, 48.0)).clicked() {
+            let field = value_button(ui, back.to_string(), "Back steps".into(), vec2(120.0, 48.0));
+            let steps = value_steps(ui, &field);
+            if steps != 0.0 {
+                self.settings.back = (back as f32 + steps).clamp(1.0, 100.0) as u32;
+            }
+            if field.clicked() {
                 self.entry = Some(Entry::numbers(Field::BackLevels, "How many changes Back! can undo (1 to 100)", back.to_string()));
             }
         });
@@ -466,12 +489,23 @@ impl Console {
             ui.add_space(8.0);
             egui::Grid::new("add-fields").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
                 ui.label(RichText::new("Quantity").size(15.0));
-                if value_button(ui, adding.count.to_string(), "Quantity".into(), vec2(180.0, 48.0)).clicked() {
+                let field = value_button(ui, adding.count.to_string(), "Quantity".into(), vec2(180.0, 48.0));
+                let steps = value_steps(ui, &field);
+                if steps != 0.0 {
+                    adding.count = (adding.count as f32 + steps).clamp(1.0, 512.0) as u32;
+                }
+                if field.clicked() {
                     open_entry = Some(Entry::numbers(Field::AddCount, "Quantity", adding.count.to_string()));
                 }
                 ui.end_row();
                 ui.label(RichText::new("First ID").size(15.0));
-                if value_button(ui, adding.first_id.to_string(), "First ID".into(), vec2(180.0, 48.0)).clicked() {
+                let field = value_button(ui, adding.first_id.to_string(), "First ID".into(), vec2(180.0, 48.0));
+                let steps = value_steps(ui, &field);
+                if steps != 0.0 {
+                    adding.first_id = (adding.first_id as f32 + steps).max(1.0) as u32;
+                    adding.auto_id = false;
+                }
+                if field.clicked() {
                     open_entry = Some(Entry::numbers(Field::AddFirstId, "First ID", adding.first_id.to_string()));
                 }
                 ui.end_row();
@@ -560,7 +594,12 @@ impl Console {
                 }
                 ui.end_row();
                 for (index, route) in routes.iter().enumerate() {
-                    if value_button(ui, route.universe.to_string(), format!("Universe {}", route.universe), vec2(100.0, 48.0)).clicked() {
+                    let field = value_button(ui, route.universe.to_string(), format!("Universe {}", route.universe), vec2(100.0, 48.0));
+                    let steps = value_steps(ui, &field);
+                    if steps != 0.0 {
+                        let _ = self.settings.output.set_universe(index, (route.universe as f32 + steps).max(1.0) as u16);
+                    }
+                    if field.clicked() {
                         self.entry = Some(Entry::numbers(Field::Universe(index), "Universe", route.universe.to_string()));
                     }
                     let protocol = value_button(ui, route.protocol.name(), format!("Universe {} protocol", route.universe), vec2(110.0, 48.0));

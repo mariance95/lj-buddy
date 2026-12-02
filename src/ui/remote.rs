@@ -385,7 +385,12 @@ impl Console {
             ui.label(RichText::new("Port").size(15.0));
             ui.add_space(52.0);
             let port = self.settings.web.port;
-            if value_button(ui, port.to_string(), "Web port".into(), vec2(120.0, 44.0)).clicked() {
+            let field = value_button(ui, port.to_string(), "Web port".into(), vec2(120.0, 44.0));
+            let steps = super::setup::value_steps(ui, &field);
+            if steps != 0.0 {
+                self.settings.web.port = (port as f32 + steps).clamp(1024.0, 65535.0) as u16;
+            }
+            if field.clicked() {
                 self.entry = Some(Entry::numbers(Field::WebPort, "Webserver port (1024 to 65535)", port.to_string()));
             }
         });

@@ -578,6 +578,10 @@ pub fn parse_with(input: &str, groups: &dyn Fn(u32) -> Vec<u32>, fixtures: &[u32
     Ok(Command { selection, level, ..Default::default() })
 }
 
+pub fn is_keyword(text: &str) -> bool {
+    !matches!(word(text), Word::Number(_) | Word::Other(_))
+}
+
 pub fn append(line: &mut String, key: &str) {
     let digit = key.chars().all(|c| c.is_ascii_digit() || c == '.');
     let joins = digit && line.ends_with(|c: char| c.is_ascii_digit() || c == '.');

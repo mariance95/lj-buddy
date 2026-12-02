@@ -55,6 +55,7 @@ pub enum View {
     Controls,
     ColourPicker,
     EffectEditor,
+    Wheels,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,7 +75,7 @@ impl View {
             View::Fixtures => "Fixture sheet",
             View::Stage => "Stage view",
             View::Stage3d => "3D view",
-            View::Programmer => "Programmer",
+            View::Programmer => "Command",
             View::GroupPool => "Groups",
             View::EffectPool => "Effects",
             View::PagePool => "Pages",
@@ -89,6 +90,7 @@ impl View {
             View::Controls => "Attribute controls",
             View::ColourPicker => "Color picker",
             View::EffectEditor => "Effect editor",
+            View::Wheels => "Wheels",
         }
     }
 
@@ -152,7 +154,7 @@ pub fn categories() -> Vec<Category> {
         Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool] },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
         Category { name: "Others", views: vec![View::ColourPicker, View::EffectEditor, View::Stage, View::Stage3d] },
-        Category { name: "System", views: vec![View::Clock, View::Controls] },
+        Category { name: "System", views: vec![View::Clock, View::Controls, View::Programmer, View::Wheels] },
     ]
 }
 

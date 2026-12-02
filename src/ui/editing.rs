@@ -101,10 +101,7 @@ impl Console {
                 self.message = Ok(format!("Editing {name}: select its fixtures and press Update"));
             }
             PoolKind::Effects => {
-                let window = self.screens[self.current].panels.iter().any(|p| p.view == crate::screens::View::EffectEditor);
-                if !window {
-                    self.open_effects(true);
-                }
+                self.open_effects(true);
                 if exists {
                     self.open_effect(number as u32);
                     self.editing = Some(Editing { kind, number, draft: None, confirm: false });

@@ -530,7 +530,7 @@ impl Console {
         });
     }
 
-    fn feature_button(&self, ui: &mut Ui, feature: Feature, size: Vec2, label: String) -> bool {
+    fn feature_button(&mut self, ui: &mut Ui, feature: Feature, size: Vec2, label: String) -> bool {
         let on = self.controls_open == Some(feature);
         let (fill, ink) = if on { (ACCENT, BG) } else { (PANEL2, TEXT) };
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -538,6 +538,9 @@ impl Console {
         let stroke = Stroke::new(1.0, if response.hovered() { ACCENT } else { LINE });
         ui.painter().rect(rect, 6.0, if response.is_pointer_button_down_on() && !on { PANEL3 } else { fill }, stroke, StrokeKind::Inside);
         ui.painter().with_clip_rect(rect).text(rect.center(), Align2::CENTER_CENTER, feature.name(), FontId::proportional(14.0), ink);
+        if response.clicked() {
+            self.controls_anchor = Some(rect);
+        }
         response.clicked()
     }
 
@@ -562,6 +565,7 @@ impl Console {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for feature in Feature::ALL {
                     if self.feature_button(ui, feature, vec2(110.0, 46.0), format!("Attribute {}", feature.name())) {
+                        self.controls_anchor = None;
                         self.toggle_feature(feature);
                     }
                 }
@@ -576,7 +580,12 @@ impl Console {
         let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8).inner_margin(egui::Margin::same(12));
         let left = if self.attributes_rect.is_positive() { self.attributes_rect.left() } else { anchor.left() };
         let pivot = pos2(left - 6.0, self.drawer_bottom(anchor));
-        let shown = Self::drawer_area(ctx, &format!("controls-{}", feature.name()), pivot).show(ctx, |ui| {
+        let area = match self.controls_anchor {
+            Some(button) => egui::Area::new(egui::Id::unique(("controls-below", feature.name()))).order(egui::Order::Foreground).fixed_pos(button.left_bottom() + vec2(0.0, 4.0)).constrain(true),
+            None => Self::drawer_area(ctx, &format!("controls-{}", feature.name()), pivot),
+        };
+        let floating = self.controls_anchor.is_some();
+        let shown = area.show(ctx, |ui| {
             super::unclip(ui);
             frame.show(ui, |ui| {
                 let elements = self.body_elements(feature);
@@ -601,7 +610,9 @@ impl Console {
                 self.feature_body(ui, elements);
             });
         });
-        Self::fit_drawer(ctx, &shown.response, pivot);
+        if !floating {
+            Self::fit_drawer(ctx, &shown.response, pivot);
+        }
     }
 
     pub(super) fn controls_window(&mut self, ui: &mut Ui) {

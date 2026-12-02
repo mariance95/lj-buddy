@@ -211,8 +211,14 @@ impl Console {
             ui.set_width(WHEEL);
             let (name, value) = target.map(|t| self.wheel_text(t)).unwrap_or_default();
             let colour = target.map_or(DIM, |t| self.wheel_colour(t));
-            let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, 54.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, 54.0), Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheel {} value", slot + 1)));
+            let steps = super::setup::value_steps(ui, &response);
+            if steps != 0.0
+                && let Some(target) = target
+            {
+                self.turn_wheel(target, steps);
+            }
             let painter = ui.painter();
             let header = Rect::from_min_size(rect.min, vec2(WHEEL, 22.0));
             painter.rect(rect, 4.0, PANEL2, Stroke::new(1.0, if target.is_some() { ACCENT.gamma_multiply(0.6) } else { LINE }), StrokeKind::Inside);
@@ -289,7 +295,7 @@ impl Console {
         self.wheels_rect = Self::fit_drawer(ctx, &area.response, pivot);
     }
 
-    fn wheels_body(&mut self, ui: &mut Ui) {
+    pub(super) fn wheels_body(&mut self, ui: &mut Ui) {
         let effect = self.effect_wheels().is_some();
         let attributes = self.selected_attributes();
         let current = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied());

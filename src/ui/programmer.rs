@@ -1,4 +1,4 @@
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::Console;
 use crate::command::{self, Level};
@@ -49,17 +49,14 @@ impl Function {
     }
 }
 
-const COLUMNS: [&[&str]; 4] = [
-    &["Store", "Back!", "Edit", "Copy", "Move", "Delete"],
-    &["Group", "Fixture", "Attribute", "Preset", "Effect", "Highlight"],
-    &["Exec", "Cue", "Assign", "Label", "Style"],
-    &["Blind", "BlackOut", "Page"],
-];
-const ROWS: usize = 6;
+const EDITING: [&str; 3] = ["Delete", "Move", "Copy"];
+const OBJECTS: [&str; 5] = ["Group", "Fixture", "Attribute", "Preset", "Effect"];
+const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit"], &["Highlight"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
+const ROWS: usize = 5;
 const MASTER_WIDTH: f32 = 64.0;
 
 fn function_key(key: &str) -> bool {
-    COLUMNS.iter().any(|column| column.contains(&key))
+    EDITING.contains(&key) || OBJECTS.contains(&key) || COLUMNS.iter().any(|column| column.contains(&key))
 }
 
 const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
@@ -231,12 +228,23 @@ impl Console {
     }
 
     fn arm(&mut self, function: Function) {
+        let word = if function == Function::DeleteStyle { "Style" } else { function.name() };
         if self.function == Some(function) {
             self.disarm();
+            if self.line.trim_end().ends_with(word) {
+                let keep = self.line.trim_end().len() - word.len();
+                self.line.truncate(keep);
+                self.line = self.line.trim_end().to_string();
+            }
             self.message = Ok(format!("{} cancelled", function.name()));
         } else {
             self.function = Some(function);
             self.function_source = None;
+            self.copy_source = None;
+            if function != Function::Store && !self.line.trim_end().ends_with(word) {
+                command::append(&mut self.line, word);
+            }
+            self.armed_line = true;
             self.message = Ok(function.hint().into());
         }
     }
@@ -266,8 +274,9 @@ impl Console {
             "Edit" => {
                 if self.line.trim().is_empty() {
                     self.arm(Function::Edit);
+                } else {
+                    command::append(&mut self.line, key);
                 }
-                command::append(&mut self.line, key);
             }
             "Exec" | "Cue" => command::append(&mut self.line, key),
             "Highlight" => {
@@ -298,18 +307,47 @@ impl Console {
         }
     }
 
-    pub(super) fn programmer(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical().id_salt("programmer").show(ui, |ui| self.programmer_keys(ui));
-    }
-
-    fn programmer_keys(&mut self, ui: &mut Ui) {
+    pub(super) fn programmer_keys(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let full = ui.available_width();
         let mut pressed: Option<&str> = None;
 
-        let wide = ((full - MASTER_WIDTH - 4.0 * GAP) / 4.0).max(20.0);
+        let key_button = |this: &Self, ui: &mut Ui, key: &'static str, width: f32| -> bool {
+            let (fill, ink) = if key == "Store" {
+                (if this.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
+            } else if key == "BlackOut" && this.blackout {
+                (ERROR, BG)
+            } else if this.key_lit(key) {
+                (ACCENT, BG)
+            } else {
+                (PANEL3, TEXT)
+            };
+            ui.add_sized([width, KEY_HEIGHT], egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill)).clicked()
+        };
+        let third = ((full - 2.0 * GAP) / 3.0).max(20.0);
+        ui.horizontal(|ui| {
+            for key in EDITING {
+                if key_button(self, ui, key, third) {
+                    pressed = Some(key);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let fifth = ((full - 4.0 * GAP) / 5.0).max(20.0);
+        ui.horizontal(|ui| {
+            for key in OBJECTS {
+                if key_button(self, ui, key, fifth) {
+                    pressed = Some(key);
+                }
+            }
+        });
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(2.0);
+        let spread = 3.0 * GAP;
+        let wide = ((full - MASTER_WIDTH - 4.0 * spread) / 4.0).max(20.0);
         ui.horizontal_top(|ui| {
-            egui::Grid::new("function-keys").spacing(vec2(GAP, GAP)).show(ui, |ui| {
+            egui::Grid::new("function-keys").spacing(vec2(spread, GAP)).show(ui, |ui| {
                 for row in 0..ROWS {
                     for column in COLUMNS {
                         let slot = ROWS - 1 - row;
@@ -317,17 +355,7 @@ impl Console {
                             ui.allocate_exact_size(vec2(wide, KEY_HEIGHT), Sense::hover());
                             continue;
                         };
-                        let (fill, ink) = if key == "Store" {
-                            (if self.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
-                        } else if key == "BlackOut" && self.blackout {
-                            (ERROR, BG)
-                        } else if self.key_lit(key) {
-                            (ACCENT, BG)
-                        } else {
-                            (PANEL3, TEXT)
-                        };
-                        let button = egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill);
-                        if ui.add_sized([wide, KEY_HEIGHT], button).clicked() {
+                        if key_button(self, ui, key, wide) {
                             pressed = Some(key);
                         }
                     }
@@ -412,12 +440,6 @@ impl Console {
                 super::unclip(ui);
                 frame.show(ui, |ui| super::steady(ui, "command", |ui| {
                     ui.set_width(DRAWER_WIDTH);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("PROGRAMMER").monospace().color(DIM));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} selected", self.show.selection.len())).monospace().color(ACCENT));
-                        });
-                    });
                     self.programmer_keys(ui);
                 }));
             });

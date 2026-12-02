@@ -59,7 +59,7 @@ impl Console {
         self.pages.get(&page).and_then(|p| p.executors.get(&index)).cloned().unwrap_or_else(|| if self.exec_is_fader(index) { Executor::fader() } else { Executor::button() })
     }
 
-    fn executor_mut(&mut self, page: u16, index: u32) -> &mut Executor {
+    pub(super) fn executor_mut(&mut self, page: u16, index: u32) -> &mut Executor {
         let fader = self.exec_is_fader(index);
         let page = self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page));
         page.executors.entry(index).or_insert_with(|| if fader { Executor::fader() } else { Executor::button() })
@@ -244,8 +244,17 @@ impl Console {
                 }
             }
         }
-        if self.show.effect(crate::show::DRAFT).is_some_and(|e| !e.running()) {
-            let _ = self.show.start_effect(crate::show::DRAFT, now);
+        let preview = self.show.effect(crate::show::DRAFT).map(|e| (e.running(), e.scope == crate::effects::Scope::Selective && !e.fixtures.is_empty()));
+        match preview {
+            Some((false, true)) => {
+                let _ = self.show.start_effect(crate::show::DRAFT, now);
+            }
+            Some((true, false)) => {
+                if let Some(draft) = self.show.effect_mut(crate::show::DRAFT) {
+                    draft.run = None;
+                }
+            }
+            _ => {}
         }
         for (id, (level, rate)) in &wanted {
             if self.show.effect(*id).is_some_and(|e| !e.running()) {
@@ -405,6 +414,30 @@ impl Console {
                 self.line.clear();
                 self.checkpoint();
                 self.open_exec_editor(page, index, None);
+            }
+            Function::Copy | Function::Move => {
+                let moving = function == Function::Move;
+                match self.copy_source {
+                    Some(super::CopySource::Exec(from_page, from)) if (from_page, from) != (page, index) => {
+                        let executor = self.executor(from_page, from);
+                        let level = self.pages.get(&from_page).and_then(|p| p.levels.get(&from)).copied();
+                        *self.executor_mut(page, index) = executor;
+                        if let Some(level) = level {
+                            self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page)).levels.insert(index, level);
+                        }
+                        if moving {
+                            self.executor_mut(from_page, from).assignment = Assignment::Empty;
+                            self.playback.remove(&(from_page, from));
+                        }
+                        self.copy_source = None;
+                        self.message = Ok(format!("Exec {from_page}.{from} {} to {label}", if moving { "moved" } else { "copied" }));
+                    }
+                    _ => {
+                        self.copy_source = Some(super::CopySource::Exec(page, index));
+                        self.message = Ok(format!("{label}: now tap where it goes"));
+                        return true;
+                    }
+                }
             }
             Function::Delete => {
                 self.executor_mut(page, index).assignment = Assignment::Empty;
@@ -645,7 +678,17 @@ fn cue_list(ui: &mut Ui, sequence: &mut crate::playback::Sequence, editor: &mut 
                         CueParam::Delay => cue.delay,
                     };
                     let shown = if param == CueParam::Time && cue.trigger != Trigger::Time { "—".to_string() } else { format!("{value}s") };
-                    if value_button(ui, shown, format!("Cue {} {}", cue.number, param.name().to_lowercase()), vec2(80.0, 44.0)).clicked() {
+                    let field = value_button(ui, shown, format!("Cue {} {}", cue.number, param.name().to_lowercase()), vec2(80.0, 44.0));
+                    let steps = super::setup::value_steps(ui, &field);
+                    if steps != 0.0 {
+                        let slot = match param {
+                            CueParam::Time => &mut cue.time,
+                            CueParam::Fade => &mut cue.fade,
+                            CueParam::Delay => &mut cue.delay,
+                        };
+                        *slot = ((*slot + steps * 0.1).max(0.0) * 10.0).round() / 10.0;
+                    }
+                    if field.clicked() {
                         *open_entry = Some(Entry::numbers(Field::CueValue(id, position, param), format!("{} for cue {} (seconds)", param.name(), cue.number), value.to_string()));
                     }
                 }

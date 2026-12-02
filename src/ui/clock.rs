@@ -96,12 +96,10 @@ impl Console {
     }
 
     pub(super) fn window_options(&mut self, index: usize, view: View, _anchor: Rect) {
-        if !self.sheet_options(view).is_empty() || view == View::Stage3d {
-            self.window_options = Some(index);
-        } else if view == View::Stage {
+        if view == View::Stage {
             self.stage_setup = true;
         } else {
-            self.message = Ok(format!("{} has no options yet", view.name()));
+            self.window_options = Some(index);
         }
     }
 
@@ -113,14 +111,24 @@ impl Console {
         };
         let options = self.sheet_options(panel.view);
         let mut close = false;
+        let mut remove_window = false;
         let mut chosen = None;
         let modal = egui::Modal::new(egui::Id::unique("window-options")).show(ctx, |ui| {
             super::steady(ui, "window-options", |ui| {
                 ui.set_width(380.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(panel.view.name()).size(18.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = super::close_x(ui));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = super::close_x(ui);
+                        let remove = ui.add(egui::Button::new(egui::RichText::new("Close window").size(14.0).color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(120.0, 44.0)));
+                        if remove.clicked() {
+                            remove_window = true;
+                        }
+                    });
                 });
+                if options.is_empty() && panel.view != View::Stage3d {
+                    ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM));
+                }
                 if panel.view == View::Stage3d {
                     self.view3d_options(ui);
                     return;
@@ -137,6 +145,13 @@ impl Console {
         });
         if let Some(position) = chosen {
             self.screens[self.current].panels[index].option = position as u16;
+        }
+        if remove_window {
+            self.checkpoint();
+            self.screens[self.current].panels.remove(index);
+            self.window_options = None;
+            self.message = Ok(format!("{} closed", panel.view.name()));
+            return;
         }
         if close || modal.should_close() {
             self.window_options = None;

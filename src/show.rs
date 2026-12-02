@@ -1248,6 +1248,9 @@ impl Show {
         self.effects.retain(|e| e.id != DRAFT);
         let mut draft = Effect::new(DRAFT, target, self.selection.clone());
         draft.name = "New effect".into();
+        if !self.selection.is_empty() {
+            draft.scope = Scope::Selective;
+        }
         self.effects.push(draft);
     }
 
@@ -1986,6 +1989,8 @@ mod tests {
         let mut show = Show::demo();
         show.select(&[1, 2, 3]);
         show.new_draft(Target::Channel(Channel::Dimmer));
+        assert_eq!(show.effect(DRAFT).unwrap().scope, Scope::Selective, "a draft made with a selection previews on it");
+        show.effect_mut(DRAFT).unwrap().scope = Scope::Universal;
         assert!(show.store_effect(DRAFT, 5));
         assert!(show.effect(DRAFT).is_none());
         show.select(&[5, 6]);

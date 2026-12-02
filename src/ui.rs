@@ -246,6 +246,15 @@ pub struct Console {
     world_tool: stage3d::WorldTool,
     world_axis: stage3d::Axis,
     align_amount: [f32; 4],
+    copy_source: Option<CopySource>,
+    armed_line: bool,
+    controls_anchor: Option<Rect>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum CopySource {
+    Screen(usize),
+    Exec(u16, u32),
 }
 
 impl Console {
@@ -384,6 +393,9 @@ impl Console {
             world_tool: stage3d::WorldTool::Move,
             world_axis: stage3d::Axis::Local,
             align_amount: [0.0; 4],
+            copy_source: None,
+            armed_line: false,
+            controls_anchor: None,
         }
     }
 
@@ -519,9 +531,13 @@ impl Console {
             return;
         }
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("LJ").strong().size(18.0).color(ACCENT));
+            let logo = ui.add(egui::Label::new(RichText::new("LJ").strong().size(18.0).color(ACCENT)).sense(Sense::click()));
             ui.add_space(-6.0);
-            ui.label(RichText::new("Buddy").strong().size(18.0));
+            let buddy = ui.add(egui::Label::new(RichText::new("Buddy").strong().size(18.0)).sense(Sense::click()));
+            if logo.double_clicked() || buddy.double_clicked() {
+                let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
             ui.add_space(20.0);
             for index in 0..SCREEN_COUNT {
                 self.screen_button(ui, index);
@@ -570,6 +586,24 @@ impl Console {
                 self.screens[index].panels.clear();
                 self.function = None;
                 self.message = Ok(format!("Screen {}.{} deleted", self.page, index + 1));
+            } else if matches!(self.function, Some(Function::Copy | Function::Move)) {
+                let moving = self.function == Some(Function::Move);
+                match self.copy_source {
+                    Some(CopySource::Screen(from)) if from != index => {
+                        self.checkpoint();
+                        self.screens[index] = self.screens[from].clone();
+                        if moving {
+                            self.screens[from] = Screen::default();
+                        }
+                        self.function = None;
+                        self.copy_source = None;
+                        self.message = Ok(format!("Screen {}.{} {} to {}.{}", self.page, from + 1, if moving { "moved" } else { "copied" }, self.page, index + 1));
+                    }
+                    _ => {
+                        self.copy_source = Some(CopySource::Screen(index));
+                        self.message = Ok(format!("Screen {}.{}: now tap where it goes", self.page, index + 1));
+                    }
+                }
             } else {
                 self.select_screen(index);
             }
@@ -967,7 +1001,11 @@ impl Console {
                 View::EffectEditor => self.effect_editor_window(ui),
                 View::Stage => self.stage(ui),
                 View::Stage3d => self.stage3d(ui),
-                View::Programmer => self.programmer(ui),
+                View::Programmer => self.scaled_window(ui, "command-window", vec2(programmer::DRAWER_WIDTH, 590.0), |this, ui| this.programmer_keys(ui)),
+                View::Wheels => self.scaled_window(ui, "wheels-window", vec2(wheels::WHEELS_WIDTH, 330.0), |this, ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    this.wheels_body(ui);
+                }),
                 _ => self.sheet(ui, index, view, panel.option),
             }
         });
@@ -979,7 +1017,7 @@ impl Console {
         let mut chosen = None;
         let mut cancel = false;
         let modal = egui::Modal::new(Id::unique("picker")).show(ctx, |ui| {
-            ui.set_width(640.0);
+            ui.set_width(780.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (index, category) in categories.iter().enumerate() {
@@ -1000,7 +1038,7 @@ impl Console {
             });
             let frame = egui::Frame::new().fill(PANEL3).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::same(10));
             frame.show(ui, |ui| {
-                ui.set_min_size(vec2(616.0, 280.0));
+                ui.set_min_size(vec2(756.0, 280.0));
                 if categories[picker.category].views.is_empty() {
                     ui.label(RichText::new("Nothing here yet").color(DIM));
                 }
@@ -1036,11 +1074,20 @@ impl Console {
         let narrow = ui.available_width() < 600.0;
         ui.horizontal_centered(|ui| {
             self.console_button(ui);
-            match self.function {
-                Some(function) => ui.label(RichText::new(format!("[{}]>", function.name())).monospace().strong().color(ACCENT)),
-                None => ui.label(RichText::new("[Fixture]>").monospace().color(DIM)),
+            ui.label(RichText::new("[Fixture]>").monospace().color(DIM));
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                for piece in text.as_str().split_inclusive(' ') {
+                    let word = piece.trim_end();
+                    let colour = if crate::command::is_keyword(word) { ACCENT } else { TEXT };
+                    job.append(piece, 0.0, egui::TextFormat { font_id: font.clone(), color: colour, ..Default::default() });
+                }
+                job.keep_trailing_whitespace = true;
+                ui.fonts_mut(|f| f.layout_job(job))
             };
             let edit = egui::TextEdit::singleline(&mut self.line)
+                .layouter(&mut layouter)
                 .font(egui::TextStyle::Monospace)
                 .frame(egui::Frame::NONE)
                 .desired_width(ui.available_width() * if narrow { 0.62 } else { 0.45 })
@@ -1088,6 +1135,19 @@ fn dropdown_arrow(painter: &egui::Painter, rect: Rect, colour: Color32) {
 }
 
 impl Console {
+    fn scaled_window(&mut self, ui: &mut Ui, key: &str, natural: egui::Vec2, add: impl FnOnce(&mut Self, &mut Ui)) {
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, Sense::hover());
+        let scale = (rect.width() / natural.x).min(rect.height() / natural.y).clamp(0.6, 1.0);
+        let ctx = ui.ctx().clone();
+        let area = egui::Area::new(Id::unique(("scaled", key))).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(&ctx, |ui| {
+            ui.set_clip_rect(Rect::from_min_size(rect.min, rect.size() / scale));
+            ui.set_width(natural.x);
+            add(self, ui);
+        });
+        ctx.set_transform_layer(area.response.layer_id, egui::emath::TSTransform::new(rect.min.to_vec2() * (1.0 - scale), scale));
+    }
+
     fn drawer_area(ctx: &egui::Context, id: &str, pivot: Pos2) -> egui::Area {
         let narrow = ctx.content_rect().width() < 900.0;
         egui::Area::new(Id::unique(id)).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pivot).constrain(!narrow)
@@ -1106,7 +1166,8 @@ impl Console {
     }
 
     fn drawer_bottom(&self, anchor: Rect) -> f32 {
-        if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { anchor.bottom() }
+        let floor = if self.wheels_button.is_positive() { self.wheels_button.bottom() } else { anchor.bottom() };
+        if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { floor }
     }
 }
 
@@ -1226,6 +1287,10 @@ impl eframe::App for Console {
         if !cfg!(target_arch = "wasm32") {
             self.auto_backup(&ctx, now);
         }
+        if self.armed_line && self.function.is_none() {
+            self.armed_line = false;
+            self.line.clear();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1280,6 +1345,13 @@ mod screen_tests {
             self.0.remove(key);
         }
         fn flush(&mut self) {}
+    }
+
+    impl Console {
+        fn executor_mut_for_test(&mut self, page: u16, index: u32) {
+            let id = self.show.new_sequence(None);
+            self.executor_mut(page, index).assignment = crate::playback::Assignment::Sequence(id);
+        }
     }
 
     fn harness() -> Harness<'static, Console> {
@@ -1610,7 +1682,8 @@ mod screen_tests {
         let delete = harness.get_by_label("Delete").rect();
         let back = harness.get_by_label("Back!").rect();
         assert!(store.top() > back.top() && back.top() > delete.top(), "the first column counts from the bottom up");
-        assert!(harness.get_by_label("Group").rect().top() == store.top(), "Store, Group, Exec and Blind share the bottom row");
+        assert!(harness.get_by_label("Highlight").rect().top() == store.top(), "Store, Highlight, Exec and Blind share the bottom row");
+        assert!(delete.top() < harness.get_by_label("Group").rect().top(), "Delete, Move and Copy sit on top");
         let master = harness.get_by_label("Master").rect();
         assert!(master.left() > harness.get_by_label("BlackOut").rect().right(), "the master fader sits right of the keys");
 
@@ -1858,6 +1931,7 @@ mod screen_tests {
         harness.state_mut().show.select(&[1, 2, 3, 4]);
         for slot in [1, 2] {
             harness.state_mut().show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            harness.state_mut().show.effect_mut(DRAFT).unwrap().scope = Scope::Universal;
             harness.state_mut().show.store_effect(DRAFT, slot);
         }
         tap(&mut harness, "Effects");
@@ -2794,6 +2868,7 @@ mod screen_tests {
             let show = &mut harness.state_mut().show;
             show.select(&[1, 2]);
             show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            show.effect_mut(DRAFT).unwrap().scope = Scope::Universal;
             show.store_effect(DRAFT, 1);
             show.select(&[]);
         }
@@ -2988,5 +3063,45 @@ mod screen_tests {
         let settled = effect.degrees(&layer, &moved, 0, 3.0);
         let expected = (360.0 * 3.0 - 180.0f32).rem_euclid(360.0);
         assert!((settled - expected).abs() < 1.0, "{settled} vs {expected}");
+    }
+
+    #[test]
+    fn copy_and_close_windows_and_new_layout() {
+        let mut harness = harness();
+        layout(&mut harness);
+        tap(&mut harness, "Command");
+        save(&mut harness, "command-layout");
+        tap(&mut harness, "Copy");
+        assert_eq!(harness.state().line, "Copy", "function keys write their word");
+        tap(&mut harness, "Screen 1");
+        tap(&mut harness, "Screen 3");
+        assert_eq!(harness.state().screens[2], harness.state().screens[0], "copy pastes on the next tap");
+        assert!(harness.state().line.is_empty() && harness.state().function.is_none());
+        tap(&mut harness, "Screen 1");
+        harness.state_mut().executor_mut_for_test(1, 1);
+        tap(&mut harness, "Fader screen 1");
+        tap(&mut harness, "Move");
+        tap(&mut harness, "Fader 1.1 key 1");
+        tap(&mut harness, "Fader 1.3 key 1");
+        assert_ne!(harness.state().executor(1, 3).assignment, crate::playback::Assignment::Empty, "move takes the executor over");
+        assert_eq!(harness.state().executor(1, 1).assignment, crate::playback::Assignment::Empty);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Screen 1");
+
+        let count = harness.state().screens[0].panels.len();
+        tap(&mut harness, "Fixture sheet options");
+        tap(&mut harness, "Close window");
+        assert_eq!(harness.state().screens[0].panels.len(), count - 1);
+        harness.state_mut().screens[0].panels.clear();
+        open(&mut harness, (0, 0), "System", "Command");
+        harness.state_mut().screens[0].panels[0].area = Area { x: 0, y: 0, w: 6, h: 8 };
+        open(&mut harness, (6, 0), "System", "Wheels");
+        harness.state_mut().screens[0].panels[1].area = Area { x: 6, y: 0, w: 10, h: 4 };
+        harness.run();
+        save(&mut harness, "system-windows");
+        let picker_at = cell(&harness, 6, 6);
+        click(&mut harness, picker_at);
+        tap(&mut harness, "Category System");
+        save(&mut harness, "picker-system");
     }
 }

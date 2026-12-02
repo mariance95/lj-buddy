@@ -56,6 +56,7 @@ impl Channel {
 pub enum Target {
     Channel(Channel),
     Position,
+    ColourMix,
 }
 
 impl Target {
@@ -63,6 +64,7 @@ impl Target {
         match self {
             Target::Channel(channel) => channel.name(),
             Target::Position => "Pan / Tilt",
+            Target::ColourMix => "Colour Mix",
         }
     }
 
@@ -70,6 +72,7 @@ impl Target {
         match self {
             Target::Channel(channel) => channel.applies(kind),
             Target::Position => Channel::Pan.applies(kind),
+            Target::ColourMix => Channel::Red.applies(kind),
         }
     }
 
@@ -77,8 +80,60 @@ impl Target {
         match self {
             Target::Channel(channel) => channel.group(),
             Target::Position => Attribute::Position,
+            Target::ColourMix => Attribute::Colour,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Stop {
+    pub at: f32,
+    pub colour: [u8; 3],
+    pub soft_left: f32,
+    pub soft_right: f32,
+}
+
+pub const PALETTES: [(&str, &[[u8; 3]]); 5] = [
+    ("Red - Blue", &[[255, 30, 30], [40, 70, 255]]),
+    ("Blue - Green", &[[40, 70, 255], [30, 220, 90]]),
+    ("Rainbow", &[[255, 0, 0], [255, 128, 0], [255, 230, 0], [60, 220, 0], [0, 220, 200], [0, 90, 255], [120, 40, 255], [255, 0, 200]]),
+    ("Warm - Cold", &[[255, 170, 70], [170, 210, 255]]),
+    ("Fire", &[[255, 30, 0], [255, 120, 0], [255, 210, 40]]),
+];
+
+pub fn palette_stops(colours: &[[u8; 3]], softness: f32) -> Vec<Stop> {
+    let count = colours.len().max(1) as f32;
+    colours.iter().enumerate().map(|(i, c)| Stop { at: i as f32 / count, colour: *c, soft_left: softness, soft_right: softness }).collect()
+}
+
+pub fn ramp_colour(stops: &[Stop], x: f32) -> [u8; 3] {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [255, 255, 255] };
+    let x = x.rem_euclid(1.0);
+    let (a, b, span_start, span) = match stops.windows(2).find(|w| x >= w[0].at && x < w[1].at) {
+        Some(w) => (w[0], w[1], w[0].at, w[1].at - w[0].at),
+        None if x >= last.at => (*last, *first, last.at, first.at + 1.0 - last.at),
+        None => (*last, *first, last.at - 1.0, first.at + 1.0 - last.at),
+    };
+    if span <= 0.0 {
+        return a.colour;
+    }
+    let t = (x - span_start) / span;
+    let soft = ((a.soft_right + b.soft_left) / 2.0).clamp(0.0, 1.0);
+    let f = if soft <= 0.0 { if t < 0.5 { 0.0 } else { 1.0 } } else { ((t - (0.5 - soft / 2.0)) / soft).clamp(0.0, 1.0) };
+    let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * f).round() as u8;
+    [mix(a.colour[0], b.colour[0]), mix(a.colour[1], b.colour[1]), mix(a.colour[2], b.colour[2])]
+}
+
+fn default_ramp() -> Vec<Stop> {
+    palette_stops(PALETTES[0].1, 1.0)
+}
+
+fn default_palette() -> String {
+    PALETTES[0].0.into()
+}
+
+fn full() -> Range {
+    Range::single(100.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -415,9 +470,40 @@ pub struct Layer {
     pub attack: Range,
     pub release: Range,
     pub duty: Range,
+    #[serde(default = "default_ramp")]
+    pub ramp: Vec<Stop>,
+    #[serde(default = "default_palette")]
+    pub palette: String,
+    #[serde(default = "full")]
+    pub softness: Range,
+    #[serde(default)]
+    pub custom_softness: bool,
 }
 
 impl Layer {
+    pub fn set_palette(&mut self, index: usize) {
+        let (name, colours) = PALETTES[index % PALETTES.len()];
+        self.palette = name.into();
+        self.ramp = palette_stops(colours, self.softness.from / 100.0);
+        self.custom_softness = false;
+    }
+
+    pub fn set_softness(&mut self, softness: Range) {
+        self.softness = softness;
+        self.custom_softness = false;
+        for stop in &mut self.ramp {
+            stop.soft_left = softness.from / 100.0;
+            stop.soft_right = softness.from / 100.0;
+        }
+    }
+
+    pub fn colour_at(&self, params: &Params, degrees: f32) -> [u8; 3] {
+        let x = degrees.rem_euclid(360.0);
+        let span = 3.6 * params.width;
+        let t = if span <= 0.0 { 0.999 } else { (x / span).min(0.999) };
+        ramp_colour(&self.ramp, t)
+    }
+
     pub fn new(target: Target) -> Self {
         Self {
             target,
@@ -435,6 +521,10 @@ impl Layer {
             attack: Range::single(0.0),
             release: Range::single(0.0),
             duty: Range::single(25.0),
+            ramp: default_ramp(),
+            palette: default_palette(),
+            softness: full(),
+            custom_softness: false,
         }
     }
 
@@ -599,6 +689,25 @@ mod tests {
         assert!(close(custom_wave(&form.points, 180.0), 50.0));
         assert_eq!(form.move_point(1, Point { x: 300.0, y: 0.0 }), 2);
         assert!(close(custom_wave(&[], 10.0), 0.0));
+    }
+
+    #[test]
+    fn colour_ramps() {
+        let ramp = palette_stops(&[[255, 0, 0], [0, 0, 255]], 1.0);
+        assert_eq!(ramp_colour(&ramp, 0.0), [255, 0, 0]);
+        assert_eq!(ramp_colour(&ramp, 0.25), [128, 0, 128]);
+        assert_eq!(ramp_colour(&ramp, 0.5), [0, 0, 255]);
+        assert_eq!(ramp_colour(&ramp, 0.75), [128, 0, 128], "the ramp wraps back to the first colour");
+        let hard = palette_stops(&[[255, 0, 0], [0, 0, 255]], 0.0);
+        assert_eq!(ramp_colour(&hard, 0.2), [255, 0, 0]);
+        assert_eq!(ramp_colour(&hard, 0.3), [0, 0, 255], "no softness switches at the middle");
+        let mut layer = Layer::new(Target::ColourMix);
+        layer.set_palette(2);
+        assert_eq!(layer.ramp.len(), 8);
+        layer.ramp[0].soft_right = 0.2;
+        layer.custom_softness = true;
+        layer.set_softness(Range::single(40.0));
+        assert!(!layer.custom_softness && layer.ramp.iter().all(|s| s.soft_left == 0.4));
     }
 
     #[test]

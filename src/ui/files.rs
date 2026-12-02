@@ -277,7 +277,14 @@ impl Console {
             let mut decided = None;
             let modal = egui::Modal::new(Id::unique(("confirm", index))).show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new(title).size(20.0).strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(20.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if super::close_x(ui) {
+                            decided = Some(false);
+                        }
+                    });
+                });
                 ui.label(RichText::new(note).color(DIM));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

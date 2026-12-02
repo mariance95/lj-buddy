@@ -1,6 +1,6 @@
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::{Console, Menu, Target};
+use super::Console;
 use crate::screens::View;
 use crate::theme::ACCENT;
 
@@ -95,13 +95,47 @@ impl Console {
         draw_digital(&ui.painter().with_clip_rect(rect), rect.shrink(6.0), &text, ACCENT);
     }
 
-    pub(super) fn window_options(&mut self, index: usize, view: View, anchor: Rect) {
+    pub(super) fn window_options(&mut self, index: usize, view: View, _anchor: Rect) {
         if !self.sheet_options(view).is_empty() {
-            self.menu = Some(Menu { target: Target::Sheet(index), anchor });
+            self.window_options = Some(index);
         } else if view == View::Stage {
             self.stage_setup = true;
         } else {
-            self.menu = Some(Menu { target: Target::Panel(index), anchor });
+            self.message = Ok(format!("{} has no options yet", view.name()));
+        }
+    }
+
+    pub(super) fn window_options_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.window_options else { return };
+        let Some(panel) = self.screens[self.current].panels.get(index).cloned() else {
+            self.window_options = None;
+            return;
+        };
+        let options = self.sheet_options(panel.view);
+        let mut close = false;
+        let mut chosen = None;
+        let modal = egui::Modal::new(egui::Id::unique("window-options")).show(ctx, |ui| {
+            super::steady(ui, "window-options", |ui| {
+                ui.set_width(380.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(panel.view.name()).size(18.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = super::close_x(ui));
+                });
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for (position, option) in options.iter().enumerate() {
+                        let response = ui.add(egui::Button::selectable(panel.option as usize == position, egui::RichText::new(option).size(15.0)).min_size(vec2(360.0, 46.0)));
+                        if response.clicked() {
+                            chosen = Some(position);
+                        }
+                    }
+                });
+            })
+        });
+        if let Some(position) = chosen {
+            self.screens[self.current].panels[index].option = position as u16;
+        }
+        if close || modal.should_close() {
+            self.window_options = None;
         }
     }
 }

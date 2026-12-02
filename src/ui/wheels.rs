@@ -79,14 +79,22 @@ impl Console {
             _ => None,
         };
         match target {
-            WheelTarget::Form => (
-                "Form".into(),
-                layer.map(|l| if l.target == Target::Position { l.path.name(&self.show.forms) } else { l.form.name(&self.show.forms) }).unwrap_or_default(),
-            ),
+            WheelTarget::Form => match layer {
+                Some(l) if l.target == Target::ColourMix => ("Palette".into(), l.palette.clone()),
+                Some(l) if l.target == Target::Position => ("Form".into(), l.path.name(&self.show.forms)),
+                Some(l) => ("Form".into(), l.form.name(&self.show.forms)),
+                None => ("Form".into(), String::new()),
+            },
             WheelTarget::Phasing => ("Phase type".into(), layer.map(|l| l.phasing.name().to_string()).unwrap_or_default()),
             WheelTarget::Param(param) => (param.name().into(), layer.map(|l| param.text(l)).unwrap_or_default()),
             WheelTarget::Channel(channel) => {
-                let value = self.show.selected_value(channel).map_or("—".into(), |v| format!("{:.0}%", v * 100.0));
+                let presets: Vec<Option<(Attribute, u16)>> = self.show.selection.iter().filter(|id| self.show.fixture(**id).is_some_and(|f| channel.applies(f.kind))).map(|id| self.show.applied_preset(*id, channel)).collect();
+                let value = match presets.first() {
+                    Some(Some((attribute, number))) if presets.iter().all(|p| *p == presets[0]) => {
+                        self.show.pool(*attribute).presets.get(number).map_or_else(|| format!("Preset {}.{number}", attribute.index()), |p| p.name.clone())
+                    }
+                    _ => self.show.selected_value(channel).map_or("—".into(), |v| format!("{:.0}%", v * 100.0)),
+                };
                 (channel.name().into(), value)
             }
             WheelTarget::ShapeWidth => ("Width".into(), shape.map_or("—".into(), |s| format!("{:.2}", s.size.x))),
@@ -106,7 +114,10 @@ impl Console {
         match target {
             WheelTarget::Form => {
                 let Some(layer) = layer else { return };
-                if layer.target == Target::Position {
+                if layer.target == Target::ColourMix {
+                    let at = crate::effects::PALETTES.iter().position(|(name, _)| *name == layer.palette).unwrap_or(0);
+                    layer.set_palette(cycle(at, crate::effects::PALETTES.len()));
+                } else if layer.target == Target::Position {
                     let list: Vec<Path> = Path::BUILT_IN.into_iter().chain(forms.iter().filter(|f| f.path).map(|f| Path::Custom(f.id))).collect();
                     let at = list.iter().position(|p| *p == layer.path).unwrap_or(0);
                     layer.path = list[cycle(at, list.len())];

@@ -470,7 +470,14 @@ impl Console {
         let mut choice = None;
         let modal = egui::Modal::new(Id::unique("store-choice")).show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new(format!("Exec {page}.{index} already has cues")).size(18.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Exec {page}.{index} already has cues")).size(18.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if super::close_x(ui) {
+                        choice = Some("Cancel");
+                    }
+                });
+            });
             ui.label(RichText::new("Merge adds the programmer to the current cue, Overwrite replaces it, Add Cue makes a new cue after the last one.").color(DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -545,7 +552,7 @@ impl Console {
                 ui.label(RichText::new(format!("Exec {page}.{index}")).size(20.0).strong());
                 ui.label(RichText::new(if title.is_empty() { "Empty".to_string() } else { title.clone() }).size(16.0).color(GREEN));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     close = response.clicked();
                     if executor.assignment != Assignment::Empty && big_button(ui, "Clear assignment", vec2(170.0, 44.0)).clicked() {

@@ -276,7 +276,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Fader screen {}", screen + 1)).size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     close = response.clicked();
                 });

@@ -266,6 +266,8 @@ pub enum Value {
 pub struct Preset {
     pub name: String,
     pub value: Value,
+    #[serde(default)]
+    pub fixtures: Vec<u32>,
 }
 
 pub const POOL_SIZE: u16 = 999;
@@ -314,6 +316,8 @@ pub struct Show {
     pub pool_colours: BTreeMap<String, [u8; 3]>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
+    #[serde(skip)]
+    pub applied: BTreeMap<u32, BTreeMap<Channel, (Attribute, u16)>>,
     #[serde(skip)]
     pub highlight: bool,
     #[serde(skip)]
@@ -493,6 +497,8 @@ impl Show {
         }
         let groups: Vec<Group> = ["Spots", "Washes", "Blinders"].iter().enumerate().map(|(i, name)| Group { id: i as u32 + 1, name: (*name).into() }).collect();
 
+        let all: Vec<u32> = fixtures.iter().map(|f| f.id).collect();
+        let spots: Vec<u32> = fixtures.iter().filter(|f| f.kind == Kind::Spot).map(|f| f.id).collect();
         let mut pools: Vec<Pool> = Attribute::ALL.iter().map(|&attribute| Pool { attribute, presets: BTreeMap::new() }).collect();
         let mut fill = |attribute: Attribute, presets: Vec<Preset>| {
             let pool = pools.iter_mut().find(|pool| pool.attribute == attribute).unwrap();
@@ -503,13 +509,13 @@ impl Show {
         fill(
             Attribute::Dimmer,
             [("Out", 0.0), ("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("Full", 1.0)]
-                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level) })
+                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone() })
                 .into(),
         );
         fill(
             Attribute::Position,
             [("Home", 0.5, 0.5), ("Center", 0.5, 0.3), ("Singer", 0.45, 0.62), ("Drums", 0.5, 0.75), ("Crowd", 0.5, 0.1), ("Fan out", 0.2, 0.4)]
-                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt } })
+                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone() })
                 .into(),
         );
         fill(
@@ -528,7 +534,7 @@ impl Show {
                 colour("Pink", 255, 150, 200),
                 colour("Warm", 255, 222, 170),
             ]
-            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c) })
+            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone() })
             .into(),
         );
 
@@ -558,6 +564,7 @@ impl Show {
             pool_groups,
             pool_colours: BTreeMap::new(),
             programmer: BTreeMap::new(),
+            applied: BTreeMap::new(),
             highlight: false,
             blind: None,
         };
@@ -822,6 +829,9 @@ impl Show {
             let touched = self.programmer.entry(*id).or_default();
             for linked in linked(channel) {
                 touched.insert(*linked, Mark::Active);
+                if let Some(applied) = self.applied.get_mut(id) {
+                    applied.remove(linked);
+                }
             }
         }
         changed.len()
@@ -854,6 +864,9 @@ impl Show {
             for linked in linked(channel) {
                 if mark == Mark::Untouched {
                     touched.remove(linked);
+                    if let Some(applied) = self.applied.get_mut(id) {
+                        applied.remove(linked);
+                    }
                 } else {
                     touched.insert(*linked, mark);
                 }
@@ -884,6 +897,7 @@ impl Show {
 
     pub fn clear_programmer(&mut self) {
         self.programmer.clear();
+        self.applied.clear();
         self.effects.retain(|e| e.id != DRAFT);
     }
 
@@ -927,6 +941,10 @@ impl Show {
         for channel in channels {
             match channel {
                 Channel::Pan => targets.push(Target::Position),
+                Channel::Red => {
+                    targets.push(Target::ColourMix);
+                    targets.push(Target::Channel(channel));
+                }
                 Channel::Tilt => {}
                 _ => targets.push(Target::Channel(channel)),
             }
@@ -1124,6 +1142,12 @@ impl Show {
                             look.pan += x / 200.0 * level;
                             look.tilt += y / 200.0 * level;
                         }
+                        Target::ColourMix => {
+                            let target = layer.colour_at(&params, degrees);
+                            let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * level).round() as u8;
+                            let c = look.colour;
+                            look.colour = Color32::from_rgb(mix(c.r(), target[0]), mix(c.g(), target[1]), mix(c.b(), target[2]));
+                        }
                         Target::Channel(channel) => {
                             let value = layer.value(&params, degrees, &self.forms);
                             let unit = (value + 100.0) / 200.0;
@@ -1256,7 +1280,7 @@ impl Show {
         for id in self.selection.clone() {
             self.touch(id, dimmer, position, colour);
         }
-        let changed = match preset.value {
+        let changed = match preset.value.clone() {
             Value::All { dimmer, pan, tilt, colour } => self
                 .selected_mut()
                 .map(|f| {
@@ -1280,7 +1304,28 @@ impl Show {
             Value::Colour(colour) => self.selected_mut().map(|f| f.colour = colour.clone()).count(),
             Value::Empty => 0,
         };
+        let covered: &[Channel] = match preset.value {
+            Value::All { .. } => &[Channel::Dimmer, Channel::Pan, Channel::Tilt, Channel::Red, Channel::Green, Channel::Blue],
+            Value::Dimmer(_) => &[Channel::Dimmer],
+            Value::Position { .. } => &[Channel::Pan, Channel::Tilt],
+            Value::Colour(_) => &[Channel::Red, Channel::Green, Channel::Blue],
+            Value::Empty => &[],
+        };
+        for fixture in self.fixtures.iter().filter(|f| self.selection.contains(&f.id)) {
+            let applied = self.applied.entry(fixture.id).or_default();
+            for channel in covered.iter().filter(|c| c.applies(fixture.kind)) {
+                applied.insert(*channel, (attribute, number));
+            }
+        }
         Some(changed)
+    }
+
+    pub fn applied_preset(&self, id: u32, channel: Channel) -> Option<(Attribute, u16)> {
+        self.applied.get(&id).and_then(|a| a.get(&channel)).copied()
+    }
+
+    pub fn preset_in_programmer(&self, attribute: Attribute, number: u16) -> bool {
+        self.selection.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
     }
 
     pub fn store(&mut self, attribute: Attribute, number: u16) -> bool {
@@ -1295,7 +1340,8 @@ impl Show {
             Attribute::Colour => Value::Colour(first.colour),
             _ => Value::Empty,
         };
-        self.pool_mut(attribute).presets.insert(number, Preset { name: format!("{} {number}", attribute.name()), value });
+        let fixtures = self.selection.clone();
+        self.pool_mut(attribute).presets.insert(number, Preset { name: format!("{} {number}", attribute.name()), value, fixtures });
         true
     }
 }
@@ -1524,6 +1570,31 @@ mod tests {
         let master = show.live_with(0.0, &[mid], &[(vec![1], 0.5)]).iter().find(|l| l.id == 1).unwrap().dimmer;
         assert_eq!(master, 0.45, "group masters scale the result");
         assert_eq!(show.programmer_values()[&1].dimmer, Some(0.9));
+    }
+
+    #[test]
+    fn presets_know_their_fixtures_and_where_they_are_applied() {
+        let mut show = Show::demo();
+        assert_eq!(show.pool(Attribute::Position).presets[&1].fixtures, (1..=8).collect::<Vec<_>>());
+        show.select(&[1, 2]);
+        show.apply(Attribute::Colour, 2);
+        assert_eq!(show.applied_preset(1, Channel::Green), Some((Attribute::Colour, 2)));
+        assert!(show.preset_in_programmer(Attribute::Colour, 2));
+        show.set_channel(Channel::Red, 0.5);
+        assert_eq!(show.applied_preset(1, Channel::Green), None, "changing the value by hand drops the preset");
+        show.store(Attribute::Colour, 30);
+        assert_eq!(show.pool(Attribute::Colour).presets[&30].fixtures, vec![1, 2]);
+    }
+
+    #[test]
+    fn colour_mix_effects_change_the_colour() {
+        let mut show = Show::demo();
+        show.select(&[11]);
+        show.new_draft(Target::ColourMix);
+        show.start_effect(DRAFT, 0.0).unwrap();
+        let colour = show.live(0.0).iter().find(|l| l.id == 11).unwrap().colour;
+        assert_eq!(colour, Color32::from_rgb(255, 30, 30));
+        assert!(show.available_targets().contains(&Target::ColourMix));
     }
 
     #[test]

@@ -697,7 +697,7 @@ impl Console {
                 if plus.clicked() {
                     entry.keyboard = !entry.keyboard;
                 }
-                let close = ui.add(egui::Button::new(RichText::new("X").size(20.0)).min_size(vec2(56.0, 56.0)));
+                let close = ui.add(egui::Button::new(RichText::new("X").size(20.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(56.0, 56.0)));
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                 if close.clicked() {
                     cancel = true;

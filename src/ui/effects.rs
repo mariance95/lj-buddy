@@ -19,6 +19,7 @@ pub(super) enum PadDrag {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum EffectParam {
+    Softness,
     Speed,
     Width,
     Size,
@@ -33,6 +34,7 @@ pub(super) enum EffectParam {
 impl EffectParam {
     pub(super) fn name(self) -> &'static str {
         match self {
+            EffectParam::Softness => "Softness",
             EffectParam::Speed => "Speed",
             EffectParam::Width => "Width",
             EffectParam::Size => "Size",
@@ -50,7 +52,7 @@ impl EffectParam {
             EffectParam::Speed => " BPM",
             EffectParam::Phase => "°",
             EffectParam::Attack | EffectParam::Release => " ms",
-            EffectParam::Width | EffectParam::Duty | EffectParam::Size => "%",
+            EffectParam::Width | EffectParam::Duty | EffectParam::Size | EffectParam::Softness => "%",
             EffectParam::High | EffectParam::Low => "",
         }
     }
@@ -61,6 +63,7 @@ impl EffectParam {
             EffectParam::Phase => (-3600.0, 3600.0),
             EffectParam::Attack | EffectParam::Release => (0.0, 60000.0),
             EffectParam::Width => (1.0, 100.0),
+            EffectParam::Softness => (0.0, 100.0),
             EffectParam::Size => (0.0, 200.0),
             EffectParam::High | EffectParam::Low => (-100.0, 100.0),
             EffectParam::Duty => (1.0, 99.0),
@@ -77,6 +80,7 @@ impl EffectParam {
 
     fn slot(self, layer: &mut Layer) -> &mut Range {
         match self {
+            EffectParam::Softness => &mut layer.softness,
             EffectParam::Speed => &mut layer.speed,
             EffectParam::Width => &mut layer.width,
             EffectParam::Size => &mut layer.size,
@@ -100,16 +104,20 @@ impl EffectParam {
             return Err(format!("{} goes from {min} to {max}", self.name()));
         }
         *self.slot(layer) = range;
+        if self == EffectParam::Softness {
+            layer.set_softness(range);
+        }
         Ok(())
     }
 
     fn nudge(self, layer: &mut Layer, steps: f32) {
-        let (min, max) = self.limits();
-        let slot = self.slot(layer);
-        *slot = slot.shift(steps * self.step(), min, max);
+        self.shift(layer, steps * self.step());
     }
 
     pub(super) fn text(self, layer: &Layer) -> String {
+        if self == EffectParam::Softness && layer.custom_softness {
+            return "--".into();
+        }
         self.get(layer).label(self.unit())
     }
 
@@ -117,6 +125,10 @@ impl EffectParam {
         let (min, max) = self.limits();
         let slot = self.slot(layer);
         *slot = slot.shift(amount, min, max);
+        if self == EffectParam::Softness {
+            let softness = layer.softness;
+            layer.set_softness(softness);
+        }
     }
 
     fn entry_text(self, layer: &Layer) -> String {
@@ -129,6 +141,7 @@ fn groups_for(layer: &Layer) -> Vec<Vec<EffectParam>> {
     use EffectParam::*;
     match layer.target {
         EffectTarget::Position => vec![vec![Speed, Size], vec![Phase], vec![Attack, Release]],
+        EffectTarget::ColourMix => vec![vec![Speed, Width, Softness], vec![Phase], vec![Attack, Release]],
         _ if layer.form == Form::Pwm => vec![vec![Speed, Width, Duty], vec![Phase, High, Low], vec![Attack, Release]],
         _ => vec![vec![Speed, Width], vec![Phase, High, Low], vec![Attack, Release]],
     }
@@ -159,6 +172,23 @@ fn draw_path(painter: &Painter, rect: Rect, path: Path, forms: &[CustomForm], st
     let reach = samples.iter().map(|(x, y)| x.abs().max(y.abs())).fold(1.0, f32::max);
     let points: Vec<Pos2> = samples.iter().map(|&(x, y)| rect.center() + vec2(x, -y) / reach * half).collect();
     painter.add(Shape::line(points, stroke));
+}
+
+fn draw_ramp(painter: &Painter, rect: Rect, stops: &[crate::effects::Stop]) {
+    let steps = 48;
+    for i in 0..steps {
+        let x = i as f32 / steps as f32;
+        let c = crate::effects::ramp_colour(stops, x);
+        let part = Rect::from_min_size(pos2(rect.left() + x * rect.width(), rect.top()), vec2(rect.width() / steps as f32 + 1.0, rect.height()));
+        painter.rect_filled(part, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum RampDrag {
+    Stop(usize),
+    Left(usize),
+    Right(usize),
 }
 
 fn draw_phasing(painter: &Painter, rect: Rect, phasing: Phasing, colour: Color32) {
@@ -248,7 +278,14 @@ impl Console {
         let mut choice = None;
         let modal = egui::Modal::new(Id::unique("effect-switch")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new("Changes not stored").size(20.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Changes not stored").size(20.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::close_x(ui) {
+                        choice = Some("Cancel");
+                    }
+                });
+            });
             ui.label(RichText::new(format!("{name} has changes that are not stored. Store them or ignore them?")).color(DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -374,7 +411,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Add an attribute").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     labeled(&response, "Close".into());
                     close = response.clicked();
                 });
@@ -467,7 +504,10 @@ impl Console {
             let open = self.form_picker;
             painter.rect(rect, 4.0, if open { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if open { GREEN } else { LINE }), StrokeKind::Inside);
             let thumb = Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2(if position { 32.0 } else { 56.0 }, 32.0));
-            let name = if position {
+            let name = if layer.target == EffectTarget::ColourMix {
+                draw_ramp(painter, thumb, &layer.ramp);
+                layer.palette.clone()
+            } else if position {
                 draw_path(painter, thumb, layer.path, &self.show.forms, Stroke::new(2.0, GREEN));
                 layer.path.name(&self.show.forms)
             } else {
@@ -495,7 +535,9 @@ impl Console {
             }
         });
 
-        if position {
+        if layer.target == EffectTarget::ColourMix {
+            self.ramp_editor(ui, &effect, &mut layer, &preview, now);
+        } else if position {
             self.position_pad(ui, &effect, &mut layer, form.as_mut(), &preview, now);
         } else {
             self.effect_graph(ui, &effect, &layer, form.as_mut(), &preview, now);
@@ -572,6 +614,10 @@ impl Console {
         }
         let Some(id) = self.effect_edit else { return };
         let Some(layer) = self.show.effect(id).and_then(|e| e.layers.get(self.effect_layer)).cloned() else { return };
+        if layer.target == EffectTarget::ColourMix {
+            self.palette_menu(ctx, drawer, id, &layer);
+            return;
+        }
         let position = layer.target == EffectTarget::Position;
         let choices: Vec<(Option<Form>, Option<Path>)> = if position {
             Path::BUILT_IN.into_iter().chain(self.show.forms.iter().filter(|f| f.path).map(|f| Path::Custom(f.id))).map(|p| (None, Some(p))).collect()
@@ -650,6 +696,182 @@ impl Console {
         }
     }
 
+    fn palette_menu(&mut self, ctx: &egui::Context, drawer: Rect, id: u32, layer: &Layer) {
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique("palette-picker")).order(egui::Order::Foreground).fixed_pos(self.form_anchor.left_bottom() + vec2(0.0, 4.0)).constrain(true).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("PALETTE").monospace().color(DIM));
+                for (index, (name, colours)) in crate::effects::PALETTES.iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(320.0, 44.0), Sense::click());
+                    labeled(&response, format!("Palette {name}"));
+                    let selected = layer.palette == *name;
+                    ui.painter().rect(rect, 4.0, if selected { GREEN.gamma_multiply(0.25) } else { PANEL2 }, Stroke::new(1.0, if selected { GREEN } else { LINE }), StrokeKind::Inside);
+                    for (i, colour) in colours.iter().enumerate() {
+                        let square = Rect::from_min_size(rect.min + vec2(8.0 + i as f32 * 22.0, 11.0), vec2(20.0, 22.0));
+                        ui.painter().rect_filled(square, 2.0, Color32::from_rgb(colour[0], colour[1], colour[2]));
+                    }
+                    ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, *name, FontId::proportional(14.0), TEXT);
+                    if response.clicked() {
+                        chosen = Some(index);
+                    }
+                }
+            });
+        });
+        if let Some(index) = chosen {
+            let layer_index = self.effect_layer;
+            if let Some(layer) = self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer_index)) {
+                layer.set_palette(index);
+            }
+            self.form_picker = false;
+            self.ramp_stop = None;
+        } else if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            && !area.response.rect.contains(pos)
+            && !self.form_anchor.contains(pos)
+            && drawer.contains(pos)
+        {
+            self.form_picker = false;
+        }
+    }
+
+    fn ramp_editor(&mut self, ui: &mut Ui, effect: &Effect, layer: &mut Layer, preview: &[u32], now: f64) {
+        let height = self.graph_height() - 52.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+        labeled(&response, "Colour ramp".into());
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let bar = Rect::from_min_max(rect.min + vec2(24.0, 26.0), pos2(rect.right() - 24.0, rect.bottom() - 48.0));
+        draw_ramp(&painter, bar, &layer.ramp);
+        painter.rect_stroke(bar, 2.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
+        let marker_y = bar.bottom() + 20.0;
+        let x_of = |at: f32| bar.left() + at * bar.width();
+        let at_of = |x: f32| ((x - bar.left()) / bar.width()).clamp(0.0, 0.999);
+        let count = layer.ramp.len();
+        let gap = |i: usize, left: bool| {
+            if count < 2 {
+                return 1.0;
+            }
+            let here = layer.ramp[i].at;
+            if left {
+                if i == 0 { here + 1.0 - layer.ramp[count - 1].at } else { here - layer.ramp[i - 1].at }
+            } else if i + 1 == count {
+                layer.ramp[0].at + 1.0 - here
+            } else {
+                layer.ramp[i + 1].at - here
+            }
+        };
+        let lefts: Vec<f32> = (0..count).map(|i| gap(i, true)).collect();
+        let rights: Vec<f32> = (0..count).map(|i| gap(i, false)).collect();
+        let markers: Vec<Pos2> = layer.ramp.iter().map(|s| pos2(x_of(s.at), marker_y)).collect();
+        let handles: Vec<(Pos2, Pos2)> = (0..count)
+            .map(|i| {
+                let stop = layer.ramp[i];
+                let x = x_of(stop.at);
+                (pos2(x - stop.soft_left * gap(i, true) / 2.0 * bar.width(), marker_y), pos2(x + stop.soft_right * gap(i, false) / 2.0 * bar.width(), marker_y))
+            })
+            .collect();
+        let elapsed = effect.run.as_ref().map_or(now, |r| now - r.started);
+        for (index, id) in preview.iter().enumerate() {
+            let params = layer.params(index, preview.len());
+            let x = layer.position(&params, elapsed, effect.rate) / 360.0 * (params.width / 100.0).max(0.01);
+            let at = pos2(x_of(x.min(0.999)), bar.top() - 8.0);
+            painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
+            if preview.len() <= 16 {
+                painter.text(at - vec2(0.0, 7.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT);
+            }
+        }
+        for (i, stop) in layer.ramp.iter().enumerate() {
+            let x = x_of(stop.at);
+            let selected = self.ramp_stop == Some(i);
+            painter.line_segment([pos2(x, bar.bottom()), pos2(x, marker_y - 9.0)], Stroke::new(1.0, DIM));
+            painter.circle(pos2(x, marker_y), if selected { 11.0 } else { 9.0 }, Color32::from_rgb(stop.colour[0], stop.colour[1], stop.colour[2]), Stroke::new(2.0, if selected { Color32::WHITE } else { Color32::BLACK }));
+            if selected {
+                for handle in [handles[i].0, handles[i].1] {
+                    painter.line_segment([handle, pos2(x, marker_y)], Stroke::new(1.0, DIM));
+                    painter.circle(handle, 5.0, PANEL3, Stroke::new(2.0, Color32::WHITE));
+                }
+            }
+        }
+        painter.text(rect.left_bottom() + vec2(10.0, -6.0), Align2::LEFT_BOTTOM, "Tap the ramp to add a colour, tap a point to pick it, drag points and their softness dots", FontId::proportional(12.0), DIM);
+        let near_stop = |pos: Pos2| markers.iter().enumerate().map(|(i, m)| (i, m.distance(pos))).filter(|(_, d)| *d < 16.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+        let pointer = response.interact_pointer_pos().or_else(|| response.clicked().then(|| ui.input(|i| i.pointer.interact_pos())).flatten());
+        if response.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.ramp_drag = match self.ramp_stop {
+                Some(i) if i < count && handles[i].0.distance(origin) < 12.0 => Some(RampDrag::Left(i)),
+                Some(i) if i < count && handles[i].1.distance(origin) < 12.0 => Some(RampDrag::Right(i)),
+                _ => near_stop(origin).map(RampDrag::Stop),
+            };
+            if let Some(RampDrag::Stop(i)) = self.ramp_drag {
+                self.ramp_stop = Some(i);
+            }
+        }
+        if response.dragged()
+            && let Some(pos) = pointer
+        {
+            match self.ramp_drag {
+                Some(RampDrag::Stop(i)) if i < count => {
+                    let low = if i == 0 { 0.0 } else { layer.ramp[i - 1].at + 0.01 };
+                    let high = if i + 1 == count { 0.999 } else { layer.ramp[i + 1].at - 0.01 };
+                    layer.ramp[i].at = at_of(pos.x).clamp(low, high.max(low));
+                    layer.palette = "Custom".into();
+                }
+                Some(RampDrag::Left(i)) if i < count => {
+                    let half = lefts[i] / 2.0 * bar.width();
+                    layer.ramp[i].soft_left = ((x_of(layer.ramp[i].at) - pos.x) / half.max(1.0)).clamp(0.0, 1.0);
+                    layer.custom_softness = true;
+                }
+                Some(RampDrag::Right(i)) if i < count => {
+                    let half = rights[i] / 2.0 * bar.width();
+                    layer.ramp[i].soft_right = ((pos.x - x_of(layer.ramp[i].at)) / half.max(1.0)).clamp(0.0, 1.0);
+                    layer.custom_softness = true;
+                }
+                _ => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.ramp_drag = None;
+        }
+        if response.clicked()
+            && let Some(pos) = pointer
+        {
+            if let Some(i) = near_stop(pos) {
+                self.ramp_stop = Some(i);
+            } else if bar.expand2(vec2(0.0, 8.0)).contains(pos) {
+                let at = at_of(pos.x);
+                let colour = crate::effects::ramp_colour(&layer.ramp, at);
+                let soft = layer.softness.from / 100.0;
+                let index = layer.ramp.iter().position(|s| s.at > at).unwrap_or(layer.ramp.len());
+                layer.ramp.insert(index, crate::effects::Stop { at, colour, soft_left: soft, soft_right: soft });
+                layer.palette = "Custom".into();
+                self.ramp_stop = Some(index);
+            }
+        }
+        ui.horizontal(|ui| {
+            let Some(i) = self.ramp_stop.filter(|i| *i < layer.ramp.len()) else {
+                ui.label(RichText::new("Tap a point of the ramp to change its colour").color(DIM));
+                return;
+            };
+            ui.label(RichText::new(format!("POINT {}", i + 1)).monospace().color(DIM));
+            for (index, colour) in super::history::PALETTE.iter().enumerate() {
+                let (rect, swatch) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                labeled(&swatch, format!("Ramp colour {}", index + 1));
+                let current = layer.ramp[i].colour == *colour;
+                ui.painter().rect(rect, 4.0, Color32::from_rgb(colour[0], colour[1], colour[2]), Stroke::new(if current { 2.0 } else { 1.0 }, if current { Color32::WHITE } else { LINE }), StrokeKind::Inside);
+                if swatch.clicked() {
+                    layer.ramp[i].colour = *colour;
+                    layer.palette = "Custom".into();
+                }
+            }
+            if layer.ramp.len() > 2 && ui.add(egui::Button::new(RichText::new("Remove point").color(crate::theme::ERROR)).min_size(vec2(120.0, 36.0))).clicked() {
+                layer.ramp.remove(i);
+                self.ramp_stop = None;
+                layer.palette = "Custom".into();
+            }
+        });
+    }
+
     fn effect_store_dialog(&mut self, ctx: &egui::Context) {
         if !self.effect_store_open {
             return;
@@ -661,7 +883,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Store effect in…").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     labeled(&response, "Close".into());
                     close = response.clicked();
                 });

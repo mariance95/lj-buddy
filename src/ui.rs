@@ -180,6 +180,9 @@ pub struct Console {
     confirm_new: bool,
     allow_close: bool,
     colour_picker: Option<PoolKind>,
+    window_options: Option<usize>,
+    ramp_stop: Option<usize>,
+    ramp_drag: Option<effects::RampDrag>,
     playback: BTreeMap<(u16, u32), crate::playback::ExecState>,
     exec_effects: BTreeSet<u32>,
     exec_editor: Option<executors::ExecEditor>,
@@ -294,6 +297,9 @@ impl Console {
             confirm_new: false,
             allow_close: false,
             colour_picker: None,
+            window_options: None,
+            ramp_stop: None,
+            ramp_drag: None,
             playback: BTreeMap::new(),
             exec_effects: BTreeSet::new(),
             exec_editor: None,
@@ -352,6 +358,7 @@ impl Console {
             || self.style_editor.is_some()
             || self.stage_setup
             || self.colour_picker.is_some()
+            || self.window_options.is_some()
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -843,17 +850,7 @@ impl Console {
         let mut chosen = None;
         let mut cancel = false;
         let modal = egui::Modal::new(Id::unique("picker")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Open window").strong().size(16.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Cancel").min_size(vec2(100.0, 40.0))).clicked() {
-                        cancel = true;
-                    }
-                    let (x, y) = picker.cell;
-                    ui.label(RichText::new(format!("cell {},{}", x + 1, y + 1)).monospace().color(DIM));
-                });
-            });
+            ui.set_width(640.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (index, category) in categories.iter().enumerate() {
@@ -870,10 +867,11 @@ impl Console {
                         picker.category = index;
                     }
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| cancel = close_x(ui));
             });
             let frame = egui::Frame::new().fill(PANEL3).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::same(10));
             frame.show(ui, |ui| {
-                ui.set_min_size(vec2(500.0, 230.0));
+                ui.set_min_size(vec2(616.0, 280.0));
                 if categories[picker.category].views.is_empty() {
                     ui.label(RichText::new("Nothing here yet").color(DIM));
                 }
@@ -883,7 +881,7 @@ impl Console {
                         if ui.add(button).clicked() {
                             chosen = Some(view);
                         }
-                        if i % 4 == 3 {
+                        if i % 5 == 4 {
                             ui.end_row();
                         }
                     }
@@ -960,6 +958,12 @@ impl Console {
     }
 }
 
+fn close_x(ui: &mut Ui) -> bool {
+    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    response.clicked()
+}
+
 fn steady<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let id = Id::unique(("steady", key));
     let height: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
@@ -1019,6 +1023,7 @@ impl eframe::App for Console {
         self.style_dialog(&ctx);
         self.stage_setup_dialog(&ctx);
         self.pool_colour_dialog(&ctx);
+        self.window_options_dialog(&ctx);
         if self.screens[self.current].panels.iter().any(|p| p.view == View::Clock) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
@@ -1169,7 +1174,7 @@ mod screen_tests {
         let pos = cell(&harness, 3, 3);
         click(&mut harness, pos);
         save(&mut harness, "02-picker");
-        harness.get_by_label("Cancel").click();
+        harness.get_by_label("Close").click();
         harness.run();
         assert!(harness.state().picker.is_none());
 
@@ -1715,8 +1720,11 @@ mod screen_tests {
         save(&mut harness, "44-pool-coloured");
 
         tap(&mut harness, "Fixture sheet options");
-        assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Sheet(2)), "a tap on the square opens the window options");
+        assert_eq!(harness.state().window_options, Some(2), "a tap on the square opens the options window");
+        assert!(harness.state().menu.is_none());
+        save(&mut harness, "46-window-options");
         tap(&mut harness, "Spots");
+        tap(&mut harness, "Close");
         assert_eq!(harness.state().screens[0].panels[2].option, 1);
 
         tap(&mut harness, "Screen 2");
@@ -1724,8 +1732,36 @@ mod screen_tests {
         save(&mut harness, "45-clock");
         tap(&mut harness, "System time options");
         tap(&mut harness, "HH:MM:SS.MS");
+        tap(&mut harness, "Close");
         assert_eq!(harness.state().screens[1].panels[0].option, 2);
         assert_eq!(crate::show::Show::demo().fixture(1).unwrap().shutter, 0.0);
+    }
+
+    #[test]
+    fn colour_mix_ramp() {
+        let mut harness = harness();
+        harness.state_mut().show.select(&[11, 12]);
+        tap(&mut harness, "Effects");
+        tap(&mut harness, "Effect Colour Mix");
+        let layer = |harness: &Harness<'_, Console>| harness.state().show.effect(DRAFT).unwrap().layers[0].clone();
+        assert_eq!(layer(&harness).target, crate::effects::Target::ColourMix);
+        tap(&mut harness, "Form");
+        tap(&mut harness, "Palette Rainbow");
+        assert_eq!(layer(&harness).ramp.len(), 8);
+        let ramp = harness.get_by_label("Colour ramp").rect();
+        let bar = egui::Rect::from_min_max(ramp.min + egui::vec2(24.0, 26.0), pos2(ramp.right() - 24.0, ramp.bottom() - 48.0));
+        click(&mut harness, pos2(bar.left() + bar.width() * 0.06, bar.center().y));
+        assert_eq!(layer(&harness).ramp.len(), 9, "tapping the ramp adds a colour");
+        let stop = harness.state().ramp_stop.unwrap();
+        tap(&mut harness, "Ramp colour 2");
+        assert_eq!(layer(&harness).ramp[stop].colour, [255, 64, 64]);
+        tap(&mut harness, "Softness");
+        type_in(&mut harness, "0");
+        assert!(layer(&harness).ramp.iter().all(|s| s.soft_left == 0.0));
+        let marker = pos2(bar.left() + layer(&harness).ramp[stop].at * bar.width(), bar.bottom() + 20.0);
+        drag_between(&mut harness, marker, marker + egui::vec2(-30.0, 0.0));
+        assert!(layer(&harness).custom_softness, "dragging a softness dot switches to per point softness");
+        save(&mut harness, "47-colour-mix");
     }
 
     #[test]
@@ -1981,7 +2017,7 @@ mod screen_tests {
         click(&mut harness, pos);
         tap(&mut harness, "Category System");
         assert!(harness.query_by_label("System time").is_some());
-        tap(&mut harness, "Cancel");
+        tap(&mut harness, "Close");
 
         open(&mut harness, (0, 0), "Sheets", "Preset sheet");
         open(&mut harness, (8, 0), "Sheets", "Effects sheet");

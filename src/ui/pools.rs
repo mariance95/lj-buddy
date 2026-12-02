@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Align2, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::programmer::Function;
 use super::setup::{Entry, Field};
@@ -22,15 +22,14 @@ fn colour_field(ui: &mut Ui, colour: Color32) -> Color32 {
     use egui::ecolor::Hsva;
     let mut hsva = Hsva::from(colour);
     let mut touched = false;
-    let (square, response) = ui.allocate_exact_size(vec2(330.0, 220.0), Sense::click_and_drag());
+    let (square, response) = ui.allocate_exact_size(vec2(260.0, 260.0), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Colour field"));
     let mut mesh = egui::Mesh::default();
     let steps = 24;
     for i in 0..=steps {
         for j in 0..=steps {
             let (s, v) = (i as f32 / steps as f32, 1.0 - j as f32 / steps as f32);
-            let at = square.min + vec2(s * square.width(), (1.0 - v) * square.height());
-            mesh.colored_vertex(at, Hsva::new(hsva.h, s, v, 1.0).into());
+            mesh.colored_vertex(square.min + vec2(s * square.width(), (1.0 - v) * square.height()), Hsva::new(hsva.h, s, v, 1.0).into());
         }
     }
     for i in 0..steps {
@@ -47,23 +46,22 @@ fn colour_field(ui: &mut Ui, colour: Color32) -> Color32 {
         hsva.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
         hsva.v = 1.0 - ((pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
     }
-    let mark = square.min + vec2(hsva.s * square.width(), (1.0 - hsva.v) * square.height());
-    ui.painter().circle_stroke(mark, 7.0, Stroke::new(2.0, Color32::WHITE));
+    ui.painter().circle_stroke(square.min + vec2(hsva.s * square.width(), (1.0 - hsva.v) * square.height()), 7.0, Stroke::new(2.0, Color32::WHITE));
 
-    let (bar, response) = ui.allocate_exact_size(vec2(330.0, 30.0), Sense::click_and_drag());
+    let (bar, response) = ui.allocate_exact_size(vec2(32.0, 260.0), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Hue"));
     let segments = 36;
     for i in 0..segments {
-        let x = bar.left() + i as f32 / segments as f32 * bar.width();
-        let part = Rect::from_min_size(egui::pos2(x, bar.top()), vec2(bar.width() / segments as f32 + 1.0, bar.height()));
+        let y = bar.top() + i as f32 / segments as f32 * bar.height();
+        let part = Rect::from_min_size(egui::pos2(bar.left(), y), vec2(bar.width(), bar.height() / segments as f32 + 1.0));
         ui.painter().rect_filled(part, 0.0, Color32::from(Hsva::new(i as f32 / segments as f32, 1.0, 1.0, 1.0)));
     }
     if let Some(pos) = response.interact_pointer_pos() {
         touched = true;
-        hsva.h = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 0.999);
+        hsva.h = ((pos.y - bar.top()) / bar.height()).clamp(0.0, 0.999);
     }
-    let x = bar.left() + hsva.h * bar.width();
-    ui.painter().rect_stroke(Rect::from_center_size(egui::pos2(x, bar.center().y), vec2(6.0, bar.height() + 4.0)), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    let y = bar.top() + hsva.h * bar.height();
+    ui.painter().rect_stroke(Rect::from_center_size(egui::pos2(bar.center().x, y), vec2(bar.width() + 4.0, 6.0)), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
     if touched { hsva.into() } else { colour }
 }
 
@@ -104,6 +102,14 @@ struct Slot {
     name: String,
     swatch: Option<Color32>,
     lit: bool,
+    links: Vec<u32>,
+    programmer: bool,
+}
+
+impl Slot {
+    fn plain(name: String, lit: bool) -> Self {
+        Self { name, swatch: None, lit, links: Vec::new(), programmer: false }
+    }
 }
 
 impl Console {
@@ -119,30 +125,33 @@ impl Console {
         let mut reset = false;
         let modal = egui::Modal::new(Id::unique("pool-colour")).show(ctx, |ui| {
             super::steady(ui, "pool-colour", |ui| {
-                ui.set_width(360.0);
+                ui.set_width(440.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} colour", pool_title(kind))).size(18.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let response = ui.add(egui::Button::new(egui::RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-                        close = response.clicked();
+                    ui.label(egui::RichText::new(pool_title(kind)).size(18.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = super::close_x(ui));
+                });
+                ui.horizontal_top(|ui| {
+                    colour = colour_field(ui, colour);
+                    ui.vertical(|ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new("Default").size(14.0)).min_size(vec2(108.0, 40.0))).clicked() {
+                            reset = true;
+                        }
+                        egui::Grid::new("pool-swatches").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                            for (index, preset) in super::history::PALETTE.iter().enumerate() {
+                                let swatch = Color32::from_rgb(preset[0], preset[1], preset[2]);
+                                let (rect, response) = ui.allocate_exact_size(vec2(51.0, 44.0), Sense::click());
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch {}", index + 1)));
+                                ui.painter().rect(rect, 4.0, swatch, Stroke::new(if swatch == colour { 2.0 } else { 1.0 }, if swatch == colour { Color32::WHITE } else { LINE }), StrokeKind::Inside);
+                                if response.clicked() {
+                                    colour = swatch;
+                                }
+                                if index % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
                     });
                 });
-                colour = colour_field(ui, colour);
-                ui.horizontal_wrapped(|ui| {
-                    for (index, preset) in super::history::PALETTE.iter().enumerate() {
-                        let swatch = Color32::from_rgb(preset[0], preset[1], preset[2]);
-                        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch {}", index + 1)));
-                        ui.painter().rect(rect, 4.0, swatch, Stroke::new(1.0, LINE), StrokeKind::Inside);
-                        if response.clicked() {
-                            colour = swatch;
-                        }
-                    }
-                });
-                if ui.add(egui::Button::new(egui::RichText::new("LJ Buddy yellow").size(15.0)).min_size(vec2(180.0, 44.0))).clicked() {
-                    reset = true;
-                }
             })
         });
         let key = pool_title(kind).to_string();
@@ -166,20 +175,24 @@ impl Console {
                     _ => None,
                 },
                 lit: false,
+                links: preset.fixtures.clone(),
+                programmer: self.show.preset_in_programmer(attribute, number),
             }),
-            PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| {
-                let members = self.show.group_members(number as u32);
-                Slot { name: g.name.clone(), swatch: None, lit: !members.is_empty() && members.iter().all(|id| self.show.is_selected(*id)) }
+            PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| Slot { links: g.fixtures.clone(), ..Slot::plain(g.name.clone(), false) }),
+            PoolKind::Effects => self.show.effect(number as u32).map(|e| {
+                let links = if e.scope == crate::effects::Scope::Selective { e.fixtures.clone() } else { Vec::new() };
+                Slot { links, ..Slot::plain(e.name.clone(), e.running()) }
             }),
-            PoolKind::Effects => self.show.effect(number as u32).map(|e| Slot { name: e.name.clone(), swatch: None, lit: e.running() }),
-            PoolKind::Views => self.show.views.get(&number).map(|v| Slot { name: v.name.clone(), swatch: None, lit: self.current_view == Some(number) }),
-            PoolKind::Pages => self.pages.get(&number).map(|p| Slot { name: p.name.clone(), swatch: None, lit: number == self.page }),
-            PoolKind::Sequences => self.show.sequences.get(&(number as u32)).map(|s| Slot {
-                name: s.name.clone(),
-                swatch: None,
-                lit: self.pages.iter().any(|(page, p)| {
+            PoolKind::Views => self.show.views.get(&number).map(|v| Slot { links: v.fixtures.keys().copied().collect(), ..Slot::plain(v.name.clone(), self.current_view == Some(number)) }),
+            PoolKind::Pages => self.pages.get(&number).map(|p| Slot::plain(p.name.clone(), number == self.page)),
+            PoolKind::Sequences => self.show.sequences.get(&(number as u32)).map(|s| {
+                let mut links: Vec<u32> = s.cues.iter().flat_map(|c| c.values.keys().copied()).collect();
+                links.sort_unstable();
+                links.dedup();
+                let lit = self.pages.iter().any(|(page, p)| {
                     p.executors.iter().any(|(index, e)| e.assignment == crate::playback::Assignment::Sequence(number as u32) && self.exec_state(*page, *index).shown())
-                }),
+                });
+                Slot { links, ..Slot::plain(s.name.clone(), lit) }
             }),
         }
     }
@@ -196,7 +209,9 @@ impl Console {
         let first = panel.scroll as u32 * a.w as u32;
         let visible = a.w as u32 * a.h as u32;
         for k in 0..visible {
-            let slot = Rect::from_min_size(rect.min + vec2((k % a.w as u32) as f32 * cell.x, (k / a.w as u32) as f32 * cell.y), cell).shrink(3.0);
+            let inner = rect.shrink(2.0);
+            let size = vec2(inner.width() / a.w as f32, inner.height() / a.h as f32);
+            let slot = Rect::from_min_size(inner.min + vec2((k % a.w as u32) as f32 * size.x, (k / a.w as u32) as f32 * size.y), size).shrink(2.0);
             let compact = slot.height() < 46.0;
             if k == 0 {
                 painter.rect_filled(slot, 4.0, tint);
@@ -213,16 +228,33 @@ impl Console {
             let pressed = response.hovered() || response.is_pointer_button_down_on() || self.function_source == Some((kind, number));
             match self.slot(kind, number) {
                 Some(content) => {
-                    let lit_colour = if kind == PoolKind::Groups { GREEN } else { tint };
-                    let fill = if content.lit { lit_colour.gamma_multiply(0.35) } else if pressed { PANEL3 } else { PANEL2 };
-                    let stroke = if content.lit { Stroke::new(2.0, lit_colour) } else { Stroke::new(1.0, if pressed { ACCENT } else { LINE }) };
-                    painter.rect(slot, 4.0, fill, stroke, StrokeKind::Inside);
+                    let existing: Vec<u32> = content.links.iter().copied().filter(|id| self.show.fixture(*id).is_some()).collect();
+                    let orphan = !content.links.is_empty() && existing.is_empty();
+                    let fill = if content.lit { tint.gamma_multiply(0.35) } else if pressed { PANEL3 } else { PANEL2 };
+                    let stroke = if content.lit { Stroke::new(2.0, tint) } else { Stroke::new(1.0, if pressed { ACCENT } else { LINE }) };
+                    painter.rect(slot, 4.0, if orphan { BG } else { fill }, stroke, StrokeKind::Inside);
+                    if !existing.is_empty() {
+                        let selected = existing.iter().filter(|id| self.show.is_selected(**id)).count();
+                        let status = if selected == 0 {
+                            Color32::from_gray(80)
+                        } else if selected == existing.len() {
+                            GREEN
+                        } else {
+                            Color32::from_rgb(255, 214, 60)
+                        };
+                        let bar = Rect::from_min_size(slot.min + vec2(4.0, 2.0), vec2(slot.width() - if content.programmer { 20.0 } else { 8.0 }, 3.0));
+                        painter.rect_filled(bar, 1.0, status);
+                        if content.programmer {
+                            painter.rect_filled(Rect::from_min_size(pos2(bar.right() + 3.0, slot.top() + 1.0), vec2(9.0, 7.0)), 1.0, Color32::from_rgb(255, 72, 72));
+                        }
+                    }
+                    let dim = if orphan { 0.35 } else { 1.0 };
                     let style = pictures.then(|| self.show.styles.get(&style_key(kind, number))).flatten();
                     if let Some(drawing) = style {
                         draw_style(&painter.with_clip_rect(slot.shrink(2.0)), slot.shrink(2.0), drawing);
                     }
-                    painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
-                    match content.swatch {
+                    painter.text(slot.left_top() + vec2(5.0, 6.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
+                    match content.swatch.map(|c| c.gamma_multiply(dim)) {
                         _ if style.is_some() => {}
                         Some(colour) if !compact => {
                             let swatch = Rect::from_min_max(slot.left_top() + vec2(6.0, 17.0), slot.right_bottom() - vec2(6.0, 22.0));
@@ -234,12 +266,10 @@ impl Console {
                             let dot = Rect::from_min_size(slot.right_top() + vec2(-14.0, 4.0), vec2(10.0, 10.0));
                             painter.rect(dot, 5.0, colour, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
                         }
-                        None => {
-                            painter.rect_filled(Rect::from_min_size(slot.min, vec2(slot.width(), 3.0)), CornerRadius::same(2), tint);
-                        }
+                        None => {}
                     }
                     let name_size = if compact { 11.0 } else { 12.0 };
-                    painter.text(slot.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, &content.name, FontId::proportional(name_size), TEXT);
+                    painter.text(slot.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, &content.name, FontId::proportional(name_size), TEXT.gamma_multiply(dim));
                 }
                 None => {
                     let stroke = Stroke::new(1.0, if pressed { ACCENT } else { Color32::from_gray(40) });

@@ -1832,11 +1832,17 @@ mod screen_tests {
         let mut harness = harness();
         open(&mut harness, (0, 0), "Others", "3D view");
         harness.state_mut().show.select(&[1, 2]);
-        tap(&mut harness, "Gobo");
-        tap(&mut harness, "Narrow beam");
-        assert!(harness.state().view3d.gobos && harness.state().view3d.wide);
-        tap(&mut harness, "Haze light");
+        harness.state_mut().show.set_dimmer(1.0);
+        tap(&mut harness, "3D view options");
+        tap(&mut harness, "Gobos Show");
+        tap(&mut harness, "Beam Wide");
+        tap(&mut harness, "Haze Heavy");
+        tap(&mut harness, "Grid Hide");
+        assert!(harness.state().view3d.gobos && harness.state().view3d.wide && !harness.state().view3d.grid);
         assert_eq!(harness.state().view3d.haze, 2);
+        save(&mut harness, "37-3d-options");
+        tap(&mut harness, "Close");
+        harness.state_mut().view3d.wide = false;
         save(&mut harness, "37-3d");
         let view = harness.get_by_label("3D view").rect();
         let start = harness.state().view3d.yaw;
@@ -2086,11 +2092,24 @@ mod screen_tests {
         tap(&mut harness, "Effects");
         tap(&mut harness, "Wheels");
         open(&mut harness, (8, 0), "Others", "3D view");
-        tap(&mut harness, "Pan");
         let view = harness.get_by_label("3D view").rect().center();
         let target = harness.state().view3d.target;
-        drag_between(&mut harness, view, view + egui::vec2(60.0, 0.0));
-        assert_ne!(harness.state().view3d.target, target);
+        let yaw = harness.state().view3d.yaw;
+        let button = |harness: &mut Harness<'_, Console>, pos: Pos2, pressed: bool| {
+            harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            harness.step();
+        };
+        harness.hover_at(view);
+        harness.step();
+        button(&mut harness, view, true);
+        for i in 1..=6 {
+            harness.hover_at(view + egui::vec2(10.0 * i as f32, 0.0));
+            harness.step();
+        }
+        button(&mut harness, view + egui::vec2(60.0, 0.0), false);
+        settle(&mut harness);
+        assert_ne!(harness.state().view3d.target, target, "right drag pans");
+        assert_eq!(harness.state().view3d.yaw, yaw, "right drag does not orbit");
     }
 
     #[test]

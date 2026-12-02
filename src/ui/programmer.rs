@@ -347,26 +347,12 @@ impl Console {
             None => {}
         }
 
-        ui.add_space(6.0);
-        let channel = self.channel;
-        match self.show.selected_value(channel) {
-            Some(level) => {
-                let mut percent = level * 100.0;
-                ui.spacing_mut().slider_width = (full - 110.0).max(40.0);
-                if ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").fixed_decimals(0).text(channel.name())).changed() {
-                    self.show.set_channel(channel, percent / 100.0);
-                }
-            }
-            None => {
-                ui.label(RichText::new(format!("Select fixtures with {} to change it", channel.name())).color(DIM));
-            }
-        }
     }
 
     fn master_fader(&mut self, ui: &mut Ui, size: egui::Vec2) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::slider(true, self.master as f64, "Master"));
-        let track = Rect::from_min_max(rect.min + vec2(0.0, 22.0), rect.max - vec2(0.0, 22.0));
+        let track = Rect::from_min_max(rect.min + vec2(0.0, 34.0), rect.max - vec2(0.0, 30.0));
         if (response.dragged() || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {

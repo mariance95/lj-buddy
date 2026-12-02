@@ -96,7 +96,7 @@ impl Console {
     }
 
     pub(super) fn window_options(&mut self, index: usize, view: View, _anchor: Rect) {
-        if !self.sheet_options(view).is_empty() {
+        if !self.sheet_options(view).is_empty() || view == View::Stage3d {
             self.window_options = Some(index);
         } else if view == View::Stage {
             self.stage_setup = true;
@@ -121,6 +121,10 @@ impl Console {
                     ui.label(egui::RichText::new(panel.view.name()).size(18.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = super::close_x(ui));
                 });
+                if panel.view == View::Stage3d {
+                    self.view3d_options(ui);
+                    return;
+                }
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (position, option) in options.iter().enumerate() {
                         let response = ui.add(egui::Button::selectable(panel.option as usize == position, egui::RichText::new(option).size(15.0)).min_size(vec2(360.0, 46.0)));

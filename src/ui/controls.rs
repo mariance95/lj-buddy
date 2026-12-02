@@ -270,8 +270,11 @@ fn fader(ui: &mut Ui, size: Vec2, vertical: bool, label: &str, value: Option<f32
     painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, LINE), StrokeKind::Inside);
     let level = value.unwrap_or(0.0);
     let text = value.map_or("--".to_string(), |v| format!("{:.0}", v * 255.0));
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), FontId::proportional(12.0), TEXT, rect.width() - 6.0);
+    job.halign = egui::Align::Center;
+    let title = painter.layout_job(job);
     let track = if vertical {
-        Rect::from_min_max(pos2(rect.center().x - 7.0, rect.top() + 26.0), pos2(rect.center().x + 7.0, rect.bottom() - 24.0))
+        Rect::from_min_max(pos2(rect.center().x - 7.0, rect.top() + title.size().y + 14.0), pos2(rect.center().x + 7.0, rect.bottom() - 24.0))
     } else {
         Rect::from_min_max(pos2(rect.left() + 90.0, rect.center().y - 7.0), pos2(rect.right() - 56.0, rect.center().y + 7.0))
     };
@@ -286,7 +289,7 @@ fn fader(ui: &mut Ui, size: Vec2, vertical: bool, label: &str, value: Option<f32
     let knob = if vertical { Rect::from_center_size(pos2(track.center().x, filled.top()), vec2(track.width() + 18.0, 10.0)) } else { Rect::from_center_size(pos2(filled.right(), track.center().y), vec2(10.0, track.height() + 18.0)) };
     painter.rect(knob, 3.0, PANEL3, Stroke::new(1.5, tint), StrokeKind::Inside);
     if vertical {
-        painter.text(rect.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, label, FontId::proportional(12.0), TEXT);
+        painter.galley(rect.center_top() + vec2(0.0, 6.0), title, TEXT);
         painter.text(rect.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, text, FontId::monospace(11.0), tint);
     } else {
         painter.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), TEXT);

@@ -19,10 +19,14 @@ pub(super) fn pool_title(kind: PoolKind) -> &'static str {
 }
 
 fn colour_field(ui: &mut Ui, colour: Color32) -> Color32 {
+    colour_field_sized(ui, colour, 260.0)
+}
+
+pub(super) fn colour_field_sized(ui: &mut Ui, colour: Color32, side: f32) -> Color32 {
     use egui::ecolor::Hsva;
     let mut hsva = Hsva::from(colour);
     let mut touched = false;
-    let (square, response) = ui.allocate_exact_size(vec2(260.0, 260.0), Sense::click_and_drag());
+    let (square, response) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Colour field"));
     let mut mesh = egui::Mesh::default();
     let steps = 24;
@@ -48,7 +52,7 @@ fn colour_field(ui: &mut Ui, colour: Color32) -> Color32 {
     }
     ui.painter().circle_stroke(square.min + vec2(hsva.s * square.width(), (1.0 - hsva.v) * square.height()), 7.0, Stroke::new(2.0, Color32::WHITE));
 
-    let (bar, response) = ui.allocate_exact_size(vec2(32.0, 260.0), Sense::click_and_drag());
+    let (bar, response) = ui.allocate_exact_size(vec2(32.0, side), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Hue"));
     let segments = 36;
     for i in 0..segments {

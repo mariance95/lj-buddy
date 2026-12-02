@@ -225,6 +225,9 @@ fn wheel_steps(ui: &Ui) -> f32 {
 
 impl Console {
     pub(super) fn open_effects(&mut self, open: bool) {
+        if open {
+            self.controls_open = None;
+        }
         if !open && self.effect_edit.is_some_and(|id| id != DRAFT) {
             self.effect_edit = None;
         }

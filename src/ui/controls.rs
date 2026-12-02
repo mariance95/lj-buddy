@@ -1,0 +1,559 @@
+use std::f32::consts::{PI, TAU};
+
+use egui::{Align2, Color32, FontId, Layout, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+
+use super::Console;
+use crate::effects::Channel;
+use crate::theme::{ACCENT, BG, DIM, LINE, PANEL, PANEL2, PANEL3, TEXT};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Feature {
+    Dimmer,
+    Position,
+    Colour,
+    Gobo,
+    Beam,
+    Focus,
+    Control,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 7] = [Feature::Dimmer, Feature::Position, Feature::Colour, Feature::Gobo, Feature::Beam, Feature::Focus, Feature::Control];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Dimmer => "Dimmer",
+            Feature::Position => "Pan/Tilt",
+            Feature::Colour => "Colour",
+            Feature::Gobo => "Gobo",
+            Feature::Beam => "Beam",
+            Feature::Focus => "Focus",
+            Feature::Control => "Control",
+        }
+    }
+
+    fn elements(self) -> &'static [Element] {
+        match self {
+            Feature::Dimmer => &[Element::Fader(Channel::Dimmer, "Dimmer"), Element::Fader(Channel::Shutter, "Strobe")],
+            Feature::Position => &[Element::Pad, Element::Fader(Channel::Pan, "Pan"), Element::Fader(Channel::Tilt, "Tilt")],
+            Feature::Colour => &[
+                Element::Wheel(Wheel::Colour),
+                Element::Picker,
+                Element::Fader(Channel::Red, "Red"),
+                Element::Fader(Channel::Green, "Green"),
+                Element::Fader(Channel::Blue, "Blue"),
+                Element::Fader(Channel::White, "White"),
+            ],
+            Feature::Gobo => &[Element::Wheel(Wheel::Gobo), Element::Fader(Channel::GoboRotation, "Gobo Rot")],
+            Feature::Beam => &[
+                Element::Wheel(Wheel::Prism),
+                Element::Fader(Channel::PrismRotation, "Prism Rot"),
+                Element::Wheel(Wheel::Frost),
+                Element::Fader(Channel::Iris, "Iris"),
+            ],
+            Feature::Focus => &[Element::Fader(Channel::Focus, "Focus"), Element::Fader(Channel::Zoom, "Zoom")],
+            Feature::Control => &[Element::Commands, Element::Fader(Channel::Speed, "PT Speed")],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Element {
+    Fader(Channel, &'static str),
+    Pad,
+    Picker,
+    Wheel(Wheel),
+    Commands,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wheel {
+    Colour,
+    Gobo,
+    Prism,
+    Frost,
+}
+
+const COLOURS: [(&str, [u8; 3]); 14] = [
+    ("White", [255, 255, 255]),
+    ("Red", [255, 40, 40]),
+    ("Blue", [40, 80, 255]),
+    ("Green", [40, 220, 90]),
+    ("Yellow", [255, 230, 60]),
+    ("Magenta", [255, 60, 200]),
+    ("Light Blue", [120, 200, 255]),
+    ("Orange", [255, 150, 30]),
+    ("Pink", [255, 150, 190]),
+    ("Light Green", [160, 255, 140]),
+    ("CTO 3200K", [255, 200, 140]),
+    ("UV", [120, 40, 255]),
+    ("Dark Blue", [20, 30, 160]),
+    ("Lavender", [190, 160, 255]),
+];
+const GOBOS: [&str; 14] = ["Open", "Dots", "Star", "Bars", "Ring", "Triangle", "Cross", "Flower", "Half", "Grid", "Spokes", "Breakup", "Square", "Tunnel"];
+const PRISMS: [&str; 4] = ["Open", "3-Facet", "6-Linear", "8-Facet"];
+const FROSTS: [&str; 4] = ["Open", "Light", "Medium", "Heavy"];
+const SWATCHES: [[u8; 3]; 12] = [
+    [255, 255, 255],
+    [255, 0, 0],
+    [255, 128, 0],
+    [255, 220, 0],
+    [128, 255, 0],
+    [0, 255, 0],
+    [0, 255, 200],
+    [0, 160, 255],
+    [0, 0, 255],
+    [128, 0, 255],
+    [255, 0, 255],
+    [255, 0, 100],
+];
+const COMMANDS: [(&str, f32); 4] = [("Idle", 0.0), ("Lamp On", 0.2), ("Lamp Off", 0.4), ("Reset", 0.8)];
+
+impl Wheel {
+    fn name(self) -> &'static str {
+        match self {
+            Wheel::Colour => "Colour wheel",
+            Wheel::Gobo => "Gobo wheel",
+            Wheel::Prism => "Prism wheel",
+            Wheel::Frost => "Frost wheel",
+        }
+    }
+
+    fn channel(self) -> Channel {
+        match self {
+            Wheel::Colour => Channel::ColourWheel,
+            Wheel::Gobo => Channel::Gobo,
+            Wheel::Prism => Channel::Prism,
+            Wheel::Frost => Channel::Frost,
+        }
+    }
+
+    fn slots(self) -> Vec<&'static str> {
+        match self {
+            Wheel::Colour => COLOURS.iter().map(|c| c.0).collect(),
+            Wheel::Gobo => GOBOS.to_vec(),
+            Wheel::Prism => PRISMS.to_vec(),
+            Wheel::Frost => FROSTS.to_vec(),
+        }
+    }
+
+    fn draw_slot(self, painter: &Painter, centre: Pos2, radius: f32, index: usize) {
+        let ink = Color32::from_gray(230);
+        let thin = Stroke::new((radius * 0.14).max(1.0), ink);
+        match self {
+            Wheel::Colour => {
+                let [r, g, b] = COLOURS[index].1;
+                painter.circle(centre, radius, Color32::from_rgb(r, g, b), Stroke::new(1.0, Color32::BLACK));
+            }
+            Wheel::Gobo => {
+                painter.circle_filled(centre, radius, Color32::from_gray(12));
+                draw_gobo(painter, centre, radius * 0.8, index, ink);
+                painter.circle_stroke(centre, radius, Stroke::new(1.0, LINE));
+            }
+            Wheel::Prism => {
+                painter.circle(centre, radius, Color32::from_gray(16), Stroke::new(1.0, LINE));
+                let facets = [0, 3, 6, 8][index];
+                match facets {
+                    0 => {}
+                    6 => {
+                        for k in 0..3 {
+                            let x = centre.x + (k as f32 - 1.0) * radius * 0.5;
+                            painter.line_segment([pos2(x, centre.y - radius * 0.7), pos2(x, centre.y + radius * 0.7)], thin);
+                        }
+                    }
+                    n => {
+                        let points: Vec<Pos2> = (0..n).map(|k| centre + Vec2::angled(k as f32 / n as f32 * TAU - PI / 2.0) * radius * 0.75).collect();
+                        painter.add(egui::Shape::closed_line(points.clone(), thin));
+                        for p in points {
+                            painter.line_segment([centre, p], Stroke::new(1.0, ink.gamma_multiply(0.6)));
+                        }
+                    }
+                }
+            }
+            Wheel::Frost => {
+                let haze = [0.0, 0.25, 0.5, 0.8][index];
+                painter.circle(centre, radius, Color32::from_white_alpha((haze * 200.0) as u8), Stroke::new(1.0, LINE));
+                if index == 0 {
+                    painter.circle_stroke(centre, radius * 0.6, Stroke::new(1.0, ink.gamma_multiply(0.5)));
+                }
+            }
+        }
+    }
+}
+
+fn draw_gobo(painter: &Painter, c: Pos2, r: f32, index: usize, ink: Color32) {
+    let line = Stroke::new((r * 0.16).max(1.0), ink);
+    let at = |angle: f32, distance: f32| c + Vec2::angled(angle) * distance;
+    match index {
+        0 => {}
+        1 => {
+            for k in 0..6 {
+                painter.circle_filled(at(k as f32 / 6.0 * TAU, r * 0.6), r * 0.16, ink);
+            }
+            painter.circle_filled(c, r * 0.16, ink);
+        }
+        2 => {
+            let points: Vec<Pos2> = (0..10).map(|k| at(k as f32 / 10.0 * TAU - PI / 2.0, if k % 2 == 0 { r } else { r * 0.42 })).collect();
+            painter.add(egui::Shape::closed_line(points, line));
+        }
+        3 => {
+            for k in 0..4 {
+                let x = c.x + (k as f32 - 1.5) * r * 0.45;
+                painter.line_segment([pos2(x, c.y - r * 0.8), pos2(x, c.y + r * 0.8)], line);
+            }
+        }
+        4 => {
+            painter.circle_stroke(c, r * 0.75, line);
+        }
+        5 => {
+            let points: Vec<Pos2> = (0..3).map(|k| at(k as f32 / 3.0 * TAU - PI / 2.0, r * 0.85)).collect();
+            painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        }
+        6 => {
+            painter.line_segment([at(0.0, r * 0.85), at(PI, r * 0.85)], line);
+            painter.line_segment([at(PI / 2.0, r * 0.85), at(-PI / 2.0, r * 0.85)], line);
+        }
+        7 => {
+            for k in 0..5 {
+                painter.circle_stroke(at(k as f32 / 5.0 * TAU, r * 0.45), r * 0.35, Stroke::new(1.0, ink));
+            }
+        }
+        8 => {
+            painter.add(egui::Shape::convex_polygon(vec![pos2(c.x, c.y - r * 0.85), pos2(c.x + r * 0.85, c.y), pos2(c.x, c.y + r * 0.85)], ink, Stroke::NONE));
+        }
+        9 => {
+            for k in 0..3 {
+                let d = (k as f32 - 1.0) * r * 0.5;
+                painter.line_segment([pos2(c.x + d, c.y - r * 0.75), pos2(c.x + d, c.y + r * 0.75)], Stroke::new(1.0, ink));
+                painter.line_segment([pos2(c.x - r * 0.75, c.y + d), pos2(c.x + r * 0.75, c.y + d)], Stroke::new(1.0, ink));
+            }
+        }
+        10 => {
+            for k in 0..8 {
+                painter.line_segment([c, at(k as f32 / 8.0 * TAU, r * 0.9)], Stroke::new(1.5, ink));
+            }
+        }
+        11 => {
+            for k in 0..9 {
+                let angle = k as f32 * 2.4;
+                painter.circle_filled(at(angle, r * (0.2 + (k % 4) as f32 * 0.2)), r * (0.08 + (k % 3) as f32 * 0.05), ink);
+            }
+        }
+        12 => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(r * 1.2, r * 1.2)), 0.0, line, StrokeKind::Middle);
+        }
+        _ => {
+            for k in 1..4 {
+                painter.circle_stroke(c, r * k as f32 * 0.28, Stroke::new(1.0, ink));
+            }
+        }
+    }
+}
+
+fn fader(ui: &mut Ui, size: Vec2, vertical: bool, label: &str, value: Option<f32>) -> Option<f32> {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("{label} fader")));
+    let painter = ui.painter();
+    painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    let level = value.unwrap_or(0.0);
+    let text = value.map_or("--".to_string(), |v| format!("{:.0}%", v * 100.0));
+    let track = if vertical {
+        Rect::from_min_max(pos2(rect.center().x - 7.0, rect.top() + 26.0), pos2(rect.center().x + 7.0, rect.bottom() - 24.0))
+    } else {
+        Rect::from_min_max(pos2(rect.left() + 90.0, rect.center().y - 7.0), pos2(rect.right() - 56.0, rect.center().y + 7.0))
+    };
+    painter.rect_filled(track, 4.0, Color32::BLACK);
+    let filled = if vertical {
+        Rect::from_min_max(pos2(track.left(), track.bottom() - track.height() * level), track.max)
+    } else {
+        Rect::from_min_max(track.min, pos2(track.left() + track.width() * level, track.bottom()))
+    };
+    let tint = if value.is_some() { ACCENT } else { DIM };
+    painter.rect_filled(filled, 4.0, tint.gamma_multiply(0.8));
+    let knob = if vertical { Rect::from_center_size(pos2(track.center().x, filled.top()), vec2(track.width() + 18.0, 10.0)) } else { Rect::from_center_size(pos2(filled.right(), track.center().y), vec2(10.0, track.height() + 18.0)) };
+    painter.rect(knob, 3.0, PANEL3, Stroke::new(1.5, tint), StrokeKind::Inside);
+    if vertical {
+        painter.text(rect.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, label, FontId::proportional(12.0), TEXT);
+        painter.text(rect.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, text, FontId::monospace(11.0), tint);
+    } else {
+        painter.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), TEXT);
+        painter.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, text, FontId::monospace(11.0), tint);
+    }
+    let pos = response.interact_pointer_pos()?;
+    Some(if vertical { (track.bottom() - pos.y) / track.height() } else { (pos.x - track.left()) / track.width() }.clamp(0.0, 1.0))
+}
+
+fn wheel(ui: &mut Ui, side: f32, wheel: Wheel, current: Option<usize>) -> Option<usize> {
+    let slots = wheel.slots();
+    let count = slots.len();
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side + 20.0), Sense::click_and_drag());
+    let disc = Rect::from_min_size(rect.min, vec2(side, side));
+    let centre = disc.center();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, wheel.name()));
+    let id = response.id.with("turn");
+    let step = TAU / count as f32;
+    let selected = current.unwrap_or(0);
+    let mut turn: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    if response.dragged()
+        && let (Some(pos), Some(previous)) = (response.interact_pointer_pos(), ui.input(|i| i.pointer.interact_pos().map(|p| p - i.pointer.delta())))
+    {
+        let a = (pos - centre).angle();
+        let b = (previous - centre).angle();
+        let mut delta = a - b;
+        if delta > PI {
+            delta -= TAU;
+        } else if delta < -PI {
+            delta += TAU;
+        }
+        turn += delta;
+    }
+    let mut chosen = None;
+    if response.drag_stopped() {
+        let moved = (-turn / step).round() as i64;
+        chosen = Some((selected as i64 + moved).rem_euclid(count as i64) as usize);
+        turn = 0.0;
+    }
+    ui.data_mut(|d| d.insert_temp(id, turn));
+    let painter = ui.painter_at(rect);
+    let radius = side / 2.0 - 2.0;
+    painter.circle(centre, radius, Color32::from_gray(34), Stroke::new(2.0, LINE));
+    painter.circle(centre, radius * 0.28, PANEL, Stroke::new(1.0, LINE));
+    let hole = (radius * 0.62 * (PI / count as f32).sin()).min(radius * 0.2);
+    for (index, name) in slots.iter().enumerate() {
+        let angle = -PI / 2.0 + (index as f32 - selected as f32) * step + turn;
+        let at = centre + Vec2::angled(angle) * radius * 0.68;
+        wheel.draw_slot(&painter, at, hole, index);
+        let hit = Rect::from_center_size(at, Vec2::splat(hole * 2.0));
+        let slot = ui.interact(hit, response.id.with(("slot", index)), Sense::click());
+        slot.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} slot {name}", wheel.name())));
+        if slot.clicked() {
+            chosen = Some(index);
+        }
+    }
+    let stop = centre + vec2(0.0, -radius * 0.68 - hole - 4.0);
+    painter.add(egui::Shape::convex_polygon(vec![stop, stop + vec2(-7.0, -10.0), stop + vec2(7.0, -10.0)], ACCENT, Stroke::NONE));
+    let name = current.map_or("--", |i| slots[i]);
+    painter.text(centre, Align2::CENTER_CENTER, (selected + 1).to_string(), FontId::monospace((radius * 0.18).clamp(10.0, 20.0)), if current.is_some() { ACCENT } else { DIM });
+    ui.painter().text(rect.center_bottom(), Align2::CENTER_BOTTOM, format!("{} · {name}", wheel.name()), FontId::proportional(12.0), TEXT);
+    if turn != 0.0 {
+        ui.ctx().request_repaint();
+    }
+    chosen
+}
+
+fn pad(ui: &mut Ui, side: f32, value: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Pan tilt pad"));
+    let painter = ui.painter();
+    painter.rect(rect, 6.0, Color32::BLACK, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        painter.line_segment([pos2(rect.left() + rect.width() * t, rect.top()), pos2(rect.left() + rect.width() * t, rect.bottom())], Stroke::new(1.0, Color32::from_gray(30)));
+        painter.line_segment([pos2(rect.left(), rect.top() + rect.height() * t), pos2(rect.right(), rect.top() + rect.height() * t)], Stroke::new(1.0, Color32::from_gray(30)));
+    }
+    if let Some((pan, tilt)) = value {
+        let at = pos2(rect.left() + pan * rect.width(), rect.bottom() - tilt * rect.height());
+        painter.circle(at, 9.0, ACCENT.gamma_multiply(0.4), Stroke::new(2.0, ACCENT));
+    }
+    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, "Pan / Tilt", FontId::proportional(12.0), DIM);
+    let pos = response.interact_pointer_pos()?;
+    Some((((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0)))
+}
+
+impl Console {
+    fn slot_of(&self, wheel: Wheel) -> Option<usize> {
+        let count = wheel.slots().len();
+        self.show.selected_value(wheel.channel()).map(|v| ((v * count as f32) as usize).min(count - 1))
+    }
+
+    fn set_colour(&mut self, colour: Color32) {
+        for (channel, byte) in [(Channel::Red, colour.r()), (Channel::Green, colour.g()), (Channel::Blue, colour.b())] {
+            self.show.set_channel(channel, byte as f32 / 255.0);
+        }
+    }
+
+    fn element(&mut self, ui: &mut Ui, element: Element, vertical: bool, extent: f32) {
+        let selected = !self.show.selection.is_empty();
+        match element {
+            Element::Fader(channel, label) => {
+                let size = if vertical { vec2(extent, 48.0) } else { vec2(64.0, extent) };
+                let value = self.show.selected_value(channel);
+                if let Some(level) = fader(ui, size, !vertical, label, value)
+                    && selected
+                {
+                    self.show.set_channel(channel, level);
+                }
+            }
+            Element::Pad => {
+                let value = self.show.selected_value(Channel::Pan).zip(self.show.selected_value(Channel::Tilt));
+                if let Some((pan, tilt)) = pad(ui, extent, value)
+                    && selected
+                {
+                    self.show.set_channel(Channel::Pan, pan);
+                    self.show.set_channel(Channel::Tilt, tilt);
+                }
+            }
+            Element::Wheel(kind) => {
+                let current = self.slot_of(kind);
+                if let Some(index) = wheel(ui, (extent - 20.0).max(120.0), kind, current)
+                    && selected
+                {
+                    let count = kind.slots().len() as f32;
+                    self.show.set_channel(kind.channel(), (index as f32 + 0.5) / count);
+                    self.message = Ok(format!("{} {}", kind.name(), kind.slots()[index]));
+                }
+            }
+            Element::Picker => {
+                let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && Channel::Red.applies(f.kind)).map_or(Color32::WHITE, |f| f.colour.rgb);
+                let side = (extent - 50.0).clamp(100.0, 260.0);
+                ui.allocate_ui_with_layout(vec2(side + 44.0, extent), Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.horizontal(|ui| {
+                        let picked = super::pools::colour_field_sized(ui, colour, side);
+                        if picked != colour && selected {
+                            self.set_colour(picked);
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.set_max_width(side + 40.0);
+                        for (index, [r, g, b]) in SWATCHES.iter().enumerate() {
+                            let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch colour {}", index + 1)));
+                            let swatch = Color32::from_rgb(*r, *g, *b);
+                            ui.painter().rect(rect, 4.0, swatch, Stroke::new(1.0, if swatch == colour { ACCENT } else { LINE }), StrokeKind::Inside);
+                            if response.clicked() && selected {
+                                self.set_colour(swatch);
+                            }
+                        }
+                    });
+                });
+            }
+            Element::Commands => {
+                let current = self.show.selected_value(Channel::Control);
+                let size = if vertical { vec2(extent, 44.0) } else { vec2(110.0, 44.0) };
+                ui.allocate_ui_with_layout(vec2(size.x, extent), Layout::top_down(egui::Align::Min), |ui| {
+                    for (name, value) in COMMANDS {
+                        let on = current.is_some_and(|c| (c - value).abs() < 0.05);
+                        let button = egui::Button::new(RichText::new(name).size(14.0).color(if on { BG } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).min_size(size);
+                        if ui.add(button).clicked() && selected {
+                            self.show.set_channel(Channel::Control, value);
+                            self.message = Ok(format!("Control: {name}"));
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn feature_body(&mut self, ui: &mut Ui, feature: Feature, vertical: bool) {
+        let room = ui.available_size();
+        if self.show.selection.is_empty() {
+            ui.label(RichText::new("Select fixtures to use these controls").color(DIM));
+        }
+        let layout = if vertical { Layout::top_down(egui::Align::Min) } else { Layout::left_to_right(egui::Align::Min) };
+        ui.with_layout(layout, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let extent = if vertical { room.x } else { room.y - 4.0 };
+            for element in feature.elements() {
+                let extent = match element {
+                    Element::Wheel(_) | Element::Pad if vertical => extent.min(260.0),
+                    _ => extent,
+                };
+                self.element(ui, *element, vertical, extent.max(60.0));
+            }
+        });
+    }
+
+    fn feature_tab(&self, ui: &mut Ui, feature: Feature, on: bool, size: Vec2, label: String) -> bool {
+        let (fill, ink) = if on { (ACCENT, BG) } else { (PANEL2, TEXT) };
+        let response = ui.add(egui::Button::new(RichText::new(feature.name()).size(13.0).strong().color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(size));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+        response.clicked()
+    }
+
+    pub(super) fn controls_bar(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        ui.label(RichText::new("ATTR").monospace().size(10.0).color(DIM));
+        for feature in Feature::ALL {
+            let on = self.controls_open == Some(feature);
+            if self.feature_tab(ui, feature, on, vec2(width, 46.0), format!("Bar {}", feature.name())) {
+                self.controls_open = if on { None } else { Some(feature) };
+                if self.controls_open.is_some() {
+                    self.programmer_open = false;
+                    self.pages_open = false;
+                    self.open_effects(false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn controls_drawer(&mut self, ctx: &egui::Context) {
+        let Some(feature) = self.controls_open else { return };
+        let anchor = self.command_button;
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8).inner_margin(egui::Margin::same(12));
+        let pivot = pos2(anchor.left() - 6.0, self.drawer_bottom(anchor));
+        let shown = Self::drawer_area(ctx, "controls-drawer", pivot).show(ctx, |ui| {
+            super::unclip(ui);
+            frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(feature.name().to_uppercase()).monospace().color(ACCENT));
+                    ui.label(RichText::new(format!("{} selected", self.show.selection.len())).color(DIM));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if super::close_x(ui) {
+                            self.controls_open = None;
+                        }
+                    });
+                });
+                ui.allocate_ui_with_layout(vec2(ui.available_width().max(300.0), 300.0), Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.set_min_height(300.0);
+                    self.feature_body(ui, feature, false);
+                });
+            });
+        });
+        Self::fit_drawer(ctx, &shown.response, pivot);
+    }
+
+    pub(super) fn controls_window(&mut self, ui: &mut Ui, index: usize, option: u16) {
+        let area = ui.available_rect_before_wrap();
+        let vertical = area.height() > area.width();
+        let open = Feature::ALL.get((option as usize).wrapping_sub(1)).copied();
+        let mut toggled = None;
+        let body = |this: &mut Self, ui: &mut Ui| {
+            if let Some(feature) = open {
+                egui::ScrollArea::both().id_salt(("controls", index)).auto_shrink([false, false]).show(ui, |ui| this.feature_body(ui, feature, vertical));
+            } else {
+                ui.label(RichText::new("Tap an attribute to open its controls").color(DIM));
+            }
+        };
+        if vertical {
+            ui.horizontal_wrapped(|ui| {
+                for (position, feature) in Feature::ALL.into_iter().enumerate() {
+                    if self.feature_tab(ui, feature, open == Some(feature), vec2(84.0, 40.0), format!("Window {}", feature.name())) {
+                        toggled = Some(position);
+                    }
+                }
+            });
+            ui.separator();
+            body(self, ui);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for (position, feature) in Feature::ALL.into_iter().enumerate() {
+                        if self.feature_tab(ui, feature, open == Some(feature), vec2(90.0, ((area.height() - 24.0) / 7.0).clamp(26.0, 46.0)), format!("Window {}", feature.name())) {
+                            toggled = Some(position);
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| body(self, ui));
+            });
+        }
+        if let Some(position) = toggled {
+            let value = if option as usize == position + 1 { 0 } else { position as u16 + 1 };
+            if let Some(panel) = self.screens[self.current].panels.get_mut(index) {
+                panel.option = value;
+            }
+        }
+    }
+}

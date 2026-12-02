@@ -13,6 +13,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, T
 
 mod banks;
 mod clock;
+mod controls;
 mod effects;
 mod executors;
 mod files;
@@ -222,6 +223,7 @@ pub struct Console {
     shape_colour: usize,
     remote: remote::Remote,
     device: screens::Device,
+    controls_open: Option<controls::Feature>,
 }
 
 impl Console {
@@ -341,6 +343,7 @@ impl Console {
             shape_colour: 0,
             remote: remote::Remote::default(),
             device: screens::Device::Console,
+            controls_open: None,
         }
     }
 
@@ -653,6 +656,7 @@ impl Console {
             if command.clicked() {
                 self.programmer_open = !self.programmer_open;
                 if self.programmer_open {
+                    self.controls_open = None;
                     self.effects_open = false;
                     self.pages_open = false;
                 }
@@ -674,6 +678,7 @@ impl Console {
             if pages.clicked() {
                 self.pages_open = !self.pages_open;
                 if self.pages_open {
+                    self.controls_open = None;
                     self.programmer_open = false;
                     self.open_effects(false);
                 }
@@ -888,6 +893,7 @@ impl Console {
             ui.set_clip_rect(content);
             match view {
                 View::Clock => self.clock(ui, panel.option),
+                View::Controls => self.controls_window(ui, index, panel.option),
                 View::Stage => self.stage(ui),
                 View::Stage3d => self.stage3d(ui),
                 View::Programmer => self.programmer(ui),
@@ -1066,6 +1072,7 @@ fn small_toggle(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) 
     ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 40.0)))
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
     let (fill, ink) = if on { (accent, BG) } else { (PANEL2, TEXT) };
     let size = if width < 100.0 { 13.0 } else { 15.0 };
@@ -1105,6 +1112,9 @@ impl eframe::App for Console {
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| self.command_line(ui));
         let narrow = ui.available_width() < 600.0;
+        if !narrow {
+            egui::Panel::right("attributes").exact_size(84.0).frame(gap).show(ui, |ui| self.controls_bar(ui));
+        }
         egui::Panel::right("sidebar").exact_size(if narrow { 84.0 } else { 110.0 }).frame(gap).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().frame(gap).show(ui, |ui| match (self.setup_open, self.main) {
             (true, _) => self.setup(ui),
@@ -1115,6 +1125,7 @@ impl eframe::App for Console {
         self.menu(&ctx);
         self.wheels_drawer(&ctx);
         self.command_drawer(&ctx);
+        self.controls_drawer(&ctx);
         self.effects_drawer(&ctx);
         self.pages_drawer(&ctx);
         self.save_menu(&ctx);
@@ -2489,5 +2500,39 @@ mod screen_tests {
         assert_eq!(page.phone[0].panels[0].view, View::Pool(Attribute::Dimmer));
         assert_eq!(page.tablet[0].panels.len(), console[0].panels.len(), "the tablet starts from the console layout");
         save(&mut harness, "webserver-after");
+    }
+
+    #[test]
+    fn attribute_controls_in_bar_and_window() {
+        let mut harness = harness();
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Bar Colour");
+        assert_eq!(harness.state().controls_open, Some(super::controls::Feature::Colour));
+        tap(&mut harness, "Colour wheel slot Blue");
+        assert_eq!(harness.state().show.fixture(1).unwrap().channel(Channel::ColourWheel), 2.5 / 14.0);
+        save(&mut harness, "controls-bar-colour");
+        tap(&mut harness, "Bar Beam");
+        tap(&mut harness, "Prism wheel slot 8-Facet");
+        assert!(harness.state().show.fixture(2).unwrap().channel(Channel::Prism) > 0.75);
+        save(&mut harness, "controls-bar-beam");
+        tap(&mut harness, "Bar Beam");
+        assert!(harness.state().controls_open.is_none());
+
+        open(&mut harness, (0, 0), "System", "Attribute controls");
+        let index = harness.state().screens[0].panels.len() - 1;
+        tap(&mut harness, "Window Gobo");
+        assert_eq!(harness.state().screens[0].panels[index].option, 4);
+        tap(&mut harness, "Gobo wheel slot Star");
+        assert!(harness.state().show.fixture(1).unwrap().gobo > 0.1);
+        save(&mut harness, "controls-window-wide");
+        tap(&mut harness, "Window Gobo");
+        assert_eq!(harness.state().screens[0].panels[index].option, 0, "tapping the open attribute folds it");
+        harness.state_mut().screens[0].panels[index].area = Area { x: 0, y: 0, w: 4, h: 8 };
+        tap(&mut harness, "Window Dimmer");
+        let fader = harness.get_by_label("Dimmer fader").rect();
+        click(&mut harness, pos2(fader.left() + fader.width() * 0.75, fader.center().y));
+        let level = harness.state().show.fixture(1).unwrap().dimmer;
+        assert!(level > 0.5, "the horizontal fader sets the dimmer ({level})");
+        save(&mut harness, "controls-window-tall");
     }
 }

@@ -44,8 +44,20 @@ impl UsbDevice {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const FTDI_VENDOR: u16 = 0x0403;
 
+#[cfg(target_arch = "wasm32")]
+pub fn usb_devices() -> Vec<UsbDevice> {
+    Vec::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn adapters() -> Vec<Adapter> {
+    Vec::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn usb_devices() -> Vec<UsbDevice> {
     let mut found: Vec<UsbDevice> = serialport::available_ports()
         .unwrap_or_default()
@@ -76,6 +88,7 @@ impl Adapter {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn adapters() -> Vec<Adapter> {
     let mut found: Vec<Adapter> = if_addrs::get_if_addrs()
         .unwrap_or_default()

@@ -324,7 +324,7 @@ pub struct Show {
     pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Mark {
     #[default]
     Untouched,

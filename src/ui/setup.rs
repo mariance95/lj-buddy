@@ -17,10 +17,11 @@ pub(super) enum SetupTab {
     Fixtures,
     Output,
     Backups,
+    Webserver,
 }
 
 impl SetupTab {
-    const ALL: [SetupTab; 5] = [SetupTab::General, SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups];
+    const ALL: [SetupTab; 6] = [SetupTab::General, SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups, SetupTab::Webserver];
 
     fn name(self) -> &'static str {
         match self {
@@ -29,12 +30,15 @@ impl SetupTab {
             SetupTab::Fixtures => "Fixtures",
             SetupTab::Output => "Output",
             SetupTab::Backups => "Backups",
+            SetupTab::Webserver => "Webserver",
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Field {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    WebPort,
     NewGroup,
     GroupName(u32),
     FixtureId(u32),
@@ -200,6 +204,7 @@ impl Console {
                     SetupTab::Fixtures => self.setup_fixtures(ui),
                     SetupTab::Output => self.setup_output(ui),
                     SetupTab::Backups => self.setup_backups(ui),
+                    SetupTab::Webserver => self.setup_webserver(ui),
                 });
             });
         });
@@ -936,6 +941,13 @@ impl Console {
                 if let Some(page) = self.pages.get_mut(&number) {
                     page.name = name;
                 }
+            }
+            Field::WebPort => {
+                let port: u16 = parse_number(&text)?;
+                if port < 1024 {
+                    return Err("Use a port from 1024 to 65535".into());
+                }
+                self.settings.web.port = port;
             }
             Field::BackLevels => {
                 let levels: u32 = parse_number(&text)?;

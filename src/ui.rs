@@ -20,6 +20,7 @@ mod history;
 mod pages;
 mod pools;
 mod programmer;
+mod remote;
 mod setup;
 mod sheets;
 mod stage;
@@ -49,11 +50,13 @@ struct Settings {
     output: Output,
     #[serde(default = "ten")]
     back: u32,
+    #[serde(default)]
+    web: remote::WebSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { grid: Grid::default(), output: Output::default(), back: ten() }
+        Self { grid: Grid::default(), output: Output::default(), back: ten(), web: remote::WebSettings::default() }
     }
 }
 
@@ -217,6 +220,7 @@ pub struct Console {
     stage_drag: Option<(stage::StageItem, egui::Vec2)>,
     stage_setup: bool,
     shape_colour: usize,
+    remote: remote::Remote,
 }
 
 impl Console {
@@ -334,6 +338,7 @@ impl Console {
             stage_drag: None,
             stage_setup: false,
             shape_colour: 0,
+            remote: remote::Remote::default(),
         }
     }
 
@@ -450,7 +455,13 @@ impl Console {
                         ui.horizontal_top(|ui| self.bank_buttons(ui));
                     });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.save_button(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if cfg!(target_arch = "wasm32") {
+                    self.link_status(ui);
+                } else {
+                    self.save_button(ui);
+                }
+            });
         });
     }
 
@@ -589,7 +600,7 @@ impl Console {
     fn sidebar(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let (fill, ink) = if self.setup_open { (ACCENT, BG) } else { (PANEL2, TEXT) };
-        if ui.add(egui::Button::new(RichText::new("Setup").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
+        if !cfg!(target_arch = "wasm32") && ui.add(egui::Button::new(RichText::new("Setup").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
             self.setup_open = !self.setup_open;
             self.menu = None;
         }
@@ -990,6 +1001,7 @@ impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let now = ui.input(|i| i.time);
         self.now = now;
+        self.sync_remote(ui.ctx(), now);
         if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
             self.long_pressed = false;
         }
@@ -1034,7 +1046,9 @@ impl eframe::App for Console {
         self.usb_dialog(&ctx);
         self.entry_dialog(&ctx);
         self.confirm_dialogs(&ctx);
-        self.auto_backup(&ctx, now);
+        if !cfg!(target_arch = "wasm32") {
+            self.auto_backup(&ctx, now);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

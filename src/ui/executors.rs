@@ -104,7 +104,7 @@ impl Console {
         Some(if state.shown() { format!("Cue {} / {}", cue.number, sequence.cues.len()) } else { format!("{} cues", sequence.cues.len()) })
     }
 
-    fn exec_values(&self, executor: &Executor, state: &ExecState, now: f64) -> BTreeMap<u32, Values> {
+    pub(super) fn exec_values(&self, executor: &Executor, state: &ExecState, now: f64) -> BTreeMap<u32, Values> {
         if !state.shown() {
             return BTreeMap::new();
         }

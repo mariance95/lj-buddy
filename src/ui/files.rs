@@ -143,6 +143,7 @@ impl Console {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_as(&mut self) {
         let folder = file::shows_folder();
         let _ = std::fs::create_dir_all(&folder);
@@ -159,6 +160,7 @@ impl Console {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_show(&mut self) {
         let folder = file::shows_folder();
         let _ = std::fs::create_dir_all(&folder);
@@ -168,6 +170,16 @@ impl Console {
         {
             self.message = Err(error);
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save_as(&mut self) {
+        self.message = Err("Shows are saved on the console".into());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open_show(&mut self) {
+        self.message = Err("Shows are opened on the console".into());
     }
 
     pub(super) fn new_show(&mut self) {

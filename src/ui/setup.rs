@@ -52,6 +52,7 @@ pub(super) enum Field {
     PresetName(Attribute, u16),
     EffectName(u32),
     EffectValue(u32, usize, EffectParam),
+    EffectAngle(u32, usize),
     SequenceName(u32),
     CueName(u32, usize),
     CueValue(u32, usize, CueParam),
@@ -951,6 +952,10 @@ impl Console {
             Field::EffectName(id) => {
                 let name = non_empty(&text)?.to_string();
                 self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
+            }
+            Field::EffectAngle(id, layer) => {
+                let angle: f32 = parse_number(&text)?;
+                self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer)).ok_or("Unknown effect")?.rotation = angle.rem_euclid(360.0);
             }
             Field::EffectValue(id, layer, param) => {
                 let layer = self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer)).ok_or("Unknown effect")?;

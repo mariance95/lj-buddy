@@ -14,7 +14,6 @@ const PARAM_WIDTH: f32 = (EFFECTS_WIDTH - 2.0 * 18.0 - 7.0 * 8.0) / 8.0;
 pub(super) enum PadDrag {
     Point(usize),
     Center,
-    Rotate(f32),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -342,7 +341,9 @@ impl Console {
             super::unclip(ui);
             frame.show(ui, |ui| super::steady(ui, if self.wheels_open { "effects-compact" } else { "effects" }, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
-                match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
+                ui.set_min_height((pivot.y - 104.0).max(200.0));
+                let in_window = self.screens[self.current].panels.iter().any(|p| p.view == crate::screens::View::EffectEditor);
+                match self.effect_edit.filter(|id| self.show.effect(*id).is_some() && !in_window) {
                     Some(id) => self.effect_editor(ui, id),
                     None => {
                         ui.label(RichText::new("EFFECTS").monospace().color(PINK));
@@ -435,6 +436,17 @@ impl Console {
         }
     }
 
+    pub(super) fn effect_editor_window(&mut self, ui: &mut Ui) {
+        match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
+            Some(id) => {
+                egui::ScrollArea::both().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id));
+            }
+            None => {
+                ui.label(RichText::new("Right click an effect in the Effects pool, or pick an attribute in FX, to edit it here").color(DIM));
+            }
+        }
+    }
+
     fn effect_editor(&mut self, ui: &mut Ui, id: u32) {
         let now = ui.input(|i| i.time);
         let original = self.show.effect(id).unwrap().clone();
@@ -482,6 +494,12 @@ impl Console {
             for scope in Scope::ALL {
                 if ui.add(egui::Button::selectable(effect.scope == scope, RichText::new(scope.name()).size(15.0)).min_size(vec2(110.0, 44.0))).clicked() {
                     effect.scope = scope;
+                }
+            }
+            ui.label(RichText::new("|").size(20.0).color(DIM));
+            for (relative, name) in [(false, "Absolute"), (true, "Relative")] {
+                if ui.add(egui::Button::selectable(effect.relative == relative, RichText::new(name).size(15.0)).min_size(vec2(100.0, 44.0))).clicked() {
+                    effect.relative = relative;
                 }
             }
             if effect.scope == Scope::Selective && ui.add(egui::Button::new(RichText::new("Take selection").size(15.0)).min_size(vec2(140.0, 44.0))).clicked() {
@@ -539,6 +557,15 @@ impl Console {
                     layer.phasing = phasing;
                 }
             }
+            if position {
+                ui.add_space(20.0);
+                ui.label(RichText::new("ANGLE").monospace().color(DIM));
+                let angle = ui.add(egui::Button::new(RichText::new(format!("{:.0}°", layer.rotation.rem_euclid(360.0))).monospace().size(15.0)).min_size(vec2(80.0, 44.0)));
+                labeled(&angle, "Angle".into());
+                if angle.clicked() {
+                    open_entry = Some(Entry::numbers(Field::EffectAngle(id, selected), "Angle of the shape (0 to 360)", format!("{:.0}", layer.rotation.rem_euclid(360.0))));
+                }
+            }
         });
 
         if layer.target == EffectTarget::ColourMix {
@@ -568,6 +595,7 @@ impl Console {
         {
             stored.name = effect.name;
             stored.scope = effect.scope;
+            stored.relative = effect.relative;
             stored.fixtures = effect.fixtures;
             stored.layers = effect.layers;
         }
@@ -1064,9 +1092,7 @@ impl Console {
             let active = self.pad_drag == Some(PadDrag::Point(index));
             painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { PINK } else { TEXT }, Stroke::new(2.0, Color32::BLACK));
         }
-        let reach = curve.iter().map(|&(x, y)| to_screen(x, y).distance(center)).fold(0.0, f32::max) + 10.0;
         let nearest = |pos: Pos2| handles.iter().enumerate().map(|(i, h)| (i, h.distance(pos))).filter(|(_, d)| *d < 18.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
-        let angle = |pos: Pos2| (pos - center).angle().to_degrees();
 
         if let Some(touch) = ui.input(|i| i.multi_touch())
             && rect.contains(touch.center_pos)
@@ -1086,8 +1112,7 @@ impl Console {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
             self.pad_drag = Some(match nearest(origin) {
                 Some(index) => PadDrag::Point(index),
-                None if origin.distance(center) <= 16.0 || origin.distance(center) <= reach => PadDrag::Center,
-                None => PadDrag::Rotate(angle(origin)),
+                None => PadDrag::Center,
             });
         }
         if response.dragged() {
@@ -1103,11 +1128,6 @@ impl Console {
                 Some(PadDrag::Center) => {
                     let (x, y) = from_screen(pos);
                     layer.center = Point { x: x.round(), y: y.round() };
-                }
-                Some(PadDrag::Rotate(last)) => {
-                    let now = angle(pos);
-                    layer.rotation -= now - last;
-                    self.pad_drag = Some(PadDrag::Rotate(now));
                 }
                 None => {}
             }

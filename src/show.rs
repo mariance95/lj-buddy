@@ -1451,8 +1451,13 @@ impl Show {
                     match layer.target {
                         Target::Position => {
                             let (x, y) = layer.point(&params, degrees, &self.forms);
-                            look.pan += x / 200.0 * level;
-                            look.tilt += y / 200.0 * level;
+                            if effect.relative {
+                                look.pan += x / 200.0 * level;
+                                look.tilt += y / 200.0 * level;
+                            } else {
+                                look.pan += (0.5 + x / 200.0 - look.pan) * level;
+                                look.tilt += (0.5 + y / 200.0 - look.tilt) * level;
+                            }
                         }
                         Target::ColourMix => {
                             let target = layer.colour_at(&params, degrees);
@@ -1463,6 +1468,32 @@ impl Show {
                         Target::Channel(channel) => {
                             let value = layer.value(&params, degrees, &self.forms);
                             let unit = (value + 100.0) / 200.0;
+                            if effect.relative && channel != Channel::Pan && channel != Channel::Tilt {
+                                let shift = (unit - 0.5) * level;
+                                match channel {
+                                    Channel::Dimmer => look.dimmer = (look.dimmer + shift).clamp(0.0, 1.0),
+                                    Channel::Shutter => look.shutter = (look.shutter + shift).clamp(0.0, 1.0),
+                                    Channel::Zoom => look.zoom = (look.zoom + shift).clamp(0.0, 1.0),
+                                    Channel::Focus => look.focus = (look.focus + shift).clamp(0.0, 1.0),
+                                    Channel::Gobo => look.gobo = (look.gobo + shift).clamp(0.0, 1.0),
+                                    Channel::Red | Channel::Green | Channel::Blue => {
+                                        let mut rgb = [look.colour.r(), look.colour.g(), look.colour.b()];
+                                        let slot = &mut rgb[channel as usize - Channel::Red as usize];
+                                        *slot = (*slot as f32 + shift * 255.0).round().clamp(0.0, 255.0) as u8;
+                                        look.colour = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                                    }
+                                    extra => {
+                                        let from = look.channel(extra);
+                                        look.extra.insert(extra, (from + shift).clamp(0.0, 1.0));
+                                    }
+                                }
+                                continue;
+                            }
+                            if !effect.relative && matches!(channel, Channel::Pan | Channel::Tilt) {
+                                let slot = if channel == Channel::Pan { &mut look.pan } else { &mut look.tilt };
+                                *slot += (unit - *slot) * level;
+                                continue;
+                            }
                             match channel {
                                 Channel::Dimmer => look.dimmer += (unit - look.dimmer) * level,
                                 Channel::Pan => look.pan += value / 200.0 * level,

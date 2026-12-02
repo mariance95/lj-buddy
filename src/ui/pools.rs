@@ -109,11 +109,12 @@ pub(super) struct Slot {
     links: Vec<u32>,
     applied: bool,
     badge: Option<(bool, usize)>,
+    relative: Option<bool>,
 }
 
 impl Slot {
     fn plain(name: String, lit: bool) -> Self {
-        Self { name, swatch: None, lit, links: Vec::new(), applied: false, badge: None }
+        Self { name, swatch: None, lit, links: Vec::new(), applied: false, badge: None, relative: None }
     }
 }
 
@@ -183,12 +184,13 @@ impl Console {
                 links: preset.fixtures.clone(),
                 applied: self.show.preset_count(attribute, number) > 0,
                 badge: Some((!preset.universal(), self.show.preset_count(attribute, number))),
+                relative: None,
             }),
             PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| Slot { links: g.fixtures.clone(), ..Slot::plain(g.name.clone(), false) }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| {
                 let links = if e.scope == crate::effects::Scope::Selective { e.fixtures.clone() } else { Vec::new() };
                 let active = e.run.as_ref().filter(|r| r.released.is_none()).map_or(0, |r| r.fixtures.len());
-                Slot { links, badge: Some((e.scope == crate::effects::Scope::Selective, active)), ..Slot::plain(e.name.clone(), e.running()) }
+                Slot { links, badge: Some((e.scope == crate::effects::Scope::Selective, active)), relative: Some(e.relative), ..Slot::plain(e.name.clone(), e.running()) }
             }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { links: v.fixtures.keys().copied().collect(), ..Slot::plain(v.name.clone(), self.current_view == Some(number)) }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot::plain(p.name.clone(), number == self.page)),
@@ -264,8 +266,13 @@ impl Console {
                     if let Some((selective, active)) = content.badge {
                         let corner = slot.right_top() + vec2(-6.0, 6.0);
                         painter.text(corner, Align2::RIGHT_TOP, if selective { "S" } else { "U" }, FontId::monospace(11.0), TEXT);
+                        let mut left = corner + vec2(-14.0, 0.0);
+                        if let Some(relative) = content.relative {
+                            painter.text(left, Align2::RIGHT_TOP, if relative { "R" } else { "A" }, FontId::monospace(11.0), ACCENT);
+                            left += vec2(-12.0, 0.0);
+                        }
                         if active > 0 {
-                            painter.text(corner + vec2(-14.0, 0.0), Align2::RIGHT_TOP, active.to_string(), FontId::monospace(11.0), Color32::from_rgb(0, 230, 255));
+                            painter.text(left, Align2::RIGHT_TOP, active.to_string(), FontId::monospace(11.0), Color32::from_rgb(0, 230, 255));
                         }
                     }
                     match content.swatch.map(|c| c.gamma_multiply(dim)) {

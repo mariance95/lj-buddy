@@ -623,7 +623,7 @@ impl Layer {
     }
 }
 
-type Offsets = std::collections::BTreeMap<(usize, usize), (f32, f64)>;
+type Offsets = std::collections::BTreeMap<(usize, usize), (f32, f64, f32, f64)>;
 
 #[derive(Clone, Debug, Default)]
 pub struct Pace(std::cell::RefCell<(f64, Offsets)>);
@@ -660,6 +660,8 @@ pub struct Effect {
     pub rate: f32,
     #[serde(skip)]
     pub pace: Pace,
+    #[serde(default)]
+    pub relative: bool,
 }
 
 fn fade(elapsed: f64, ms: f32) -> f32 {
@@ -668,7 +670,7 @@ fn fade(elapsed: f64, ms: f32) -> f32 {
 
 impl Effect {
     pub fn new(id: u32, target: Target, fixtures: Vec<u32>) -> Self {
-        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default() }
+        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default(), relative: target == Target::Position }
     }
 
     pub fn applies_to(&self, fixture: &crate::show::Fixture) -> bool {
@@ -696,13 +698,17 @@ impl Effect {
         if state.0 != origin {
             *state = (origin, Default::default());
         }
-        let entry = state.1.entry((slot, index)).or_insert((pace, 0.0));
+        let entry = state.1.entry((slot, index)).or_insert((pace, 0.0, params.phase, now));
         if entry.0 != pace {
             entry.1 += elapsed * (entry.0 - pace) as f64 / 60.0;
             entry.0 = pace;
         }
+        let gap = (params.phase - entry.2 + 540.0).rem_euclid(360.0) - 180.0;
+        let reach = (pace.abs().max(1.0) * 6.0 * (now - entry.3).max(0.0) as f32).max(0.0);
+        entry.2 = if gap.abs() <= reach { params.phase } else { entry.2 + reach * gap.signum() };
+        entry.3 = now;
         let turn = (elapsed * pace as f64 / 60.0 + entry.1).rem_euclid(1.0) as f32 * 360.0;
-        (turn - params.phase).rem_euclid(360.0)
+        (turn - entry.2).rem_euclid(360.0)
     }
 
     pub fn finished(&self, now: f64) -> bool {

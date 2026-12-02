@@ -964,6 +964,7 @@ impl Console {
                 View::Clock => self.clock(ui, panel.option),
                 View::Controls => self.controls_window(ui),
                 View::ColourPicker => self.colour_picker_window(ui),
+                View::EffectEditor => self.effect_editor_window(ui),
                 View::Stage => self.stage(ui),
                 View::Stage3d => self.stage3d(ui),
                 View::Programmer => self.programmer(ui),
@@ -1738,7 +1739,10 @@ mod screen_tests {
             settle(harness);
         };
         drag(&mut harness, pad.left_top() + egui::vec2(12.0, 12.0), pad.left_bottom() + egui::vec2(12.0, -12.0));
-        assert!(layer(&harness).rotation.abs() > 10.0, "dragging outside the shape turns it");
+        assert_eq!(layer(&harness).rotation, 0.0, "dragging only moves the shape; two fingers turn it");
+        tap(&mut harness, "Angle");
+        type_in(&mut harness, "45");
+        assert_eq!(layer(&harness).rotation, 45.0);
         tap(&mut harness, "Form");
         tap(&mut harness, "New custom form");
         let center = pad.center() + egui::vec2(pad.width() / 4.0, 0.0);
@@ -2937,5 +2941,52 @@ mod screen_tests {
         assert!((z[0]).abs() < 1e-4 && (z[1] - 0.5).abs() < 1e-4 && (z[2] - 1.0).abs() < 1e-4, "{z:?}");
         harness.run();
         save(&mut harness, "world-align");
+    }
+
+    #[test]
+    fn effect_editor_window_and_relative_effects() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        {
+            let show = &mut harness.state_mut().show;
+            show.select(&[1]);
+            show.set_dimmer(0.2);
+            show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            show.store_effect(DRAFT, 4);
+        }
+        open(&mut harness, (0, 0), "Others", "Effect editor");
+        open(&mut harness, (8, 0), "Pools", "Effects");
+        right_click(&mut harness, "Effect 4");
+        assert_eq!(harness.state().effect_edit, Some(4));
+        save(&mut harness, "effect-editor-window");
+        tap(&mut harness, "Relative");
+        assert!(harness.state().show.effect(4).unwrap().relative);
+        let show = &mut harness.state_mut().show;
+        let layer = &mut show.effect_mut(4).unwrap().layers[0];
+        layer.high = crate::effects::Range::single(0.0);
+        layer.low = crate::effects::Range::single(0.0);
+        show.start_effect_on(4, vec![1], 0.0).unwrap();
+        let level = show.live(5.0).into_iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert!((level - 0.2).abs() < 0.01, "a relative effect in the middle leaves the programmer level: {level}");
+        show.effect_mut(4).unwrap().relative = false;
+        let level = show.live(5.0).into_iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert!((level - 0.5).abs() < 0.01, "an absolute effect goes to its own value: {level}");
+        layer_phase_glides();
+    }
+
+    fn layer_phase_glides() {
+        let mut effect = crate::effects::Effect::new(1, crate::effects::Target::Channel(Channel::Dimmer), vec![1]);
+        effect.run = Some(crate::effects::Run { fixtures: vec![1], started: 0.0, released: None });
+        let layer = effect.layers[0].clone();
+        let params = layer.params(0, 1);
+        let before = effect.degrees(&layer, &params, 0, 1.0);
+        let mut moved = params;
+        moved.phase = 180.0;
+        let after = effect.degrees(&layer, &moved, 0, 1.01);
+        let jump = ((after - before + 540.0).rem_euclid(360.0) - 180.0).abs();
+        assert!(jump < 20.0, "a new phase glides instead of jumping ({jump})");
+        let settled = effect.degrees(&layer, &moved, 0, 3.0);
+        let expected = (360.0 * 3.0 - 180.0f32).rem_euclid(360.0);
+        assert!((settled - expected).abs() < 1.0, "{settled} vs {expected}");
     }
 }

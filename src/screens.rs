@@ -54,6 +54,7 @@ pub enum View {
     Clock,
     Controls,
     ColourPicker,
+    EffectEditor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +88,7 @@ impl View {
             View::Clock => "System time",
             View::Controls => "Attribute controls",
             View::ColourPicker => "Color picker",
+            View::EffectEditor => "Effect editor",
         }
     }
 
@@ -149,7 +151,7 @@ pub fn categories() -> Vec<Category> {
         Category { name: "Presets", views: Attribute::ALL.iter().map(|&a| View::Pool(a)).collect() },
         Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool] },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
-        Category { name: "Others", views: vec![View::ColourPicker, View::Stage, View::Stage3d] },
+        Category { name: "Others", views: vec![View::ColourPicker, View::EffectEditor, View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![View::Clock, View::Controls] },
     ]
 }

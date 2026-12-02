@@ -1788,12 +1788,26 @@ mod screen_tests {
         drag_between(&mut harness, wheel, wheel + egui::vec2(48.0, 0.0));
         let sideways = harness.state().show.fixture(1).unwrap().dimmer;
         assert!(sideways >= up + 0.099, "sideways adds 10%: {up} → {sideways}");
+        tap(&mut harness, "Wheel 1 value");
+        let entry = harness.state().entry.as_ref().unwrap();
+        assert!(entry.keyboard && entry.functions, "the value opens the keypad with the function sets");
+        save(&mut harness, "40b-wheel-keypad");
+        tap(&mut harness, "Function Deactivate");
+        assert_eq!(harness.state().show.mark(1, Channel::Dimmer), crate::show::Mark::Deactivated);
+        tap(&mut harness, "Wheel 1 value");
+        tap(&mut harness, "Clear");
+        for key in ["Key 4", "Key 0"] {
+            tap(&mut harness, key);
+        }
+        tap(&mut harness, "OK");
+        assert_eq!(harness.state().show.fixture(1).unwrap().dimmer, 0.4);
+        assert_eq!(harness.state().show.mark(1, Channel::Dimmer), crate::show::Mark::Active);
         tap(&mut harness, "Wheels Position");
         save(&mut harness, "40-wheels");
 
         harness.state_mut().show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
         tap(&mut harness, "Effects");
-        tap(&mut harness, "Wheel page next");
+        tap(&mut harness, "Effect page Speed");
         let speed = harness.get_by_label("Wheel 1").rect().center();
         drag_between(&mut harness, speed, speed - egui::vec2(0.0, 30.0));
         let bpm = harness.state().show.effect(DRAFT).unwrap().layers[0].speed.from;

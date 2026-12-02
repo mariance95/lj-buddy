@@ -57,6 +57,22 @@ impl Values {
         }
     }
 
+    pub fn clear(&mut self, channel: crate::effects::Channel) {
+        use crate::effects::Channel;
+        match channel {
+            Channel::Dimmer => self.dimmer = None,
+            Channel::Pan | Channel::Tilt => {
+                self.pan = None;
+                self.tilt = None;
+            }
+            Channel::Red | Channel::Green | Channel::Blue => self.colour = None,
+            Channel::Shutter => self.shutter = None,
+            Channel::Zoom => self.zoom = None,
+            Channel::Focus => self.focus = None,
+            Channel::Gobo => self.gobo = None,
+        }
+    }
+
     pub fn beam(&self) -> [Option<f32>; 4] {
         [self.shutter, self.zoom, self.focus, self.gobo]
     }

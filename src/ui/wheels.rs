@@ -1,14 +1,18 @@
-use egui::{Align2, Color32, CornerRadius, FontId, Id, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::Console;
+use super::setup::{Entry, Field};
 use super::effects::EffectParam;
 use super::stage::StageItem;
 use crate::effects::{Channel, Form, Path, Phasing, Target};
-use crate::show::{Attribute, ShapeKind};
+use crate::show::{Attribute, Mark, ShapeKind};
 use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
-pub(super) const WHEEL: f32 = 128.0;
-pub(super) const WHEELS_WIDTH: f32 = 4.0 * WHEEL + 3.0 * 8.0 + 76.0;
+pub(super) const WHEEL: f32 = 150.0;
+const GAP: f32 = 8.0;
+pub(super) const WHEELS_WIDTH: f32 = 4.0 * WHEEL + 3.0 * GAP;
+const PROGRAMMER: Color32 = Color32::from_rgb(255, 72, 72);
+const CUE: Color32 = Color32::from_rgb(255, 214, 60);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum WheelTarget {
@@ -138,105 +142,206 @@ impl Console {
         }
     }
 
+    fn wheel_colour(&self, target: WheelTarget) -> Color32 {
+        match target {
+            WheelTarget::Channel(channel) => {
+                let any = self.show.selection.is_empty();
+                let ids: Vec<u32> = self.show.fixtures.iter().filter(|f| (any || self.show.is_selected(f.id)) && channel.applies(f.kind)).map(|f| f.id).collect();
+                if !any && ids.iter().any(|id| self.show.mark(*id, channel) == Mark::Active) {
+                    PROGRAMMER
+                } else if !any && ids.iter().any(|id| self.show.mark(*id, channel) != Mark::Untouched) {
+                    PROGRAMMER.gamma_multiply(0.6)
+                } else {
+                    let cues = self.cue_attributes(self.now);
+                    if ids.iter().any(|id| cues.contains(&(*id, channel.group()))) { CUE } else { TEXT }
+                }
+            }
+            WheelTarget::Form | WheelTarget::Phasing | WheelTarget::Param(_) => GREEN,
+            _ => TEXT,
+        }
+    }
+
+    fn attribute_touched(&self, attribute: Attribute) -> bool {
+        let programmer = self.show.programmer.values().any(|t| t.iter().any(|(c, m)| c.group() == attribute && *m != Mark::Untouched));
+        let effect = self.show.effect(crate::show::DRAFT).is_some_and(|e| e.layers.iter().any(|l| l.target.group() == attribute));
+        programmer || effect
+    }
+
+    fn open_wheel_value(&mut self, target: WheelTarget) {
+        match target {
+            WheelTarget::Channel(channel) => {
+                let value = self.show.selected_value(channel).map_or(String::new(), |v| format!("{:.0}", v * 100.0));
+                let mut entry = Entry::numbers(Field::ChannelValue(channel), format!("{} (0 to 100)", channel.name()), value);
+                entry.keyboard = true;
+                entry.functions = true;
+                self.entry = Some(entry);
+            }
+            WheelTarget::Param(param) => {
+                let (Some(id), index) = (self.effect_edit, self.effect_layer) else { return };
+                if let Some(layer) = self.show.effect(id).and_then(|e| e.layers.get(index)) {
+                    let text = param.text(layer).trim_end_matches(|c: char| !c.is_ascii_digit()).to_string();
+                    let mut entry = Entry::range(Field::EffectValue(id, index, param), format!("{} (Thru spreads it over the fixtures)", param.name()), text);
+                    entry.keyboard = true;
+                    self.entry = Some(entry);
+                }
+            }
+            _ => self.turn_wheel(target, 1.0),
+        }
+    }
+
     fn wheel(&mut self, ui: &mut Ui, slot: usize, target: Option<WheelTarget>) {
-        let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, WHEEL + 22.0), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Wheel {}", slot + 1)));
-        let painter = ui.painter();
-        painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, if response.dragged() { ACCENT } else { LINE }), StrokeKind::Inside);
-        let Some(target) = target else {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "—", FontId::monospace(14.0), DIM);
-            return;
-        };
-        let (name, value) = self.wheel_text(target);
-        painter.text(rect.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, &name, FontId::proportional(13.0), DIM);
-        painter.text(rect.center_top() + vec2(0.0, 22.0), Align2::CENTER_TOP, &value, FontId::monospace(14.0), TEXT);
-        let knob = pos2(rect.center().x, rect.bottom() - 52.0);
-        let turn = self.wheel_turn[slot];
-        painter.circle(knob, 40.0, PANEL3, Stroke::new(2.0, Color32::from_gray(70)));
-        for tick in 0..24 {
-            let angle = turn + tick as f32 * std::f32::consts::TAU / 24.0;
-            let direction = vec2(angle.cos(), angle.sin());
-            painter.line_segment([knob + direction * 32.0, knob + direction * 38.0], Stroke::new(2.0, Color32::from_gray(if tick == 0 { 230 } else { 90 })));
-        }
-        painter.circle_filled(knob, 6.0, BG);
-        if response.drag_started() {
-            self.wheel_accum = vec2(0.0, 0.0);
-        }
-        let mut steps = 0.0;
-        if response.dragged() {
-            let delta = response.drag_delta();
-            self.wheel_accum += vec2(delta.x / 24.0, -delta.y / 6.0);
-            let (big, small) = (self.wheel_accum.x.trunc(), self.wheel_accum.y.trunc());
-            self.wheel_accum -= vec2(big, small);
-            steps += big * 10.0 + small;
-        }
-        if response.hovered() {
-            steps += ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum::<f32>());
-        }
-        if steps != 0.0 {
-            self.wheel_turn[slot] += steps * 0.08;
-            self.turn_wheel(target, steps);
-        }
+        ui.vertical(|ui| {
+            ui.set_width(WHEEL);
+            let (name, value) = target.map(|t| self.wheel_text(t)).unwrap_or_default();
+            let colour = target.map_or(DIM, |t| self.wheel_colour(t));
+            let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, 54.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheel {} value", slot + 1)));
+            let painter = ui.painter();
+            let header = Rect::from_min_size(rect.min, vec2(WHEEL, 22.0));
+            painter.rect(rect, 4.0, PANEL2, Stroke::new(1.0, if target.is_some() { ACCENT.gamma_multiply(0.6) } else { LINE }), StrokeKind::Inside);
+            painter.rect_filled(header.shrink(1.0), CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, PANEL3);
+            painter.text(header.center(), Align2::CENTER_CENTER, &name, FontId::proportional(13.0), TEXT);
+            painter.text(pos2(rect.center().x, rect.bottom() - 15.0), Align2::CENTER_CENTER, if target.is_some() { value.as_str() } else { "" }, FontId::monospace(15.0), colour);
+            if response.clicked()
+                && let Some(target) = target
+            {
+                self.open_wheel_value(target);
+            }
+
+            let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, WHEEL - 10.0), Sense::click_and_drag());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Wheel {}", slot + 1)));
+            let painter = ui.painter();
+            let knob = rect.center();
+            let turn = self.wheel_turn[slot];
+            painter.circle(knob, 50.0, BG, Stroke::new(2.0, if response.dragged() { ACCENT } else { ACCENT.gamma_multiply(0.45) }));
+            painter.circle(knob, 36.0, PANEL3, Stroke::new(1.0, Color32::from_gray(70)));
+            for tick in 0..24 {
+                let angle = turn + tick as f32 * std::f32::consts::TAU / 24.0;
+                let direction = vec2(angle.cos(), angle.sin());
+                painter.line_segment([knob + direction * 28.0, knob + direction * 34.0], Stroke::new(2.0, Color32::from_gray(if tick == 0 { 230 } else { 90 })));
+            }
+            for (offset, points) in [
+                (vec2(0.0, -44.0), [vec2(-6.0, 4.0), vec2(6.0, 4.0), vec2(0.0, -4.0)]),
+                (vec2(0.0, 44.0), [vec2(-6.0, -4.0), vec2(6.0, -4.0), vec2(0.0, 4.0)]),
+                (vec2(-44.0, 0.0), [vec2(4.0, -6.0), vec2(4.0, 6.0), vec2(-4.0, 0.0)]),
+                (vec2(44.0, 0.0), [vec2(-4.0, -6.0), vec2(-4.0, 6.0), vec2(4.0, 0.0)]),
+            ] {
+                let center = knob + offset;
+                painter.add(egui::Shape::convex_polygon(points.iter().map(|p| center + *p).collect(), ACCENT.gamma_multiply(0.8), Stroke::NONE));
+            }
+            let Some(target) = target else { return };
+            if response.drag_started() {
+                self.wheel_accum = vec2(0.0, 0.0);
+            }
+            let mut steps = 0.0;
+            if response.dragged() {
+                let delta = response.drag_delta();
+                self.wheel_accum += vec2(delta.x / 24.0, -delta.y / 6.0);
+                let (big, small) = (self.wheel_accum.x.trunc(), self.wheel_accum.y.trunc());
+                self.wheel_accum -= vec2(big, small);
+                steps += big * 10.0 + small;
+            }
+            if response.hovered() {
+                steps += ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum::<f32>());
+            }
+            if steps != 0.0 {
+                self.wheel_turn[slot] += steps * 0.08;
+                self.turn_wheel(target, steps);
+            }
+        });
     }
 
     pub(super) fn wheels_drawer(&mut self, ctx: &egui::Context) {
         if !self.wheels_open {
-            self.wheels_rect = egui::Rect::NOTHING;
+            self.wheels_rect = Rect::NOTHING;
             return;
         }
         let anchor = self.wheels_button;
         let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, ACCENT)).corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 }).inner_margin(egui::Margin::same(12));
         let area = egui::Area::new(Id::unique("wheels-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, anchor.bottom())).constrain(true).show(ctx, |ui| {
-            frame.show(ui, |ui| super::steady(ui, "wheels", |ui| {
-                ui.set_width(WHEELS_WIDTH);
-                let (title, pages) = self.wheel_pages();
-                let page = self.wheel_page.min(pages.len().saturating_sub(1));
-                self.wheel_page = page;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("WHEELS").monospace().color(DIM));
-                    ui.label(RichText::new(&title).monospace().color(if title == "EFFECT" { GREEN } else { ACCENT }));
-                    ui.label(RichText::new("up/down 1 · sideways 10").size(11.0).color(DIM));
-                });
-                {
-                    let attributes = self.selected_attributes();
-                    if !attributes.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.set_max_width(WHEELS_WIDTH);
-                            let current = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied());
-                            let enabled = self.effect_wheels().is_none() && !self.stage_edit;
-                            for attribute in attributes {
-                                let response = ui.add_enabled(enabled, egui::Button::selectable(current == Some(attribute), RichText::new(attribute.name()).size(14.0)).min_size(vec2(96.0, 40.0)));
-                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheels {}", attribute.name())));
-                                if response.clicked() {
-                                    self.wheel_attribute = Some(attribute);
-                                    self.wheel_page = 0;
-                                }
-                            }
-                        });
-                    }
-                }
-                ui.horizontal(|ui| {
-                    let targets = pages.get(page).cloned().unwrap_or_default();
-                    for slot in 0..4 {
-                        self.wheel(ui, slot, targets.get(slot).copied());
-                    }
-                    ui.vertical(|ui| {
-                        let back = ui.add_enabled(page > 0, egui::Button::new(RichText::new("<").size(18.0)).min_size(vec2(64.0, 48.0)));
-                        back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page back"));
-                        if back.clicked() {
-                            self.wheel_page -= 1;
-                        }
-                        ui.label(RichText::new(format!("{}/{}", page + 1, pages.len().max(1))).monospace().color(DIM));
-                        let next = ui.add_enabled(page + 1 < pages.len(), egui::Button::new(RichText::new(">").size(18.0)).min_size(vec2(64.0, 48.0)));
-                        next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page next"));
-                        if next.clicked() {
-                            self.wheel_page += 1;
-                        }
-                    });
-                });
-
-            }));
+            frame.show(ui, |ui| {
+                super::steady(ui, "wheels", |ui| {
+                    ui.set_width(WHEELS_WIDTH);
+                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                    self.wheels_body(ui);
+                })
+            });
         });
         self.wheels_rect = area.response.rect;
+    }
+
+    fn wheels_body(&mut self, ui: &mut Ui) {
+        let effect = self.effect_wheels().is_some();
+        let attributes = self.selected_attributes();
+        let current = self.wheel_attribute.filter(|a| attributes.contains(a)).or(attributes.first().copied());
+        ui.horizontal(|ui| {
+            let width = ((WHEELS_WIDTH - GAP * 6.0) / 7.0).max(60.0);
+            for attribute in &attributes {
+                let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Wheels {}", attribute.name())));
+                let selected = !effect && current == Some(*attribute);
+                let painter = ui.painter();
+                painter.rect(rect, 4.0, if selected { PANEL3 } else { PANEL2 }, Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+                let mark = Rect::from_min_size(rect.min + vec2(4.0, 3.0), vec2(rect.width() - 8.0, 3.0));
+                painter.rect_filled(mark, 1.0, if self.attribute_touched(*attribute) { PROGRAMMER } else { Color32::from_gray(80) });
+                painter.text(rect.left_top() + vec2(5.0, 8.0), Align2::LEFT_TOP, attribute.index().to_string(), FontId::monospace(10.0), DIM);
+                painter.text(rect.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, attribute.name(), FontId::proportional(14.0), if selected { ACCENT } else { TEXT });
+                if response.clicked() {
+                    self.wheel_attribute = Some(*attribute);
+                    self.wheel_page = 0;
+                    if effect {
+                        self.open_effects(false);
+                    }
+                }
+            }
+        });
+        let (_, pages) = self.wheel_pages();
+        let page = self.wheel_page.min(pages.len().saturating_sub(1));
+        self.wheel_page = page;
+        ui.horizontal(|ui| {
+            let button = vec2(118.0, 44.0);
+            if effect {
+                let count = self.effect_edit.and_then(|id| self.show.effect(id)).map_or(1, |e| e.layers.len());
+                let layer = format!("Effect layer\n{} of {count}", self.effect_layer + 1);
+                let response = ui.add(egui::Button::new(RichText::new(layer).size(13.0).color(GREEN)).min_size(button));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Effect layer"));
+                if response.clicked() {
+                    self.effect_layer = (self.effect_layer + 1) % count.max(1);
+                }
+                for (index, name) in ["Form", "Speed", "Phase", "Attack"].into_iter().enumerate() {
+                    let response = ui.add(egui::Button::selectable(page == index, RichText::new(name).size(14.0)).min_size(vec2(90.0, 44.0)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Effect page {name}")));
+                    if response.clicked() {
+                        self.wheel_page = index;
+                    }
+                }
+            } else {
+                let feature = match current {
+                    Some(Attribute::Colour) => "Mix Color",
+                    Some(attribute) => attribute.name(),
+                    None => "—",
+                };
+                let response = ui.add(egui::Button::new(RichText::new(feature).size(14.0)).min_size(button));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Feature"));
+                ui.add_space(WHEELS_WIDTH - button.x - 3.0 * 64.0 - GAP * 4.0);
+                let back = ui.add_enabled(page > 0, egui::Button::new(RichText::new("<").size(18.0)).min_size(vec2(64.0, 44.0)));
+                back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page back"));
+                if back.clicked() {
+                    self.wheel_page -= 1;
+                }
+                ui.add_sized(vec2(64.0, 44.0), egui::Label::new(RichText::new(format!("{}/{}", page + 1, pages.len().max(1))).monospace().color(DIM)));
+                let next = ui.add_enabled(page + 1 < pages.len(), egui::Button::new(RichText::new(">").size(18.0)).min_size(vec2(64.0, 44.0)));
+                next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page next"));
+                if next.clicked() {
+                    self.wheel_page += 1;
+                }
+            }
+        });
+        let targets = pages.get(page).cloned().unwrap_or_default();
+        ui.horizontal_top(|ui| {
+            for slot in 0..4 {
+                self.wheel(ui, slot, targets.get(slot).copied());
+            }
+        });
     }
 }

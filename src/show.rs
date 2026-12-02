@@ -105,7 +105,7 @@ pub struct Group {
     pub name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum Attribute {
     All,
     Dimmer,
@@ -318,12 +318,37 @@ pub struct Show {
     pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub struct Touched {
-    pub dimmer: bool,
-    pub position: bool,
-    pub colour: bool,
-    pub beam: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mark {
+    #[default]
+    Untouched,
+    Active,
+    Deactivated,
+    Remove,
+}
+
+impl Mark {
+    pub fn shown(self) -> bool {
+        self == Mark::Active
+    }
+
+    pub fn stored(self) -> bool {
+        matches!(self, Mark::Active | Mark::Deactivated)
+    }
+}
+
+pub type Touched = BTreeMap<Channel, Mark>;
+
+fn linked(channel: Channel) -> &'static [Channel] {
+    match channel {
+        Channel::Pan | Channel::Tilt => &[Channel::Pan, Channel::Tilt],
+        Channel::Red | Channel::Green | Channel::Blue => &[Channel::Red, Channel::Green, Channel::Blue],
+        Channel::Dimmer => &[Channel::Dimmer],
+        Channel::Shutter => &[Channel::Shutter],
+        Channel::Zoom => &[Channel::Zoom],
+        Channel::Focus => &[Channel::Focus],
+        Channel::Gobo => &[Channel::Gobo],
+    }
 }
 
 fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
@@ -364,20 +389,24 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
     }
 }
 
-fn programmer_values(fixtures: &[Fixture], touched: &BTreeMap<u32, Touched>) -> BTreeMap<u32, Values> {
+fn programmer_values(fixtures: &[Fixture], touched: &BTreeMap<u32, Touched>, output: bool) -> BTreeMap<u32, Values> {
     fixtures
         .iter()
         .filter_map(|f| {
             let t = touched.get(&f.id)?;
+            let on = |channel: Channel| {
+                let mark = t.get(&channel).copied().unwrap_or_default();
+                channel.applies(f.kind) && if output { mark.shown() } else { mark.stored() }
+            };
             let values = Values {
-                dimmer: t.dimmer.then_some(f.dimmer),
-                pan: (t.position && f.kind == Kind::Spot).then_some(f.pan),
-                tilt: (t.position && f.kind == Kind::Spot).then_some(f.tilt),
-                colour: t.colour.then(|| f.colour.clone()),
-                shutter: t.beam.then_some(f.shutter),
-                zoom: t.beam.then_some(f.zoom),
-                focus: (t.beam && f.kind == Kind::Spot).then_some(f.focus),
-                gobo: (t.beam && f.kind == Kind::Spot).then_some(f.gobo),
+                dimmer: on(Channel::Dimmer).then_some(f.dimmer),
+                pan: on(Channel::Pan).then_some(f.pan),
+                tilt: on(Channel::Tilt).then_some(f.tilt),
+                colour: on(Channel::Red).then(|| f.colour.clone()),
+                shutter: on(Channel::Shutter).then_some(f.shutter),
+                zoom: on(Channel::Zoom).then_some(f.zoom),
+                focus: on(Channel::Focus).then_some(f.focus),
+                gobo: on(Channel::Gobo).then_some(f.gobo),
             };
             (!values.is_empty()).then_some((f.id, values))
         })
@@ -530,7 +559,7 @@ impl Show {
             blind: None,
         };
         for fixture in &show.fixtures {
-            show.programmer.insert(fixture.id, Touched { dimmer: true, colour: true, ..Default::default() });
+            show.programmer.insert(fixture.id, BTreeMap::from([(Channel::Dimmer, Mark::Active), (Channel::Red, Mark::Active), (Channel::Green, Mark::Active), (Channel::Blue, Mark::Active)]));
         }
         show.normalize();
         show
@@ -788,11 +817,8 @@ impl Show {
             .collect();
         for id in &changed {
             let touched = self.programmer.entry(*id).or_default();
-            match channel {
-                Channel::Dimmer => touched.dimmer = true,
-                Channel::Pan | Channel::Tilt => touched.position = true,
-                Channel::Red | Channel::Green | Channel::Blue => touched.colour = true,
-                _ => touched.beam = true,
+            for linked in linked(channel) {
+                touched.insert(*linked, Mark::Active);
             }
         }
         changed.len()
@@ -800,13 +826,57 @@ impl Show {
 
     fn touch(&mut self, id: u32, dimmer: bool, position: bool, colour: bool) {
         let touched = self.programmer.entry(id).or_default();
-        touched.dimmer |= dimmer;
-        touched.position |= position;
-        touched.colour |= colour;
+        let channels = [(dimmer, Channel::Dimmer), (position, Channel::Pan), (colour, Channel::Red)];
+        for (on, channel) in channels {
+            if on {
+                for linked in linked(channel) {
+                    touched.insert(*linked, Mark::Active);
+                }
+            }
+        }
     }
 
     pub fn programmer_values(&self) -> BTreeMap<u32, Values> {
-        programmer_values(&self.fixtures, &self.programmer)
+        programmer_values(&self.fixtures, &self.programmer, false)
+    }
+
+    pub fn mark(&self, id: u32, channel: Channel) -> Mark {
+        self.programmer.get(&id).and_then(|t| t.get(&channel)).copied().unwrap_or_default()
+    }
+
+    pub fn set_mark(&mut self, channel: Channel, mark: Mark) -> usize {
+        let ids: Vec<u32> = self.fixtures.iter().filter(|f| self.selection.contains(&f.id) && channel.applies(f.kind)).map(|f| f.id).collect();
+        for id in &ids {
+            let touched = self.programmer.entry(*id).or_default();
+            for linked in linked(channel) {
+                if mark == Mark::Untouched {
+                    touched.remove(linked);
+                } else {
+                    touched.insert(*linked, mark);
+                }
+            }
+        }
+        self.programmer.retain(|_, t| !t.is_empty());
+        ids.len()
+    }
+
+    pub fn release(&mut self, channel: Channel) -> usize {
+        let default = match channel {
+            Channel::Pan | Channel::Tilt | Channel::Zoom | Channel::Focus => 0.5,
+            Channel::Red | Channel::Green | Channel::Blue => 1.0,
+            _ => 0.0,
+        };
+        let count = linked(channel).iter().map(|c| self.set_channel(*c, default)).max().unwrap_or(0);
+        if matches!(channel, Channel::Red | Channel::Green | Channel::Blue) {
+            for fixture in self.fixtures.iter_mut().filter(|f| self.selection.contains(&f.id)) {
+                fixture.colour = Colour { name: "White".into(), rgb: Color32::WHITE };
+            }
+        }
+        count
+    }
+
+    pub fn removals(&self) -> Vec<(u32, Channel)> {
+        self.programmer.iter().flat_map(|(id, t)| t.iter().filter(|(_, m)| **m == Mark::Remove).map(move |(c, _)| (*id, *c))).collect()
     }
 
     pub fn clear_programmer(&mut self) {
@@ -1026,7 +1096,7 @@ impl Show {
             apply(&mut looks, layer);
         }
         if !layers.iter().any(|l| l.priority == Priority::Otp && l.level > 0.0) {
-            let programmer = Contribution { priority: Priority::High, mode: FaderMode::Crossfade, level: 1.0, values: programmer_values(base, touched) };
+            let programmer = Contribution { priority: Priority::High, mode: FaderMode::Crossfade, level: 1.0, values: programmer_values(base, touched, true) };
             apply(&mut looks, &programmer);
         }
         for layer in layers.iter().filter(|l| l.priority == Priority::Otp) {
@@ -1457,6 +1527,22 @@ mod tests {
         let master = show.live_with(0.0, &[mid], &[(vec![1], 0.5)]).iter().find(|l| l.id == 1).unwrap().dimmer;
         assert_eq!(master, 0.45, "group masters scale the result");
         assert_eq!(show.programmer_values()[&1].dimmer, Some(0.9));
+    }
+
+    #[test]
+    fn function_sets_mark_the_programmer() {
+        let mut show = Show::demo();
+        show.select(&[1]);
+        show.set_mark(Channel::Dimmer, Mark::Deactivated);
+        assert_eq!(show.live(0.0)[0].dimmer, 0.0, "deactivated values do not show");
+        assert_eq!(show.programmer_values()[&1].dimmer, Some(0.8), "but they are stored");
+        show.set_mark(Channel::Dimmer, Mark::Remove);
+        assert_eq!(show.removals(), vec![(1, Channel::Dimmer)]);
+        assert_eq!(show.programmer_values()[&1].dimmer, None);
+        show.release(Channel::Dimmer);
+        assert_eq!((show.mark(1, Channel::Dimmer), show.fixture(1).unwrap().dimmer), (Mark::Active, 0.0));
+        show.set_mark(Channel::Red, Mark::Untouched);
+        assert_eq!(show.mark(1, Channel::Blue), Mark::Untouched, "colour channels go together");
     }
 
     #[test]

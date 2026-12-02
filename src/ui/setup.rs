@@ -55,6 +55,7 @@ pub(super) enum Field {
     PageName(u16),
     PoolGroupName(u32),
     ShapeText(u16, usize),
+    ChannelValue(crate::effects::Channel),
     BackupMinutes,
     BackLevels,
     BackupLimit,
@@ -69,13 +70,14 @@ pub(super) struct Entry {
     pub error: Option<String>,
     pub keyboard: bool,
     pub focused: bool,
+    pub functions: bool,
     pub thru: bool,
     pub generic: Option<String>,
 }
 
 impl Entry {
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, thru: false, generic: None }
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None }
     }
 
     pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
@@ -668,6 +670,7 @@ impl Console {
         let mut ok = false;
         let mut cancel = false;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut function: Option<&str> = None;
         let modal = egui::Modal::new(Id::unique("entry")).show(ctx, |ui| {
             let key = vec2(if entry.letters { 58.0 } else { 84.0 }, 56.0);
             ui.label(RichText::new(&entry.title).size(17.0).strong());
@@ -767,6 +770,18 @@ impl Console {
                             }
                         }
                     });
+                    if entry.functions {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("FUNCTION SETS").monospace().size(11.0).color(DIM));
+                            for name in ["Off", "Deactivate", "Remove", "Release"] {
+                                let response = ui.add(egui::Button::new(RichText::new(name).size(15.0)).min_size(vec2(130.0, 52.0)));
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Function {name}")));
+                                if response.clicked() {
+                                    function = Some(name);
+                                }
+                            }
+                        });
+                    }
                 });
             }
             match pressed {
@@ -784,6 +799,22 @@ impl Console {
                 ok = true;
             }
         });
+        if let (Some(name), Some(Field::ChannelValue(channel))) = (function, self.entry.as_ref().map(|e| e.field)) {
+            self.checkpoint();
+            let mark = match name {
+                "Off" => Some(crate::show::Mark::Untouched),
+                "Deactivate" => Some(crate::show::Mark::Deactivated),
+                "Remove" => Some(crate::show::Mark::Remove),
+                _ => None,
+            };
+            let count = match mark {
+                Some(mark) => self.show.set_mark(channel, mark),
+                None => self.show.release(channel),
+            };
+            self.message = Ok(format!("{name} {} on {count} fixtures", channel.name()));
+            self.entry = None;
+            return;
+        }
         if ok {
             match self.apply_entry() {
                 Ok(()) => self.entry = None,
@@ -880,6 +911,13 @@ impl Console {
                     CueParam::Fade => cue.fade = value,
                     CueParam::Delay => cue.delay = value,
                 }
+            }
+            Field::ChannelValue(channel) => {
+                let value: f32 = text.parse().map_err(|_| "Type a value from 0 to 100".to_string())?;
+                if !(0.0..=100.0).contains(&value) {
+                    return Err("Type a value from 0 to 100".into());
+                }
+                self.show.set_channel(channel, value / 100.0);
             }
             Field::ShapeText(view, index) => {
                 let text = non_empty(&text)?.to_string();

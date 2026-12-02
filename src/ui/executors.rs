@@ -289,6 +289,21 @@ impl Console {
         }
     }
 
+    pub(super) fn cue_attributes(&self, now: f64) -> BTreeSet<(u32, crate::show::Attribute)> {
+        let mut found = BTreeSet::new();
+        for (number, page) in &self.pages {
+            for (index, executor) in &page.executors {
+                let state = self.exec_state(*number, *index);
+                for (id, values) in self.exec_values(executor, &state, now) {
+                    for attribute in values.attributes() {
+                        found.insert((id, attribute));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     pub(super) fn live(&self, now: f64) -> Vec<Look> {
         let mut layers = Vec::new();
         let mut masters = Vec::new();
@@ -480,6 +495,7 @@ impl Console {
         let effects = self.programmer_effects();
         let Assignment::Sequence(id) = self.executor(page, index).assignment else { return };
         let state = self.exec_state(page, index);
+        let removals = self.show.removals();
         let Some(sequence) = self.show.sequences.get_mut(&id) else { return };
         let current = if state.active { state.cue.min(sequence.cues.len() - 1) } else { sequence.cues.len() - 1 };
         self.message = Ok(match choice {
@@ -488,6 +504,12 @@ impl Console {
                     sequence.cues[current].values.entry(fixture).or_default().merge(&value);
                 }
                 sequence.cues[current].effects.extend(effects);
+                for (fixture, channel) in removals {
+                    if let Some(values) = sequence.cues[current].values.get_mut(&fixture) {
+                        values.clear(channel);
+                    }
+                }
+                sequence.cues[current].values.retain(|_, v| !v.is_empty());
                 format!("Merged into Cue {}", sequence.cues[current].number)
             }
             "Overwrite" => {

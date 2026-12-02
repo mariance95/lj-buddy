@@ -209,6 +209,10 @@ impl Console {
         self.form_picker = false;
     }
 
+    fn graph_height(&self) -> f32 {
+        if self.wheels_open { GRAPH_HEIGHT - 130.0 } else { GRAPH_HEIGHT }
+    }
+
     pub(super) fn open_effect(&mut self, id: u32) {
         if self.effect_edit.is_some_and(|current| current != id) && self.effect_dirty() {
             self.effect_switch = Some(id);
@@ -294,7 +298,7 @@ impl Console {
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
         let area = egui::Area::new(Id::unique("effects-drawer")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(anchor.left() - 6.0, self.drawer_bottom(anchor))).constrain(true).show(ctx, |ui| {
-            frame.show(ui, |ui| super::steady(ui, "effects", |ui| {
+            frame.show(ui, |ui| super::steady(ui, if self.wheels_open { "effects-compact" } else { "effects" }, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
                     Some(id) => self.effect_editor(ui, id),
@@ -720,7 +724,7 @@ impl Console {
     }
 
     fn effect_graph(&mut self, ui: &mut Ui, effect: &Effect, layer: &Layer, form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_HEIGHT), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.graph_height()), Sense::click_and_drag());
         labeled(&response, "Effect shape".into());
         let plot = graph_plot(rect);
         let painter = ui.painter_at(rect);
@@ -772,7 +776,7 @@ impl Console {
     }
 
     fn position_pad(&mut self, ui: &mut Ui, effect: &Effect, layer: &mut Layer, mut form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_HEIGHT), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.graph_height()), Sense::click_and_drag());
         labeled(&response, "Position pad".into());
         ui.painter().rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let pad = pad_rect(rect);

@@ -102,19 +102,19 @@ pub(super) fn pool_name(kind: PoolKind) -> &'static str {
     }
 }
 
-struct Slot {
+pub(super) struct Slot {
     name: String,
     swatch: Option<Color32>,
     lit: bool,
     links: Vec<u32>,
     programmer: bool,
     applied: bool,
-    effect: Option<(bool, usize)>,
+    badge: Option<(bool, usize)>,
 }
 
 impl Slot {
     fn plain(name: String, lit: bool) -> Self {
-        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false, effect: None }
+        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false, badge: None }
     }
 }
 
@@ -171,7 +171,7 @@ impl Console {
         }
     }
 
-    fn slot(&self, kind: PoolKind, number: u16) -> Option<Slot> {
+    pub(super) fn slot(&self, kind: PoolKind, number: u16) -> Option<Slot> {
         match kind {
             PoolKind::Preset(attribute) => self.show.pool(attribute).presets.get(&number).map(|preset| Slot {
                 name: preset.name.clone(),
@@ -183,14 +183,14 @@ impl Console {
                 lit: false,
                 links: preset.fixtures.clone(),
                 programmer: self.show.preset_in_programmer(attribute, number),
-                applied: self.show.preset_applied(attribute, number, &preset.fixtures),
-                effect: None,
+                applied: self.show.preset_count(attribute, number) > 0,
+                badge: Some((!preset.universal(), self.show.preset_count(attribute, number))),
             }),
             PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| Slot { links: g.fixtures.clone(), ..Slot::plain(g.name.clone(), false) }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| {
                 let links = if e.scope == crate::effects::Scope::Selective { e.fixtures.clone() } else { Vec::new() };
                 let active = e.run.as_ref().filter(|r| r.released.is_none()).map_or(0, |r| r.fixtures.len());
-                Slot { links, effect: Some((e.scope == crate::effects::Scope::Selective, active)), ..Slot::plain(e.name.clone(), e.running()) }
+                Slot { links, badge: Some((e.scope == crate::effects::Scope::Selective, active)), ..Slot::plain(e.name.clone(), e.running()) }
             }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { links: v.fixtures.keys().copied().collect(), ..Slot::plain(v.name.clone(), self.current_view == Some(number)) }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot::plain(p.name.clone(), number == self.page)),
@@ -242,7 +242,7 @@ impl Console {
                     let fill = if content.lit { tint.gamma_multiply(0.35) } else if pressed { PANEL3 } else { PANEL2 };
                     let stroke = if content.lit { Stroke::new(2.0, tint) } else { Stroke::new(1.0, if pressed { ACCENT } else { LINE }) };
                     painter.rect(slot, 4.0, if orphan { BG } else { fill }, stroke, StrokeKind::Inside);
-                    if !existing.is_empty() {
+                    if !existing.is_empty() || content.applied {
                         let selected = existing.iter().filter(|id| self.show.is_selected(**id)).count();
                         let status = if content.applied {
                             GREEN
@@ -263,7 +263,10 @@ impl Console {
                         draw_style(&painter.with_clip_rect(slot.shrink(2.0)), slot.shrink(2.0), drawing);
                     }
                     painter.text(slot.left_top() + vec2(5.0, 6.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM);
-                    if let Some((selective, active)) = content.effect {
+                    if self.editing.as_ref().is_some_and(|e| e.kind == kind && e.number == number) {
+                        painter.text(slot.right_bottom() + vec2(-5.0, -4.0), Align2::RIGHT_BOTTOM, "Edit", FontId::proportional(12.0), crate::theme::RED);
+                    }
+                    if let Some((selective, active)) = content.badge {
                         let corner = slot.right_top() + vec2(-6.0, 6.0);
                         painter.text(corner, Align2::RIGHT_TOP, if selective { "S" } else { "U" }, FontId::monospace(11.0), TEXT);
                         if active > 0 {
@@ -362,10 +365,6 @@ impl Console {
                     Err(format!("Select fixtures before using {name}"))
                 };
             }
-            PoolKind::Preset(attribute) => {
-                self.checkpoint();
-                self.store_preset(attribute, number);
-            }
             PoolKind::Groups if exists => {
                 let mut ids = self.show.selection.clone();
                 for id in self.show.group_members(number as u32) {
@@ -376,59 +375,32 @@ impl Console {
                 let count = self.show.select(&ids);
                 self.message = Ok(format!("{name} added: {count} selected"));
             }
-            PoolKind::Groups => self.message = Err("Select fixtures, press Store and tap here to make a group".into()),
-            PoolKind::Effects if exists && self.effects_open => self.open_effect(number as u32),
             PoolKind::Effects if exists => self.effect_tap(number as u32, now),
-            PoolKind::Effects => {
-                self.effect_edit = None;
-                self.effect_slot = Some(number as u32);
-                self.open_effects(true);
-                self.message = Ok(format!("Pick an attribute for the new effect in {name}"));
-            }
             PoolKind::Views if exists => {
                 self.camera = self.show.views[&number].camera;
                 self.current_view = Some(number);
                 self.stage_edit = false;
                 self.message = Ok(format!("{name} on the stage view"));
             }
-            PoolKind::Views => {
-                self.checkpoint();
-                self.store_view(number);
-            }
-            PoolKind::Pages => self.go_page(number),
+            PoolKind::Pages if exists => self.go_page(number),
             PoolKind::Sequences if exists => {
                 let sequence = &self.show.sequences[&(number as u32)];
                 self.message = Ok(format!("{} has {} cues. Use Assign to put it on an executor.", sequence.name, sequence.cues.len()));
             }
-            PoolKind::Sequences => self.message = Err("Store cues on an executor to make a sequence".into()),
+            _ => self.message = Ok(format!("{name} is empty: right click or hold to create it")),
         }
     }
 
     pub(super) fn slot_hold(&mut self, kind: PoolKind, number: u16) {
-        if kind == PoolKind::Effects {
-            if self.slot(kind, number).is_some() {
-                self.open_effects(true);
-                self.open_effect(number as u32);
-            } else {
-                self.effect_edit = None;
-                self.effect_slot = Some(number as u32);
-                self.open_effects(true);
-                self.message = Ok(format!("Pick an attribute for the new effect in Effect {number}"));
-            }
-            return;
-        }
-        if kind == PoolKind::Groups && self.slot(kind, number).is_some() {
-            let members = self.show.group_members(number as u32);
-            let rest: Vec<u32> = self.show.selection.iter().copied().filter(|id| !members.contains(id)).collect();
-            let count = self.show.select(&rest);
-            self.message = Ok(format!("Group {number} left out: {count} selected"));
-        }
+        self.slot_edit(kind, number);
     }
 
     pub(super) fn slot_double(&mut self, kind: PoolKind, number: u16) {
         if kind == PoolKind::Groups && self.slot(kind, number).is_some() {
             let count = self.show.select(&self.show.group_members(number as u32));
             self.message = Ok(format!("Only Group {number}: {count} selected"));
+        } else {
+            self.pool_tap(kind, number, self.now);
         }
     }
 
@@ -462,7 +434,7 @@ impl Console {
         stored
     }
 
-    fn store_view(&mut self, number: u16) {
+    pub(super) fn store_view(&mut self, number: u16) {
         let new = !self.show.views.contains_key(&number);
         self.show.store_view(number, self.camera);
         self.current_view = Some(number);
@@ -538,24 +510,32 @@ impl Console {
 
     fn effect_tap(&mut self, id: u32, now: f64) {
         let Some(effect) = self.show.effect(id) else { return };
+        let name = effect.name.clone();
         if effect.running() {
             self.message = self.show.toggle_effect(id, now);
             return;
         }
-        if effect.scope == crate::effects::Scope::Selective {
+        let targets = if effect.scope == crate::effects::Scope::Selective {
             let fixtures: Vec<u32> = effect.fixtures.iter().copied().filter(|f| self.show.fixture(*f).is_some()).collect();
-            let name = effect.name.clone();
             if self.show.selection.is_empty() {
                 let count = self.show.select(&fixtures);
                 self.message = Ok(format!("{name}: {count} fixtures selected. Tap again to run it"));
                 return;
             }
-            if !self.show.selection.iter().all(|f| fixtures.contains(f)) {
+            let mine: Vec<u32> = self.show.selection.iter().copied().filter(|f| fixtures.contains(f)).collect();
+            if mine.is_empty() {
                 self.message = Err(format!("The selection does not belong to {name}"));
                 return;
             }
-        }
-        self.message = self.show.toggle_effect(id, now);
+            mine
+        } else {
+            if self.show.selection.is_empty() {
+                self.message = Err(format!("Select fixtures to run {name}"));
+                return;
+            }
+            self.show.selection.clone()
+        };
+        self.message = self.show.start_effect_on(id, targets, now).map(|count| format!("{name} running on {count} fixtures"));
     }
 
     pub(super) fn pool_function(&mut self, kind: PoolKind, number: u16) {

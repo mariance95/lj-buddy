@@ -28,6 +28,28 @@ pub enum Channel {
 }
 
 impl Channel {
+    pub const ALL_CHANNELS: [Channel; 19] = [
+        Channel::Dimmer,
+        Channel::Pan,
+        Channel::Tilt,
+        Channel::Red,
+        Channel::Green,
+        Channel::Blue,
+        Channel::Shutter,
+        Channel::Zoom,
+        Channel::Focus,
+        Channel::Gobo,
+        Channel::ColourWheel,
+        Channel::White,
+        Channel::GoboRotation,
+        Channel::Prism,
+        Channel::PrismRotation,
+        Channel::Frost,
+        Channel::Iris,
+        Channel::Speed,
+        Channel::Control,
+    ];
+
     pub const EXTRA: [Channel; 9] = [
         Channel::ColourWheel,
         Channel::White,

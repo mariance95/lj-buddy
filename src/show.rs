@@ -343,6 +343,14 @@ pub struct Preset {
     pub fixtures: Vec<u32>,
     #[serde(default)]
     pub values: BTreeMap<u32, Values>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<Values>,
+}
+
+impl Preset {
+    pub fn universal(&self) -> bool {
+        self.fixtures.is_empty()
+    }
 }
 
 pub const POOL_SIZE: u16 = 999;
@@ -685,13 +693,13 @@ impl Show {
         fill(
             Attribute::Dimmer,
             [("Out", 0.0), ("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("Full", 1.0)]
-                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone(), values: BTreeMap::new() })
+                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone(), values: BTreeMap::new(), common: None })
                 .into(),
         );
         fill(
             Attribute::Position,
             [("Home", 0.5, 0.5), ("Center", 0.5, 0.3), ("Singer", 0.45, 0.62), ("Drums", 0.5, 0.75), ("Crowd", 0.5, 0.1), ("Fan out", 0.2, 0.4)]
-                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone(), values: BTreeMap::new() })
+                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone(), values: BTreeMap::new(), common: None })
                 .into(),
         );
         fill(
@@ -710,7 +718,7 @@ impl Show {
                 colour("Pink", 255, 150, 200),
                 colour("Warm", 255, 222, 170),
             ]
-            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone(), values: BTreeMap::new() })
+            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone(), values: BTreeMap::new(), common: None })
             .into(),
         );
 
@@ -1585,8 +1593,79 @@ impl Show {
         }
     }
 
+    pub fn store_universal(&mut self, attribute: Attribute, number: u16, values: &Values) -> bool {
+        let mut common = values.clone();
+        for channel in Channel::ALL_CHANNELS {
+            if attribute != Attribute::All && channel.group() != attribute {
+                common.clear(channel);
+            }
+        }
+        if common.is_empty() || !(1..=POOL_SIZE).contains(&number) {
+            return false;
+        }
+        let value = match attribute {
+            Attribute::Colour => common.colour.clone().map_or(Value::Empty, Value::Colour),
+            Attribute::Dimmer => common.dimmer.map_or(Value::Empty, Value::Dimmer),
+            Attribute::Position => Value::Position { pan: common.pan.unwrap_or(0.5), tilt: common.tilt.unwrap_or(0.5) },
+            _ => Value::Empty,
+        };
+        let name = self.pool(attribute).presets.get(&number).map_or_else(|| format!("{} {number}", attribute.name()), |p| p.name.clone());
+        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures: Vec::new(), values: BTreeMap::new(), common: Some(common) });
+        true
+    }
+
+    pub fn preset_count(&self, attribute: Attribute, number: u16) -> usize {
+        self.applied.values().filter(|a| a.values().any(|p| *p == (attribute, number))).count()
+    }
+
+    pub fn start_effect_on(&mut self, id: u32, fixtures: Vec<u32>, now: f64) -> Result<usize, String> {
+        let effect = self.effect(id).ok_or("Unknown effect")?;
+        let fits: Vec<u32> = fixtures.into_iter().filter(|f| self.fixture(*f).is_some_and(|fixture| effect.applies_to(fixture))).collect();
+        if fits.is_empty() {
+            return Err(format!("No selected fixture fits {}", effect.name));
+        }
+        let channels: Vec<Channel> = effect
+            .layers
+            .iter()
+            .flat_map(|l| match l.target {
+                Target::Channel(channel) => vec![channel],
+                Target::Position => vec![Channel::Pan, Channel::Tilt],
+                Target::ColourMix => vec![Channel::Red, Channel::Green, Channel::Blue],
+            })
+            .collect();
+        for fixture in &fits {
+            let has: Vec<Channel> = self.fixture(*fixture).map(|f| channels.iter().copied().filter(|c| f.has(*c)).collect()).unwrap_or_default();
+            let touched = self.programmer.entry(*fixture).or_default();
+            for channel in has {
+                touched.entry(channel).or_insert(Mark::Active);
+            }
+        }
+        let count = fits.len();
+        self.effect_mut(id).unwrap().run = Some(Run { fixtures: fits, started: now, released: None });
+        Ok(count)
+    }
+
     pub fn apply(&mut self, attribute: Attribute, number: u16) -> Option<usize> {
         let preset = self.pool(attribute).presets.get(&number)?.clone();
+        if let Some(common) = &preset.common {
+            let targets: Vec<u32> = self.selection.clone();
+            let mut changed = 0;
+            for id in targets {
+                let Some(fixture) = self.fixtures.iter_mut().find(|f| f.id == id) else { continue };
+                let channels = set_values(fixture, common);
+                if channels.is_empty() {
+                    continue;
+                }
+                changed += 1;
+                let touched = self.programmer.entry(id).or_default();
+                let applied = self.applied.entry(id).or_default();
+                for channel in channels {
+                    touched.insert(channel, Mark::Active);
+                    applied.insert(channel, (attribute, number));
+                }
+            }
+            return Some(changed);
+        }
         if !preset.values.is_empty() {
             let stored: Vec<u32> = preset.values.keys().copied().filter(|id| self.fixture(*id).is_some()).collect();
             let picked: Vec<u32> = stored.iter().copied().filter(|id| self.selection.contains(id)).collect();
@@ -1657,10 +1736,6 @@ impl Show {
         self.applied.get(&id).and_then(|a| a.get(&channel)).copied()
     }
 
-    pub fn preset_applied(&self, attribute: Attribute, number: u16, fixtures: &[u32]) -> bool {
-        fixtures.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
-    }
-
     pub fn preset_in_programmer(&self, attribute: Attribute, number: u16) -> bool {
         self.selection.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
     }
@@ -1692,7 +1767,7 @@ impl Show {
             })
             .collect();
         let name = self.pool(attribute).presets.get(&number).map_or_else(|| format!("{} {number}", attribute.name()), |p| p.name.clone());
-        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures, values });
+        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures, values, common: None });
         true
     }
 }

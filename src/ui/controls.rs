@@ -376,34 +376,34 @@ fn pad(ui: &mut Ui, side: f32, value: Option<(f32, f32)>) -> Option<(f32, f32)> 
 impl Console {
     fn slot_of(&self, wheel: Wheel) -> Option<usize> {
         let count = wheel.slots().len();
-        self.show.selected_value(wheel.channel()).map(|v| ((v * count as f32) as usize).min(count - 1))
+        self.control_value(wheel.channel()).map(|v| ((v * count as f32) as usize).min(count - 1))
     }
 
     fn set_colour(&mut self, colour: Color32) {
         for (channel, byte) in [(Channel::Red, colour.r()), (Channel::Green, colour.g()), (Channel::Blue, colour.b())] {
-            self.show.set_channel(channel, byte as f32 / 255.0);
+            self.set_control(channel, byte as f32 / 255.0);
         }
     }
 
     fn element(&mut self, ui: &mut Ui, element: Element, vertical: bool, extent: f32) {
-        let selected = !self.show.selection.is_empty();
+        let selected = self.can_control();
         match element {
             Element::Fader(channel, label) => {
                 let size = if vertical { vec2(extent, 48.0) } else { vec2(64.0, extent) };
-                let value = self.show.selected_value(channel);
+                let value = self.control_value(channel);
                 if let Some(level) = fader(ui, size, !vertical, label, value)
                     && selected
                 {
-                    self.show.set_channel(channel, level);
+                    self.set_control(channel, level);
                 }
             }
             Element::Pad => {
-                let value = self.show.selected_value(Channel::Pan).zip(self.show.selected_value(Channel::Tilt));
+                let value = self.control_value(Channel::Pan).zip(self.control_value(Channel::Tilt));
                 if let Some((pan, tilt)) = pad(ui, extent, value)
                     && selected
                 {
-                    self.show.set_channel(Channel::Pan, pan);
-                    self.show.set_channel(Channel::Tilt, tilt);
+                    self.set_control(Channel::Pan, pan);
+                    self.set_control(Channel::Tilt, tilt);
                 }
             }
             Element::Wheel(kind) => {
@@ -412,20 +412,20 @@ impl Console {
                     && selected
                 {
                     let count = kind.slots().len() as f32;
-                    self.show.set_channel(kind.channel(), (index as f32 + 0.5) / count);
+                    self.set_control(kind.channel(), (index as f32 + 0.5) / count);
                     self.message = Ok(format!("{} {}", kind.name(), kind.slots()[index]));
                 }
             }
             Element::Picker => self.colour_picker_body(ui, extent),
             Element::Commands => {
-                let current = self.show.selected_value(Channel::Control);
+                let current = self.control_value(Channel::Control);
                 let size = if vertical { vec2(extent, 44.0) } else { vec2(110.0, 44.0) };
                 ui.allocate_ui_with_layout(vec2(size.x, extent), Layout::top_down(egui::Align::Min), |ui| {
                     for (name, value) in COMMANDS {
                         let on = current.is_some_and(|c| (c - value).abs() < 0.05);
                         let button = egui::Button::new(RichText::new(name).size(14.0).color(if on { BG } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).min_size(size);
                         if ui.add(button).clicked() && selected {
-                            self.show.set_channel(Channel::Control, value);
+                            self.set_control(Channel::Control, value);
                             self.message = Ok(format!("Control: {name}"));
                         }
                     }
@@ -435,8 +435,11 @@ impl Console {
     }
 
     fn colour_picker_body(&mut self, ui: &mut Ui, side: f32) {
-        let selected = !self.show.selection.is_empty();
-        let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && f.has(Channel::Red)).map_or(Color32::WHITE, |f| f.colour.rgb);
+        let selected = self.can_control();
+        let colour = match self.draft() {
+            Some(draft) => draft.colour.as_ref().map_or(Color32::WHITE, |c| c.rgb),
+            None => self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && f.has(Channel::Red)).map_or(Color32::WHITE, |f| f.colour.rgb),
+        };
         ui.allocate_ui_with_layout(vec2(side + 44.0, side + 70.0), Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.horizontal(|ui| {
@@ -589,7 +592,7 @@ impl Console {
                         }
                     });
                 });
-                if self.show.selection.is_empty() {
+                if !self.can_control() {
                     ui.label(RichText::new("Select fixtures to use these controls").color(DIM));
                 }
                 self.feature_body(ui, elements);

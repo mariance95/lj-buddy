@@ -79,6 +79,45 @@ impl Values {
         }
     }
 
+    pub fn get(&self, channel: crate::effects::Channel) -> Option<f32> {
+        use crate::effects::Channel;
+        match channel {
+            Channel::Dimmer => self.dimmer,
+            Channel::Pan => self.pan,
+            Channel::Tilt => self.tilt,
+            Channel::Red => self.colour.as_ref().map(|c| c.rgb.r() as f32 / 255.0),
+            Channel::Green => self.colour.as_ref().map(|c| c.rgb.g() as f32 / 255.0),
+            Channel::Blue => self.colour.as_ref().map(|c| c.rgb.b() as f32 / 255.0),
+            Channel::Shutter => self.shutter,
+            Channel::Zoom => self.zoom,
+            Channel::Focus => self.focus,
+            Channel::Gobo => self.gobo,
+            other => self.extra.get(&other).copied(),
+        }
+    }
+
+    pub fn set(&mut self, channel: crate::effects::Channel, level: f32) {
+        use crate::effects::Channel;
+        let byte = (level.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let rgb = self.colour.as_ref().map_or(Color32::WHITE, |c| c.rgb);
+        let mixed = |rgb: Color32| Some(Colour { name: "Mixed".into(), rgb });
+        match channel {
+            Channel::Dimmer => self.dimmer = Some(level),
+            Channel::Pan => self.pan = Some(level),
+            Channel::Tilt => self.tilt = Some(level),
+            Channel::Red => self.colour = mixed(Color32::from_rgb(byte, rgb.g(), rgb.b())),
+            Channel::Green => self.colour = mixed(Color32::from_rgb(rgb.r(), byte, rgb.b())),
+            Channel::Blue => self.colour = mixed(Color32::from_rgb(rgb.r(), rgb.g(), byte)),
+            Channel::Shutter => self.shutter = Some(level),
+            Channel::Zoom => self.zoom = Some(level),
+            Channel::Focus => self.focus = Some(level),
+            Channel::Gobo => self.gobo = Some(level),
+            other => {
+                self.extra.insert(other, level);
+            }
+        }
+    }
+
     pub fn beam(&self) -> [Option<f32>; 4] {
         [self.shutter, self.zoom, self.focus, self.gobo]
     }

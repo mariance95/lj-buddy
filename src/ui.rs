@@ -14,6 +14,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, T
 mod banks;
 mod clock;
 mod controls;
+mod editing;
 mod effects;
 mod executors;
 mod files;
@@ -231,6 +232,7 @@ pub struct Console {
     attributes_rect: Rect,
     library_open: bool,
     controls_raw: bool,
+    editing: Option<editing::Editing>,
 }
 
 impl Console {
@@ -357,6 +359,7 @@ impl Console {
             attributes_rect: Rect::NOTHING,
             library_open: false,
             controls_raw: false,
+            editing: None,
         }
     }
 
@@ -1148,6 +1151,7 @@ impl eframe::App for Console {
         self.menu(&ctx);
         self.wheels_drawer(&ctx);
         self.command_drawer(&ctx);
+        self.edit_bar(&ctx);
         self.attributes_list(&ctx);
         self.controls_drawer(&ctx);
         self.effects_drawer(&ctx);
@@ -1342,6 +1346,10 @@ mod screen_tests {
         assert!(harness.state().show.fixtures.iter().filter(|f| Channel::Red.applies(f.kind)).all(|f| f.colour.name == "Red"), "the second tap applies it");
 
         let pos = cell(&harness, 7, 3);
+        click(&mut harness, pos);
+        assert!(!harness.state().show.pool(Attribute::Colour).presets.contains_key(&15), "tapping an empty place does nothing");
+        harness.state_mut().function = Some(Function::Store);
+        harness.run_steps(3);
         click(&mut harness, pos);
         assert!(harness.state().show.pool(Attribute::Colour).presets.contains_key(&15));
         assert!(harness.state().entry.is_none(), "storing does not ask for a name");
@@ -1713,6 +1721,8 @@ mod screen_tests {
 
         harness.state_mut().show.select(&[21, 22]);
         tap(&mut harness, "Effect 5");
+        assert_eq!(harness.state().effect_slot, None, "tapping an empty place does nothing");
+        right_click(&mut harness, "Effect 5");
         assert_eq!(harness.state().effect_slot, Some(5));
         tap(&mut harness, "Effect Intensity");
         assert_eq!(harness.state().effect_edit, Some(5), "an effect made from an empty pool place is stored right there");
@@ -1732,7 +1742,13 @@ mod screen_tests {
         tap(&mut harness, "Group 2");
         assert_eq!(harness.state().show.selection.len(), 12, "groups add to the selection");
         hold(&mut harness, "Group 1");
-        assert_eq!(harness.state().show.selection, vec![11, 12, 13, 14], "holding a group takes it out");
+        assert!(harness.state().editing.as_ref().is_some_and(|e| e.kind == PoolKind::Groups && e.number == 1), "holding a group edits it");
+        assert_eq!(harness.state().show.selection.len(), 8, "editing a group selects its fixtures");
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Update");
+        tap(&mut harness, "Update");
+        assert_eq!(harness.state().show.pool_groups[&1].fixtures, vec![1, 2], "Update stores the new selection");
+        assert!(harness.state().editing.is_none());
         harness.state_mut().slot_double(PoolKind::Groups, 3);
         assert_eq!(harness.state().show.selection, vec![21, 22, 23, 24], "a double tap keeps only that group");
 
@@ -1795,17 +1811,17 @@ mod screen_tests {
             harness.state_mut().show.store_effect(DRAFT, slot);
         }
         tap(&mut harness, "Effects");
-        tap(&mut harness, "Effect 1");
+        right_click(&mut harness, "Effect 1");
         assert_eq!(harness.state().effect_edit, Some(1));
         tap(&mut harness, "Selective");
-        tap(&mut harness, "Effect 2");
+        right_click(&mut harness, "Effect 2");
         assert_eq!(harness.state().effect_switch, Some(2));
         save(&mut harness, "36-effect-switch");
         tap(&mut harness, "Ignore");
         assert_eq!(harness.state().effect_edit, Some(2));
         assert_eq!(harness.state().show.effect(1).unwrap().scope, Scope::Universal, "ignored changes go back");
         tap(&mut harness, "Selective");
-        tap(&mut harness, "Effect 1");
+        right_click(&mut harness, "Effect 1");
         tap(&mut harness, "Store");
         assert_eq!(harness.state().effect_edit, Some(1));
         assert_eq!(harness.state().show.effect(2).unwrap().scope, Scope::Selective, "stored changes stay");
@@ -2329,6 +2345,16 @@ mod screen_tests {
         assert!(restored.screens[1].panels.is_empty());
     }
 
+    fn right_click(harness: &mut Harness<'_, Console>, label: &str) {
+        let pos = harness.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).rect().center();
+        harness.hover_at(pos);
+        settle(harness);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        settle(harness);
+    }
+
     fn tap(harness: &mut Harness<'_, Console>, label: &str) {
         harness.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).click();
         settle(harness);
@@ -2688,5 +2714,52 @@ mod screen_tests {
         tap(&mut harness, &format!("Button 1.{first} action"));
         assert!(harness.state().exec_state(1, first).shown(), "Go runs it");
         save(&mut harness, "buttons-sequence");
+    }
+
+    #[test]
+    fn effects_and_universal_presets_from_pools() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        open(&mut harness, (0, 0), "Pools", "Effects");
+        open(&mut harness, (0, 2), "Presets", "Dimmer");
+        {
+            let show = &mut harness.state_mut().show;
+            show.select(&[1, 2]);
+            show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            show.store_effect(DRAFT, 1);
+            show.select(&[]);
+        }
+        tap(&mut harness, "Effects");
+        assert!(harness.state().effects_open);
+        tap(&mut harness, "Effect 1");
+        assert!(harness.state().effect_edit != Some(1), "a tap does not open the editor");
+        assert!(!harness.state().show.effect(1).unwrap().running(), "without a selection a universal effect waits");
+        harness.state_mut().show.select(&[3, 4]);
+        tap(&mut harness, "Effect 1");
+        assert_eq!(harness.state().show.effect(1).unwrap().run.as_ref().unwrap().fixtures, vec![3, 4]);
+        assert!(harness.state().show.programmer[&3].contains_key(&Channel::Dimmer), "running effects go into the programmer");
+        tap(&mut harness, "Effects");
+
+        harness.state_mut().show.select(&[]);
+        tap(&mut harness, "Dimmer 9");
+        assert!(!harness.state().show.pool(Attribute::Dimmer).presets.contains_key(&9), "tapping an empty preset does nothing");
+        right_click(&mut harness, "Dimmer 9");
+        assert!(harness.state().editing.as_ref().is_some_and(|e| e.draft.is_some()), "a preset made without a selection is universal");
+        assert_eq!(harness.state().controls_open, Some(super::controls::Feature::Dimmer));
+        let fader = harness.get_by_label("Dimmer fader").rect();
+        click(&mut harness, pos2(fader.center().x, fader.top() + fader.height() * 0.3));
+        save(&mut harness, "universal-preset-edit");
+        tap(&mut harness, "Update");
+        tap(&mut harness, "Update");
+        let preset = harness.state().show.pool(Attribute::Dimmer).presets[&9].clone();
+        assert!(preset.universal());
+        let level = preset.common.as_ref().unwrap().dimmer.unwrap();
+        assert!(level > 0.5, "{level}");
+        assert!(preset.common.unwrap().colour.is_none(), "a dimmer preset keeps only dimmer values");
+        harness.state_mut().show.select(&[11, 12, 21]);
+        tap(&mut harness, "Dimmer 9");
+        assert_eq!(harness.state().show.fixture(21).unwrap().dimmer, level, "any selected fixture can use a universal preset");
+        assert_eq!(harness.state().show.preset_count(Attribute::Dimmer, 9), 3);
+        save(&mut harness, "universal-preset-count");
     }
 }

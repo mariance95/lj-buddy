@@ -47,8 +47,16 @@ impl Kind {
                 Channel::Zoom,
                 Channel::Focus,
                 Channel::Gobo,
+                Channel::ColourWheel,
+                Channel::GoboRotation,
+                Channel::Prism,
+                Channel::PrismRotation,
+                Channel::Frost,
+                Channel::Iris,
+                Channel::Speed,
+                Channel::Control,
             ],
-            Kind::Wash => &[Channel::Dimmer, Channel::Red, Channel::Green, Channel::Blue, Channel::Shutter, Channel::Zoom],
+            Kind::Wash => &[Channel::Dimmer, Channel::Red, Channel::Green, Channel::Blue, Channel::White, Channel::Shutter, Channel::Zoom, Channel::Control],
             Kind::Blinder => &[Channel::Dimmer],
         }
     }
@@ -194,6 +202,8 @@ pub struct Fixture {
     pub focus: f32,
     #[serde(default)]
     pub gobo: f32,
+    #[serde(default)]
+    pub extra: BTreeMap<Channel, f32>,
 }
 
 fn half() -> f32 {
@@ -249,6 +259,7 @@ impl Fixture {
             Channel::Zoom => self.zoom,
             Channel::Focus => self.focus,
             Channel::Gobo => self.gobo,
+            extra => self.extra.get(&extra).copied().unwrap_or(extra.rest()),
         }
     }
 }
@@ -268,6 +279,8 @@ pub struct Preset {
     pub value: Value,
     #[serde(default)]
     pub fixtures: Vec<u32>,
+    #[serde(default)]
+    pub values: BTreeMap<u32, Values>,
 }
 
 pub const POOL_SIZE: u16 = 999;
@@ -356,6 +369,15 @@ fn linked(channel: Channel) -> &'static [Channel] {
         Channel::Zoom => &[Channel::Zoom],
         Channel::Focus => &[Channel::Focus],
         Channel::Gobo => &[Channel::Gobo],
+        Channel::ColourWheel => &[Channel::ColourWheel],
+        Channel::White => &[Channel::White],
+        Channel::GoboRotation => &[Channel::GoboRotation],
+        Channel::Prism => &[Channel::Prism],
+        Channel::PrismRotation => &[Channel::PrismRotation],
+        Channel::Frost => &[Channel::Frost],
+        Channel::Iris => &[Channel::Iris],
+        Channel::Speed => &[Channel::Speed],
+        Channel::Control => &[Channel::Control],
     }
 }
 
@@ -376,6 +398,7 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
                 look.zoom = values.zoom.unwrap_or(look.zoom);
                 look.focus = values.focus.unwrap_or(look.focus);
                 look.gobo = values.gobo.unwrap_or(look.gobo);
+                look.extra.extend(values.extra.iter().map(|(c, v)| (*c, *v)));
             }
         }
         FaderMode::Temp => {
@@ -389,6 +412,10 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
             }
             look.zoom = values.zoom.map_or(look.zoom, |z| mix(look.zoom, z));
             look.focus = values.focus.map_or(look.focus, |f| mix(look.focus, f));
+            for (channel, value) in &values.extra {
+                let from = look.extra.get(channel).copied().unwrap_or(channel.rest());
+                look.extra.insert(*channel, mix(from, *value));
+            }
             if level > 0.5 {
                 look.shutter = values.shutter.unwrap_or(look.shutter);
                 look.gobo = values.gobo.unwrap_or(look.gobo);
@@ -397,25 +424,77 @@ fn blend(look: &mut Look, values: &Values, mode: FaderMode, level: f32) {
     }
 }
 
+pub fn preset_values(value: &Value, kind: Kind) -> Values {
+    let spot = kind == Kind::Spot;
+    match value {
+        Value::All { dimmer, pan, tilt, colour } => {
+            Values { dimmer: Some(*dimmer), pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), colour: Some(colour.clone()), ..Default::default() }
+        }
+        Value::Dimmer(level) => Values { dimmer: Some(*level), ..Default::default() },
+        Value::Position { pan, tilt } => Values { pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), ..Default::default() },
+        Value::Colour(colour) => Values { colour: Some(colour.clone()), ..Default::default() },
+        Value::Empty => Values::default(),
+    }
+}
+
+fn fixture_values(f: &Fixture, keep: impl Fn(Channel) -> bool) -> Values {
+    let on = |channel: Channel| channel.applies(f.kind) && keep(channel);
+    Values {
+        dimmer: on(Channel::Dimmer).then_some(f.dimmer),
+        pan: on(Channel::Pan).then_some(f.pan),
+        tilt: on(Channel::Tilt).then_some(f.tilt),
+        colour: on(Channel::Red).then(|| f.colour.clone()),
+        shutter: on(Channel::Shutter).then_some(f.shutter),
+        zoom: on(Channel::Zoom).then_some(f.zoom),
+        focus: on(Channel::Focus).then_some(f.focus),
+        gobo: on(Channel::Gobo).then_some(f.gobo),
+        extra: Channel::EXTRA.iter().filter(|c| on(**c)).map(|c| (*c, f.channel(*c))).collect(),
+    }
+}
+
+fn set_values(f: &mut Fixture, values: &Values) -> Vec<Channel> {
+    let mut set = Vec::new();
+    let spot = Channel::Pan.applies(f.kind);
+    if let Some(level) = values.dimmer {
+        f.dimmer = level;
+        set.push(Channel::Dimmer);
+    }
+    if spot && (values.pan.is_some() || values.tilt.is_some()) {
+        f.pan = values.pan.unwrap_or(f.pan);
+        f.tilt = values.tilt.unwrap_or(f.tilt);
+        set.extend([Channel::Pan, Channel::Tilt]);
+    }
+    if let Some(colour) = values.colour.as_ref().filter(|_| Channel::Red.applies(f.kind)) {
+        f.colour = colour.clone();
+        set.extend([Channel::Red, Channel::Green, Channel::Blue]);
+    }
+    for (channel, value, slot) in [
+        (Channel::Shutter, values.shutter, &mut f.shutter),
+        (Channel::Zoom, values.zoom, &mut f.zoom),
+        (Channel::Focus, values.focus, &mut f.focus),
+        (Channel::Gobo, values.gobo, &mut f.gobo),
+    ] {
+        if let Some(value) = value.filter(|_| channel.applies(f.kind)) {
+            *slot = value;
+            set.push(channel);
+        }
+    }
+    for (channel, value) in values.extra.iter().filter(|(c, _)| c.applies(f.kind)) {
+        f.extra.insert(*channel, *value);
+        set.push(*channel);
+    }
+    set
+}
+
 fn programmer_values(fixtures: &[Fixture], touched: &BTreeMap<u32, Touched>, output: bool) -> BTreeMap<u32, Values> {
     fixtures
         .iter()
         .filter_map(|f| {
             let t = touched.get(&f.id)?;
-            let on = |channel: Channel| {
+            let values = fixture_values(f, |channel| {
                 let mark = t.get(&channel).copied().unwrap_or_default();
-                channel.applies(f.kind) && if output { mark.shown() } else { mark.stored() }
-            };
-            let values = Values {
-                dimmer: on(Channel::Dimmer).then_some(f.dimmer),
-                pan: on(Channel::Pan).then_some(f.pan),
-                tilt: on(Channel::Tilt).then_some(f.tilt),
-                colour: on(Channel::Red).then(|| f.colour.clone()),
-                shutter: on(Channel::Shutter).then_some(f.shutter),
-                zoom: on(Channel::Zoom).then_some(f.zoom),
-                focus: on(Channel::Focus).then_some(f.focus),
-                gobo: on(Channel::Gobo).then_some(f.gobo),
-            };
+                if output { mark.shown() } else { mark.stored() }
+            });
             (!values.is_empty()).then_some((f.id, values))
         })
         .collect()
@@ -473,6 +552,13 @@ pub struct Look {
     pub focus: f32,
     pub gobo: f32,
     pub stage: Pos2,
+    pub extra: BTreeMap<Channel, f32>,
+}
+
+impl Look {
+    pub fn channel(&self, channel: Channel) -> f32 {
+        self.extra.get(&channel).copied().unwrap_or(channel.rest())
+    }
 }
 
 pub const TRUSSES: [(&str, f32); 3] = [("BACK TRUSS", 0.22), ("MID TRUSS", 0.52), ("FRONT TRUSS", 0.82)];
@@ -482,7 +568,7 @@ impl Show {
         let mut fixtures = Vec::new();
         let mut patch = Patch::new(1, 1);
         let mut add = |id: u32, group: u32, name: String, kind: Kind, dimmer: f32, colour: Colour, stage: Pos2| {
-            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0 });
+            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0, extra: BTreeMap::new() });
             patch = patch.next(kind.footprint(), kind.footprint());
         };
         for i in 0..8u32 {
@@ -511,13 +597,13 @@ impl Show {
         fill(
             Attribute::Dimmer,
             [("Out", 0.0), ("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("Full", 1.0)]
-                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone() })
+                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone(), values: BTreeMap::new() })
                 .into(),
         );
         fill(
             Attribute::Position,
             [("Home", 0.5, 0.5), ("Center", 0.5, 0.3), ("Singer", 0.45, 0.62), ("Drums", 0.5, 0.75), ("Crowd", 0.5, 0.1), ("Fan out", 0.2, 0.4)]
-                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone() })
+                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone(), values: BTreeMap::new() })
                 .into(),
         );
         fill(
@@ -536,7 +622,7 @@ impl Show {
                 colour("Pink", 255, 150, 200),
                 colour("Warm", 255, 222, 170),
             ]
-            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone() })
+            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone(), values: BTreeMap::new() })
             .into(),
         );
 
@@ -601,6 +687,12 @@ impl Show {
         }
         self.pools.sort_by_key(|p| p.attribute.index());
         self.effects.retain(|e| e.id != DRAFT);
+        let kinds: BTreeMap<u32, Kind> = self.fixtures.iter().map(|f| (f.id, f.kind)).collect();
+        for preset in self.pools.iter_mut().flat_map(|p| p.presets.values_mut()) {
+            if preset.values.is_empty() {
+                preset.values = preset.fixtures.iter().filter_map(|id| kinds.get(id).map(|kind| (*id, preset_values(&preset.value, *kind)))).filter(|(_, v)| !v.is_empty()).collect();
+            }
+        }
     }
 
     pub fn fixture(&self, id: u32) -> Option<&Fixture> {
@@ -712,6 +804,7 @@ impl Show {
                 zoom: 0.5,
                 focus: 0.5,
                 gobo: 0.0,
+                extra: BTreeMap::new(),
             });
         }
         Ok(planned.into_iter().map(|(id, _)| id).collect())
@@ -824,6 +917,9 @@ impl Show {
                     Channel::Zoom => f.zoom = level,
                     Channel::Focus => f.focus = level,
                     Channel::Gobo => f.gobo = level,
+                    extra => {
+                        f.extra.insert(extra, level);
+                    }
                 }
                 f.id
             })
@@ -880,11 +976,7 @@ impl Show {
     }
 
     pub fn release(&mut self, channel: Channel) -> usize {
-        let default = match channel {
-            Channel::Pan | Channel::Tilt | Channel::Zoom | Channel::Focus => 0.5,
-            Channel::Red | Channel::Green | Channel::Blue => 1.0,
-            _ => 0.0,
-        };
+        let default = channel.rest();
         let count = linked(channel).iter().map(|c| self.set_channel(*c, default)).max().unwrap_or(0);
         if matches!(channel, Channel::Red | Channel::Green | Channel::Blue) {
             for fixture in self.fixtures.iter_mut().filter(|f| self.selection.contains(&f.id)) {
@@ -1106,7 +1198,7 @@ impl Show {
             None => (&self.fixtures, &self.programmer),
         };
         let mut looks: Vec<Look> =
-            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: f.stage }).collect();
+            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: f.stage, extra: BTreeMap::new() }).collect();
         let apply = |looks: &mut Vec<Look>, layer: &Contribution| {
             for (id, values) in &layer.values {
                 if let Some(look) = looks.iter_mut().find(|l| l.id == *id) {
@@ -1168,6 +1260,10 @@ impl Show {
                                 Channel::Zoom => look.zoom += (unit - look.zoom) * level,
                                 Channel::Focus => look.focus += (unit - look.focus) * level,
                                 Channel::Gobo => look.gobo += (unit - look.gobo) * level,
+                                extra => {
+                                    let from = look.channel(extra);
+                                    look.extra.insert(extra, (from + (unit - from) * level).clamp(0.0, 1.0));
+                                }
                             }
                         }
                     }
@@ -1206,9 +1302,27 @@ impl Show {
                 Kind::Spot => {
                     let [pan, pan_fine] = fine(look.pan);
                     let [tilt, tilt_fine] = fine(look.tilt);
-                    vec![byte(look.dimmer), pan, pan_fine, tilt, tilt_fine, r, g, b, byte(look.shutter), byte(look.zoom), byte(look.focus), byte(look.gobo), 0, 0, 0, 0]
+                    let extra = |c: Channel| byte(look.channel(c));
+                    vec![
+                        byte(look.dimmer),
+                        pan,
+                        pan_fine,
+                        tilt,
+                        tilt_fine,
+                        r,
+                        g,
+                        b,
+                        byte(look.shutter),
+                        byte(look.zoom),
+                        byte(look.focus),
+                        byte(look.gobo),
+                        extra(Channel::ColourWheel),
+                        extra(Channel::Prism),
+                        extra(Channel::PrismRotation),
+                        extra(Channel::Frost),
+                    ]
                 }
-                Kind::Wash => vec![byte(look.dimmer), r, g, b, byte(look.shutter), byte(look.zoom), 0, 0],
+                Kind::Wash => vec![byte(look.dimmer), r, g, b, byte(look.shutter), byte(look.zoom), byte(look.channel(Channel::White)), byte(look.channel(Channel::Control))],
                 Kind::Blinder => vec![byte(look.dimmer)],
             };
             let universe = universes.entry(patch.universe).or_insert_with(|| vec![0; UNIVERSE_SIZE as usize]);
@@ -1273,6 +1387,22 @@ impl Show {
 
     pub fn apply(&mut self, attribute: Attribute, number: u16) -> Option<usize> {
         let preset = self.pool(attribute).presets.get(&number)?.clone();
+        if !preset.values.is_empty() {
+            let stored: Vec<u32> = preset.values.keys().copied().filter(|id| self.fixture(*id).is_some()).collect();
+            let picked: Vec<u32> = stored.iter().copied().filter(|id| self.selection.contains(id)).collect();
+            let targets = if picked.is_empty() { stored } else { picked };
+            for id in &targets {
+                let Some(fixture) = self.fixtures.iter_mut().find(|f| f.id == *id) else { continue };
+                let channels = set_values(fixture, &preset.values[id]);
+                let touched = self.programmer.entry(*id).or_default();
+                let applied = self.applied.entry(*id).or_default();
+                for channel in channels {
+                    touched.insert(channel, Mark::Active);
+                    applied.insert(channel, (attribute, number));
+                }
+            }
+            return Some(targets.len());
+        }
         let (dimmer, position, colour) = match &preset.value {
             Value::All { .. } => (true, true, true),
             Value::Dimmer(_) => (true, false, false),
@@ -1327,6 +1457,10 @@ impl Show {
         self.applied.get(&id).and_then(|a| a.get(&channel)).copied()
     }
 
+    pub fn preset_applied(&self, attribute: Attribute, number: u16, fixtures: &[u32]) -> bool {
+        fixtures.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
+    }
+
     pub fn preset_in_programmer(&self, attribute: Attribute, number: u16) -> bool {
         self.selection.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
     }
@@ -1344,7 +1478,21 @@ impl Show {
             _ => Value::Empty,
         };
         let fixtures = self.selection.clone();
-        self.pool_mut(attribute).presets.insert(number, Preset { name: format!("{} {number}", attribute.name()), value, fixtures });
+        let belongs = |channel: Channel| attribute == Attribute::All || channel.group() == attribute;
+        let values: BTreeMap<u32, Values> = self
+            .fixtures
+            .iter()
+            .filter(|f| fixtures.contains(&f.id))
+            .filter_map(|f| {
+                let touched = self.programmer.get(&f.id);
+                let in_programmer = |c: Channel| belongs(c) && touched.is_some_and(|t| t.get(&c).is_some_and(|m| m.stored()));
+                let from_programmer = fixture_values(f, in_programmer);
+                let values = if from_programmer.is_empty() { fixture_values(f, belongs) } else { from_programmer };
+                (!values.is_empty()).then_some((f.id, values))
+            })
+            .collect();
+        let name = self.pool(attribute).presets.get(&number).map_or_else(|| format!("{} {number}", attribute.name()), |p| p.name.clone());
+        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures, values });
         true
     }
 }
@@ -1633,14 +1781,17 @@ mod tests {
         let mut show = Show::demo();
         assert_eq!(Attribute::Colour.index(), 4);
         assert_eq!(Attribute::from_index(0), Some(Attribute::All));
-        show.select(&[1]);
+        show.select(&[1, 11]);
         show.apply(Attribute::Colour, 2);
         show.set_dimmer(0.3);
         assert!(show.store(Attribute::All, 1));
-        show.select(&[2, 11]);
-        assert_eq!(show.apply(Attribute::All, 1), Some(2));
+        show.set_dimmer(0.9);
+        show.select(&[2]);
+        assert_eq!(show.apply(Attribute::All, 1), Some(2), "a preset applies to its own fixtures");
         assert_eq!(show.fixture(11).unwrap().colour.name, "Red");
-        assert_eq!(show.fixture(2).unwrap().dimmer, 0.3);
+        assert_eq!(show.fixture(1).unwrap().dimmer, 0.3);
+        show.select(&[11]);
+        assert_eq!(show.apply(Attribute::All, 1), Some(1), "only the selected ones when some are selected");
     }
 
     #[test]

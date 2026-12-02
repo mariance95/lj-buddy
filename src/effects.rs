@@ -16,9 +16,38 @@ pub enum Channel {
     Zoom,
     Focus,
     Gobo,
+    ColourWheel,
+    White,
+    GoboRotation,
+    Prism,
+    PrismRotation,
+    Frost,
+    Iris,
+    Speed,
+    Control,
 }
 
 impl Channel {
+    pub const EXTRA: [Channel; 9] = [
+        Channel::ColourWheel,
+        Channel::White,
+        Channel::GoboRotation,
+        Channel::Prism,
+        Channel::PrismRotation,
+        Channel::Frost,
+        Channel::Iris,
+        Channel::Speed,
+        Channel::Control,
+    ];
+
+    pub fn rest(self) -> f32 {
+        match self {
+            Channel::Pan | Channel::Tilt | Channel::Zoom | Channel::Focus => 0.5,
+            Channel::Red | Channel::Green | Channel::Blue | Channel::Iris => 1.0,
+            _ => 0.0,
+        }
+    }
+
     pub const PROGRAMMER: [Channel; 3] = [Channel::Dimmer, Channel::Pan, Channel::Tilt];
 
     pub fn name(self) -> &'static str {
@@ -33,6 +62,15 @@ impl Channel {
             Channel::Zoom => "Zoom",
             Channel::Focus => "Focus",
             Channel::Gobo => "Gobo",
+            Channel::ColourWheel => "Color Wheel",
+            Channel::White => "White",
+            Channel::GoboRotation => "Gobo Rotation",
+            Channel::Prism => "Prism",
+            Channel::PrismRotation => "Prism Rotation",
+            Channel::Frost => "Frost",
+            Channel::Iris => "Iris",
+            Channel::Speed => "PT Speed",
+            Channel::Control => "Control",
         }
     }
 
@@ -43,7 +81,10 @@ impl Channel {
             Channel::Red | Channel::Green | Channel::Blue => Attribute::Colour,
             Channel::Zoom => Attribute::Beam,
             Channel::Focus => Attribute::Focus,
-            Channel::Gobo => Attribute::Gobo,
+            Channel::Gobo | Channel::GoboRotation => Attribute::Gobo,
+            Channel::ColourWheel | Channel::White => Attribute::Colour,
+            Channel::Prism | Channel::PrismRotation | Channel::Frost | Channel::Iris => Attribute::Beam,
+            Channel::Speed | Channel::Control => Attribute::Control,
         }
     }
 

@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn spots_point_down_at_home_and_hulls_are_convex() {
-        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: pos2(0.5, 0.5) };
+        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: pos2(0.5, 0.5), extra: Default::default() };
         let down = beam_direction(&look);
         assert!(down[1] < -0.99);
         assert_eq!(fixture_position(&look), [0.0, 6.0, 0.0]);

@@ -10,6 +10,7 @@ use crate::show::{DRAFT, HistoryEntry, Show};
 use crate::theme::{ACCENT, DIM, ERROR, LINE, PANEL2, PANEL3, RED, TEXT};
 
 pub(super) const SAVE_WIDTH: f32 = 150.0;
+pub(super) const SETUP_WIDTH: f32 = 96.0;
 const DOUBLE_TAP: f64 = 0.35;
 const HISTORY_LIMIT: usize = 1000;
 
@@ -200,6 +201,19 @@ impl Console {
         self.message = Ok("New show".into());
     }
 
+    pub(super) fn setup_button(&mut self, ui: &mut Ui) {
+        let (rect, response) = ui.allocate_exact_size(vec2(SETUP_WIDTH, 56.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Setup"));
+        let open = self.setup_open;
+        let (fill, ink) = if open { (ACCENT, crate::theme::BG) } else { (PANEL2, TEXT) };
+        ui.painter().rect(rect, 6.0, fill, Stroke::new(1.0, if open { ACCENT } else { LINE }), StrokeKind::Inside);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Setup", FontId::proportional(16.0), ink);
+        if response.clicked() {
+            self.setup_open = !self.setup_open;
+            self.menu = None;
+        }
+    }
+
     pub(super) fn save_button(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
         let (rect, response) = ui.allocate_exact_size(vec2(SAVE_WIDTH, 56.0), Sense::click());
@@ -208,9 +222,9 @@ impl Console {
         let painter = ui.painter();
         let open = self.save_menu;
         painter.rect(rect, 6.0, if open { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if open { ACCENT } else { LINE }), StrokeKind::Inside);
-        painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, "Save", FontId::proportional(16.0), TEXT);
+        painter.text(rect.center_top() + vec2(0.0, 9.0), Align2::CENTER_TOP, "Save", FontId::proportional(16.0), TEXT);
         let saved = if self.path.is_some() { "" } else { " · not saved" };
-        painter.text(rect.left_bottom() + vec2(10.0, -8.0), Align2::LEFT_BOTTOM, format!("{}{saved}", self.show.name), FontId::monospace(10.0), DIM);
+        painter.text(rect.center_bottom() + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, format!("{}{saved}", self.show.name), FontId::monospace(10.0), DIM);
         if response.clicked() {
             match self.save_tap.take() {
                 Some(first) if now - first < DOUBLE_TAP => {

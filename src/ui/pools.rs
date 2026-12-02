@@ -104,11 +104,12 @@ struct Slot {
     lit: bool,
     links: Vec<u32>,
     programmer: bool,
+    applied: bool,
 }
 
 impl Slot {
     fn plain(name: String, lit: bool) -> Self {
-        Self { name, swatch: None, lit, links: Vec::new(), programmer: false }
+        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false }
     }
 }
 
@@ -177,6 +178,7 @@ impl Console {
                 lit: false,
                 links: preset.fixtures.clone(),
                 programmer: self.show.preset_in_programmer(attribute, number),
+                applied: self.show.preset_applied(attribute, number, &preset.fixtures),
             }),
             PoolKind::Groups => self.show.pool_groups.get(&(number as u32)).map(|g| Slot { links: g.fixtures.clone(), ..Slot::plain(g.name.clone(), false) }),
             PoolKind::Effects => self.show.effect(number as u32).map(|e| {
@@ -235,12 +237,12 @@ impl Console {
                     painter.rect(slot, 4.0, if orphan { BG } else { fill }, stroke, StrokeKind::Inside);
                     if !existing.is_empty() {
                         let selected = existing.iter().filter(|id| self.show.is_selected(**id)).count();
-                        let status = if selected == 0 {
-                            Color32::from_gray(80)
-                        } else if selected == existing.len() {
+                        let status = if content.applied {
                             GREEN
-                        } else {
+                        } else if selected > 0 {
                             Color32::from_rgb(255, 214, 60)
+                        } else {
+                            Color32::from_gray(80)
                         };
                         let bar = Rect::from_min_size(slot.min + vec2(4.0, 2.0), vec2(slot.width() - if content.programmer { 20.0 } else { 8.0 }, 3.0));
                         painter.rect_filled(bar, 1.0, status);
@@ -322,7 +324,24 @@ impl Console {
         let name = format!("{} {number}", pool_name(kind));
         match kind {
             PoolKind::Preset(attribute) if exists => {
-                let preset = self.show.pool(attribute).presets[&number].name.clone();
+                let stored = &self.show.pool(attribute).presets[&number];
+                let preset = stored.name.clone();
+                let links: Vec<u32> = stored.fixtures.iter().copied().filter(|id| self.show.fixture(*id).is_some()).collect();
+                if links.is_empty() && !stored.fixtures.is_empty() {
+                    self.message = Err(format!("{name} is inactive: its fixtures are gone"));
+                    return;
+                }
+                if links.iter().any(|id| !self.show.is_selected(*id)) {
+                    let mut ids = self.show.selection.clone();
+                    for id in links {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    let count = self.show.select(&ids);
+                    self.message = Ok(format!("{name} \"{preset}\": {count} selected. Tap again to apply"));
+                    return;
+                }
                 let changed = self.show.apply(attribute, number).unwrap_or(0);
                 self.message = if changed > 0 {
                     Ok(format!("{name} \"{preset}\" → {changed} fixtures"))

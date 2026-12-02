@@ -7,7 +7,7 @@ use super::setup::{Entry, Field, big_button, value_button};
 use super::{Console, pools::pool_name};
 use crate::playback::{Action, Assignment, Contribution, ExecState, Executor, FaderMode, Hold, Priority, Trigger, Values};
 use crate::screens::{FaderScreen, PoolKind};
-use crate::show::{Kind, Look, Value};
+use crate::show::{Kind, Look};
 use crate::theme::{DIM, ERROR, GREEN, RED, TEXT};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,19 +39,6 @@ impl CueParam {
             CueParam::Fade => "Fade",
             CueParam::Delay => "Delay",
         }
-    }
-}
-
-fn preset_values(value: &Value, kind: Kind) -> Values {
-    let spot = kind == Kind::Spot;
-    match value {
-        Value::All { dimmer, pan, tilt, colour } => {
-            Values { dimmer: Some(*dimmer), pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), colour: Some(colour.clone()), ..Default::default() }
-        }
-        Value::Dimmer(level) => Values { dimmer: Some(*level), ..Default::default() },
-        Value::Position { pan, tilt } => Values { pan: spot.then_some(*pan), tilt: spot.then_some(*tilt), ..Default::default() },
-        Value::Colour(colour) => Values { colour: Some(colour.clone()), ..Default::default() },
-        Value::Empty => Values::default(),
     }
 }
 
@@ -115,7 +102,7 @@ impl Console {
                 fixtures
                     .iter()
                     .filter_map(|id| self.show.fixture(*id))
-                    .map(|f| (f.id, preset_values(&preset.value, f.kind)))
+                    .map(|f| (f.id, preset.values.get(&f.id).cloned().unwrap_or_else(|| crate::show::preset_values(&preset.value, f.kind))))
                     .filter(|(_, v)| !v.is_empty())
                     .collect()
             }

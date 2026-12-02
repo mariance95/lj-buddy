@@ -305,13 +305,6 @@ impl FaderScreen {
             FaderScreen::Buttons { groups, per_group } => groups as u32 * per_group as u32,
         }
     }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            FaderScreen::Faders { .. } => "Faders",
-            FaderScreen::Buttons { .. } => "Buttons",
-        }
-    }
 }
 
 pub fn first_index(screens: &[FaderScreen], screen: usize) -> u32 {

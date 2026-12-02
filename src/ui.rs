@@ -482,7 +482,7 @@ impl Console {
             }
             ui.add_space(4.0);
             ui.separator();
-            let room = (ui.available_width() - files::SAVE_WIDTH - 24.0).max(60.0);
+            let room = (ui.available_width() - files::SAVE_WIDTH - files::SETUP_WIDTH - 32.0).max(60.0);
             let top = ui.min_rect().top();
             let strip = Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(room, SCREEN_BUTTON));
             ui.allocate_rect(strip, Sense::hover());
@@ -503,6 +503,7 @@ impl Console {
                     self.link_status(ui);
                 } else {
                     self.save_button(ui);
+                    self.setup_button(ui);
                 }
             });
         });
@@ -642,18 +643,13 @@ impl Console {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        let (fill, ink) = if self.setup_open { (ACCENT, BG) } else { (PANEL2, TEXT) };
-        if !cfg!(target_arch = "wasm32") && ui.add(egui::Button::new(RichText::new("Setup").strong().size(15.0).color(ink)).fill(fill).min_size(vec2(width, 60.0))).clicked() {
-            self.setup_open = !self.setup_open;
-            self.menu = None;
-        }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            let wheels = toggle_button(ui, "Wheels", self.wheels_open, width, ACCENT);
+            let wheels = main_button(ui, "Wheels", self.wheels_open, width);
             self.wheels_button = wheels.rect;
             if wheels.clicked() {
                 self.wheels_open = !self.wheels_open;
             }
-            let command = toggle_button(ui, "Command", self.programmer_open, width, ACCENT);
+            let command = main_button(ui, "Command", self.programmer_open, width);
             if command.clicked() {
                 self.programmer_open = !self.programmer_open;
                 if self.programmer_open {
@@ -663,7 +659,7 @@ impl Console {
             }
             self.command_button = command.rect;
             let running = self.show.effects.iter().filter(|e| e.running()).count();
-            let effects = toggle_button(ui, "Effects", self.effects_open, width, GREEN);
+            let effects = small_toggle(ui, "Effects", self.effects_open, width, GREEN);
             self.effects_button = effects.rect;
             if running > 0 {
                 let dot = egui::Rect::from_center_size(effects.rect.right_top() + vec2(-12.0, 12.0), vec2(18.0, 18.0));
@@ -673,8 +669,7 @@ impl Console {
             if effects.clicked() {
                 self.open_effects(!self.effects_open);
             }
-            let pages = toggle_button(ui, &format!("Pages\n{}", self.page), self.pages_open, width, ACCENT);
-            pages.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Pages"));
+            let pages = small_toggle(ui, "Pages", self.pages_open, width, ACCENT);
             self.pages_button = pages.rect;
             if pages.clicked() {
                 self.pages_open = !self.pages_open;
@@ -1059,6 +1054,18 @@ fn steady<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     result
 }
 
+fn main_button(ui: &mut Ui, text: &str, open: bool, width: f32) -> Response {
+    let size = if width < 100.0 { 13.0 } else { 15.0 };
+    let stroke = if open { Stroke::new(3.0, TEXT) } else { Stroke::NONE };
+    ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(BG)).fill(ACCENT).stroke(stroke).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 60.0)))
+}
+
+fn small_toggle(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
+    let (fill, ink) = if on { (accent, BG) } else { (PANEL2, TEXT) };
+    let size = if width < 100.0 { 13.0 } else { 14.0 };
+    ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 40.0)))
+}
+
 fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32) -> Response {
     let (fill, ink) = if on { (accent, BG) } else { (PANEL2, TEXT) };
     let size = if width < 100.0 { 13.0 } else { 15.0 };
@@ -1291,8 +1298,11 @@ mod screen_tests {
         harness.state_mut().show.select(&[1, 2, 3, 4]);
         let pos = cell(&harness, 2, 2);
         click(&mut harness, pos);
-        assert!(harness.state().show.fixtures[..4].iter().all(|f| f.colour.name == "Red"));
+        assert_eq!(harness.state().show.selection.len(), harness.state().show.fixtures.len(), "the first tap selects the preset's fixtures");
         assert_eq!(harness.state().show.fixtures[4].colour.name, "Amber");
+        harness.run_steps(3);
+        click(&mut harness, pos);
+        assert!(harness.state().show.fixtures.iter().filter(|f| Channel::Red.applies(f.kind)).all(|f| f.colour.name == "Red"), "the second tap applies it");
 
         let pos = cell(&harness, 7, 3);
         click(&mut harness, pos);

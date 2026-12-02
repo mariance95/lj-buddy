@@ -21,6 +21,8 @@ pub struct Values {
     pub focus: Option<f32>,
     #[serde(default)]
     pub gobo: Option<f32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<crate::effects::Channel, f32>,
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -34,7 +36,7 @@ fn mix_colour(a: Color32, b: Color32, t: f32) -> Color32 {
 
 impl Values {
     pub fn is_empty(&self) -> bool {
-        self.dimmer.is_none() && self.pan.is_none() && self.tilt.is_none() && self.colour.is_none() && self.beam().iter().all(Option::is_none)
+        self.dimmer.is_none() && self.pan.is_none() && self.tilt.is_none() && self.colour.is_none() && self.beam().iter().all(Option::is_none) && self.extra.is_empty()
     }
 
     pub fn merge(&mut self, other: &Values) {
@@ -55,6 +57,7 @@ impl Values {
                 *mine = theirs;
             }
         }
+        self.extra.extend(other.extra.iter().map(|(c, v)| (*c, *v)));
     }
 
     pub fn clear(&mut self, channel: crate::effects::Channel) {
@@ -70,6 +73,9 @@ impl Values {
             Channel::Zoom => self.zoom = None,
             Channel::Focus => self.focus = None,
             Channel::Gobo => self.gobo = None,
+            extra => {
+                self.extra.remove(&extra);
+            }
         }
     }
 
@@ -91,6 +97,7 @@ impl Values {
             zoom: to.zoom.map(|z| mix(start.zoom.unwrap_or(z), z, t)),
             focus: to.focus.map(|f| mix(start.focus.unwrap_or(f), f, t)),
             gobo: to.gobo,
+            extra: to.extra.iter().map(|(c, v)| (*c, mix(start.extra.get(c).copied().unwrap_or(*v), *v, t))).collect(),
         }
     }
 
@@ -113,6 +120,11 @@ impl Values {
         }
         if self.gobo.is_some() {
             list.push(Attribute::Gobo);
+        }
+        for channel in self.extra.keys() {
+            if !list.contains(&channel.group()) {
+                list.push(channel.group());
+            }
         }
         list
     }

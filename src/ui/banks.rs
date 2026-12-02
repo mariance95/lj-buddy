@@ -5,12 +5,32 @@ use super::{Console, Main, Menu, Target};
 use crate::screens::{FaderScreen, first_index};
 use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
-const BANK_BUTTON: egui::Vec2 = vec2(96.0, super::SCREEN_BUTTON);
+const BANK_BUTTON: egui::Vec2 = vec2(84.0, super::SCREEN_BUTTON);
 const GAP: f32 = 10.0;
 
 impl Console {
     fn bank_label(&self, index: u32) -> String {
         format!("{}.{index}", self.page)
+    }
+
+    fn bank_icon(painter: &egui::Painter, area: Rect, bank: FaderScreen, colour: Color32) {
+        match bank {
+            FaderScreen::Faders { .. } => {
+                for (index, knob) in [0.35, 0.7, 0.5].into_iter().enumerate() {
+                    let x = area.left() + area.width() * (0.2 + index as f32 * 0.3);
+                    painter.line_segment([pos2(x, area.top()), pos2(x, area.bottom())], Stroke::new(1.5, colour.gamma_multiply(0.6)));
+                    let y = area.top() + area.height() * knob;
+                    painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(area.width() * 0.24, 4.0)), 1.0, colour);
+                }
+            }
+            FaderScreen::Buttons { .. } => {
+                let square = Rect::from_center_size(area.center(), vec2(area.height(), area.height()) * 0.9);
+                painter.rect_filled(square.translate(vec2(1.5, 1.5)), 3.0, Color32::from_black_alpha(200));
+                painter.rect(square, 3.0, colour.gamma_multiply(0.35), Stroke::new(1.0, colour), StrokeKind::Inside);
+                let shine = Rect::from_min_max(square.min + vec2(2.0, 2.0), pos2(square.max.x - 2.0, square.center().y));
+                painter.rect_filled(shine, 2.0, Color32::from_white_alpha(40));
+            }
+        }
     }
 
     pub(super) fn bank_buttons(&mut self, ui: &mut Ui) {
@@ -52,10 +72,12 @@ impl Console {
                 Stroke::new(1.0, LINE)
             };
             painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
-            painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, bank.name(), FontId::proportional(14.0), if active { ACCENT } else { TEXT });
+            let ink = if active { ACCENT } else { TEXT };
+            let icon = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(20.0, 20.0));
+            Self::bank_icon(painter, icon, bank, ink);
             let first = first_index(&self.fader_screens, screen);
-            let range = format!("{}–{}", self.bank_label(first), first + bank.count() - 1);
-            painter.text(rect.left_bottom() + vec2(7.0, -6.0), Align2::LEFT_BOTTOM, range, FontId::monospace(10.0), DIM);
+            let range = format!("{first}-{}", first + bank.count() - 1);
+            painter.text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, range, FontId::monospace(12.0), ink);
         }
         let (rect, response) = ui.allocate_exact_size(vec2(44.0, BANK_BUTTON.y), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add fader screen"));

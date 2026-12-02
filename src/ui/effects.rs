@@ -13,7 +13,7 @@ const PARAM_WIDTH: f32 = (EFFECTS_WIDTH - 2.0 * 18.0 - 7.0 * 8.0) / 8.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum PadDrag {
     Point(usize),
-    Center,
+    Center(egui::Vec2),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -245,6 +245,10 @@ impl Console {
         if self.wheels_open { GRAPH_HEIGHT - 130.0 } else { GRAPH_HEIGHT }
     }
 
+    fn fill_height(&self, ui: &Ui) -> f32 {
+        if self.editor_bottom > 0.0 { (self.editor_bottom - ui.cursor().top() - 74.0).max(140.0) } else { self.graph_height() }
+    }
+
     pub(super) fn open_effect(&mut self, id: u32) {
         if self.effect_edit.is_some_and(|current| current != id) && self.effect_dirty() {
             self.effect_switch = Some(id);
@@ -342,28 +346,10 @@ impl Console {
             frame.show(ui, |ui| super::steady(ui, if self.wheels_open { "effects-compact" } else { "effects" }, |ui| {
                 ui.set_width(EFFECTS_WIDTH);
                 ui.set_min_height((pivot.y - 104.0).max(200.0));
+                self.editor_bottom = pivot.y - 14.0;
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
                     Some(id) => self.effect_editor(ui, id),
-                    None => {
-                        ui.label(RichText::new("EFFECTS").monospace().color(PINK));
-                        let target = self.effect_slot.map(|slot| format!(" It will be stored in Effect {slot}.")).unwrap_or_default();
-                        let count = self.show.selection.len();
-                        ui.label(RichText::new(format!("Pick an attribute for a new effect on the {count} selected fixtures.{target}")).size(15.0));
-                        ui.add_space(6.0);
-                        if let Some(target) = self.attribute_buttons(ui, &[]) {
-                            self.show.new_draft(target);
-                            self.effect_layer = 0;
-                            match self.effect_slot.take() {
-                                Some(slot) => {
-                                    self.checkpoint();
-                                    self.show.store_effect(DRAFT, slot);
-                                    self.effect_edit = Some(slot);
-                                    self.effect_original = self.show.effect(slot).cloned();
-                                }
-                                None => self.effect_edit = Some(DRAFT),
-                            }
-                        }
-                    }
+                    None => self.empty_editor(ui, None),
                 }
             }));
         });
@@ -405,15 +391,12 @@ impl Console {
         if !self.attribute_picker {
             return;
         }
-        let Some(id) = self.effect_edit else {
-            self.attribute_picker = false;
-            return;
-        };
-        let used: Vec<EffectTarget> = self.show.effect(id).map(|e| e.layers.iter().map(|l| l.target).collect()).unwrap_or_default();
+        let id = self.effect_edit.filter(|id| self.show.effect(*id).is_some());
+        let used: Vec<EffectTarget> = id.and_then(|id| self.show.effect(id)).map(|e| e.layers.iter().map(|l| l.target).collect()).unwrap_or_default();
         let mut chosen = None;
         let mut close = false;
         let modal = egui::Modal::new(Id::unique("effect-attributes")).show(ctx, |ui| super::steady(ui, "effect-attributes", |ui| {
-            ui.set_width(640.0);
+            ui.set_width(880.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Add an attribute").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -424,11 +407,26 @@ impl Console {
             });
             chosen = self.attribute_buttons(ui, &used);
         }));
-        if let Some(target) = chosen
-            && let Some(effect) = self.show.effect_mut(id)
-        {
-            effect.layers.push(Layer::new(target));
-            self.effect_layer = effect.layers.len() - 1;
+        if let Some(target) = chosen {
+            match id.and_then(|id| self.show.effect_mut(id)) {
+                Some(effect) => {
+                    effect.layers.push(Layer::new(target));
+                    self.effect_layer = effect.layers.len() - 1;
+                }
+                None => {
+                    self.show.new_draft(target);
+                    self.effect_layer = 0;
+                    match self.effect_slot.take() {
+                        Some(slot) => {
+                            self.checkpoint();
+                            self.show.store_effect(DRAFT, slot);
+                            self.effect_edit = Some(slot);
+                            self.effect_original = self.show.effect(slot).cloned();
+                        }
+                        None => self.effect_edit = Some(DRAFT),
+                    }
+                }
+            }
             self.attribute_picker = false;
         } else if close || modal.should_close() {
             self.attribute_picker = false;
@@ -436,21 +434,34 @@ impl Console {
     }
 
     pub(super) fn effect_editor_window(&mut self, ui: &mut Ui) {
+        self.editor_bottom = ui.max_rect().bottom();
         match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
             Some(id) => {
-                egui::ScrollArea::both().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id));
+                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id));
             }
-            None => {
-                ui.label(RichText::new("Right click an effect in the Effects pool, or pick an attribute in FX, to edit it here").color(DIM));
-            }
+            None => self.empty_editor(ui, None),
         }
+        self.editor_bottom = 0.0;
+    }
+
+    fn empty_editor(&mut self, ui: &mut Ui, name: Option<&str>) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name.unwrap_or("New effect")).size(16.0).strong().color(PINK));
+            let add = ui.add(egui::Button::new(RichText::new("+ Attribute").size(15.0).color(PINK)).min_size(vec2(120.0, 44.0)));
+            if add.clicked() {
+                self.attribute_picker = true;
+            }
+        });
+        let count = self.show.selection.len();
+        let slot = self.effect_slot.map(|slot| format!(" It will be stored in Effect {slot}.")).unwrap_or_default();
+        ui.label(RichText::new(format!("Add an attribute to build the effect ({count} fixtures selected).{slot}")).color(DIM));
     }
 
     fn effect_editor(&mut self, ui: &mut Ui, id: u32) {
         let now = ui.input(|i| i.time);
         let original = self.show.effect(id).unwrap().clone();
         if original.layers.is_empty() {
-            self.effect_edit = None;
+            self.empty_editor(ui, Some(&original.name));
             return;
         }
         let mut effect = original.clone();
@@ -981,7 +992,8 @@ impl Console {
     }
 
     fn effect_graph(&mut self, ui: &mut Ui, effect: &Effect, layer: &Layer, form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.graph_height()), Sense::click_and_drag());
+        let height = self.fill_height(ui);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         labeled(&response, "Effect shape".into());
         let plot = graph_plot(rect);
         let painter = ui.painter_at(rect);
@@ -1033,7 +1045,8 @@ impl Console {
     }
 
     fn position_pad(&mut self, ui: &mut Ui, effect: &Effect, layer: &mut Layer, mut form: Option<&mut CustomForm>, preview: &[u32], now: f64) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.graph_height()), Sense::click_and_drag());
+        let height = self.fill_height(ui);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         labeled(&response, "Position pad".into());
         ui.painter().rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let pad = pad_rect(rect);
@@ -1053,9 +1066,9 @@ impl Console {
         let info = format!("Center {:.0}, {:.0}\nRotation {:.0}°", layer.center.x + 0.0, layer.center.y + 0.0, layer.rotation.rem_euclid(360.0));
         ui.painter().text(pad.right_top() + vec2(12.0, 0.0), Align2::LEFT_TOP, info, FontId::monospace(12.0), DIM);
         let hint = if form.is_some() {
-            "Tap to add a point, tap a point to remove it. Drag a point or the center to move it, drag outside the shape to turn it. Two fingers turn and size it."
+            "Tap to add a point, tap a point to remove it. Drag a point to move it, drag anywhere else to move the shape. Two fingers turn and size it."
         } else {
-            "Drag inside the shape to move it, outside to turn it. Two fingers turn and size it."
+            "Drag to move the shape. Two fingers turn and size it."
         };
         ui.painter().text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, wrap(hint, 34), FontId::proportional(12.0), DIM);
 
@@ -1115,7 +1128,7 @@ impl Console {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
             self.pad_drag = Some(match nearest(origin) {
                 Some(index) => PadDrag::Point(index),
-                None => PadDrag::Center,
+                None => PadDrag::Center(to_screen(layer.center.x, layer.center.y) - origin),
             });
         }
         if response.dragged() {
@@ -1128,8 +1141,8 @@ impl Console {
                         self.pad_drag = Some(PadDrag::Point(form.move_point(index, point)));
                     }
                 }
-                Some(PadDrag::Center) => {
-                    let (x, y) = from_screen(pos);
+                Some(PadDrag::Center(offset)) => {
+                    let (x, y) = from_screen(pos + offset);
                     layer.center = Point { x: x.round(), y: y.round() };
                 }
                 None => {}

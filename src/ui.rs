@@ -249,6 +249,7 @@ pub struct Console {
     copy_source: Option<CopySource>,
     armed_line: bool,
     controls_anchor: Option<Rect>,
+    editor_bottom: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -396,6 +397,7 @@ impl Console {
             copy_source: None,
             armed_line: false,
             controls_anchor: None,
+            editor_bottom: 0.0,
         }
     }
 
@@ -1717,6 +1719,7 @@ mod screen_tests {
         tap(&mut harness, "Command");
         tap(&mut harness, "Effects");
         assert!(harness.state().effects_open && !harness.state().programmer_open, "only one drawer at a time");
+        tap(&mut harness, "+ Attribute");
         assert!(harness.query_by_label("Effect Gobo").is_some(), "spots bring gobo");
         assert!(harness.query_by_label("Effect Pan").is_none(), "pan and tilt go together");
         save(&mut harness, "20-effects-start");
@@ -1847,6 +1850,7 @@ mod screen_tests {
         assert_eq!(harness.state().effect_slot, None, "tapping an empty place does nothing");
         right_click(&mut harness, "Effect 5");
         assert_eq!(harness.state().effect_slot, Some(5));
+        tap(&mut harness, "+ Attribute");
         tap(&mut harness, "Effect Intensity");
         assert_eq!(harness.state().effect_edit, Some(5), "an effect made from an empty pool place is stored right there");
         assert_eq!(harness.state().show.effect(5).unwrap().fixtures, vec![21, 22]);
@@ -2031,6 +2035,7 @@ mod screen_tests {
         let mut harness = harness();
         harness.state_mut().show.select(&[11, 12]);
         tap(&mut harness, "Effects");
+        tap(&mut harness, "+ Attribute");
         tap(&mut harness, "Effect Colour Mix");
         let layer = |harness: &Harness<'_, Console>| harness.state().show.effect(DRAFT).unwrap().layers[0].clone();
         assert_eq!(layer(&harness).target, crate::effects::Target::ColourMix);
@@ -2086,6 +2091,7 @@ mod screen_tests {
 
         harness.state_mut().show.select(&[1]);
         tap(&mut harness, "Effects");
+        tap(&mut harness, "+ Attribute");
         tap(&mut harness, "Effect Intensity");
         let width = harness.get_by_label("Effect shape").rect().width();
         tap(&mut harness, "Form");

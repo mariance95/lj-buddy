@@ -119,7 +119,12 @@ impl Console {
                 _ => {}
             }
         };
-        TableBuilder::new(ui)
+        let view = ui.available_rect_before_wrap();
+        let mut table = TableBuilder::new(ui);
+        if let Some((row, down)) = self.sheet_scroll.take() {
+            table = table.scroll_to_row(row, Some(if down { Align::Max } else { Align::Min }));
+        }
+        table
             .striped(true)
             .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
@@ -201,10 +206,21 @@ impl Console {
             return;
         }
         let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else { return };
-        let hovered = rows.iter().find(|(_, rect)| pos.y >= rect.top() && pos.y < rect.bottom()).map(|&(index, _)| index).or_else(|| {
-            let (first, last) = (rows.first()?, rows.last()?);
-            if pos.y < first.1.top() { Some(first.0) } else if pos.y >= last.1.bottom() { Some(last.0) } else { None }
-        });
+        let shown: Vec<&(usize, egui::Rect)> = rows.iter().filter(|(_, rect)| rect.bottom() <= view.bottom() + 1.0).collect();
+        let mut hovered = rows.iter().find(|(_, rect)| pos.y >= rect.top() && pos.y < rect.bottom() && rect.bottom() <= view.bottom() + 1.0).map(|&(index, _)| index);
+        if let (Some(first), Some(last)) = (shown.first(), shown.last()) {
+            if pos.y >= view.bottom() - 14.0 || pos.y >= last.1.bottom() {
+                let next = (last.0 + 1).min(list.len().saturating_sub(1));
+                self.sheet_scroll = Some((next, true));
+                hovered = Some(next);
+                ui.ctx().request_repaint();
+            } else if pos.y < first.1.top() + 4.0 {
+                let previous = first.0.saturating_sub(1);
+                self.sheet_scroll = Some((previous, false));
+                hovered = Some(previous);
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(current) = hovered
             && anchor < list.len()
         {

@@ -214,6 +214,14 @@ pub struct Fixture {
     pub extra: BTreeMap<Channel, f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed: Option<Typed>,
+    #[serde(default)]
+    pub place: Place,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Place {
+    pub offset: [f32; 3],
+    pub rotation: [f32; 3],
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -407,6 +415,8 @@ pub struct Show {
     pub applied: BTreeMap<u32, BTreeMap<Channel, (Attribute, u16)>>,
     #[serde(skip)]
     pub highlight: bool,
+    #[serde(skip)]
+    pub fresh: bool,
     #[serde(skip)]
     pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
 }
@@ -649,6 +659,7 @@ pub struct Look {
     pub gobo: f32,
     pub stage: Pos2,
     pub extra: BTreeMap<Channel, f32>,
+    pub place: Place,
 }
 
 impl Look {
@@ -664,7 +675,7 @@ impl Show {
         let mut fixtures = Vec::new();
         let mut patch = Patch::new(1, 1);
         let mut add = |id: u32, group: u32, name: String, kind: Kind, dimmer: f32, colour: Colour, stage: Pos2| {
-            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0, extra: BTreeMap::new(), typed: None });
+            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0, extra: BTreeMap::new(), typed: None, place: Place::default() });
             patch = patch.next(kind.footprint(), kind.footprint());
         };
         for i in 0..8u32 {
@@ -752,6 +763,7 @@ impl Show {
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,
+            fresh: false,
             blind: None,
         };
         for fixture in &show.fixtures {
@@ -920,6 +932,7 @@ impl Show {
                     gobo: 0.0,
                     extra: BTreeMap::new(),
                     typed: Some(typed),
+                    place: Place::default(),
                 });
             }
         }
@@ -973,6 +986,7 @@ impl Show {
                 gobo: 0.0,
                 extra: BTreeMap::new(),
                 typed: None,
+                place: Place::default(),
             });
         }
         Ok(planned.into_iter().map(|(id, _)| id).collect())
@@ -1031,7 +1045,15 @@ impl Show {
         self.selection.contains(&id)
     }
 
+    pub fn reselect(&mut self) {
+        if self.fresh {
+            self.selection.clear();
+            self.fresh = false;
+        }
+    }
+
     pub fn toggle(&mut self, id: u32) {
+        self.reselect();
         if let Some(index) = self.selection.iter().position(|&selected| selected == id) {
             self.selection.remove(index);
         } else {
@@ -1040,6 +1062,7 @@ impl Show {
     }
 
     pub fn select(&mut self, ids: &[u32]) -> usize {
+        self.fresh = false;
         self.selection = ids.iter().copied().filter(|id| self.fixtures.iter().any(|f| f.id == *id)).collect();
         self.selection.len()
     }
@@ -1106,6 +1129,7 @@ impl Show {
                 }
             }
         }
+        self.fresh |= !changed.is_empty();
         changed.len()
     }
 
@@ -1391,7 +1415,7 @@ impl Show {
             None => (&self.fixtures, &self.programmer),
         };
         let mut looks: Vec<Look> =
-            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: f.stage, extra: BTreeMap::new() }).collect();
+            base.iter().map(|f| Look { id: f.id, kind: f.kind, dimmer: 0.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: f.stage, extra: BTreeMap::new(), place: f.place }).collect();
         let apply = |looks: &mut Vec<Look>, layer: &Contribution| {
             for (id, values) in &layer.values {
                 if let Some(look) = looks.iter_mut().find(|l| l.id == *id) {
@@ -1664,6 +1688,7 @@ impl Show {
                     applied.insert(channel, (attribute, number));
                 }
             }
+            self.fresh |= changed > 0;
             return Some(changed);
         }
         if !preset.values.is_empty() {
@@ -1680,6 +1705,7 @@ impl Show {
                     applied.insert(channel, (attribute, number));
                 }
             }
+            self.fresh |= !targets.is_empty();
             return Some(targets.len());
         }
         let (dimmer, position, colour) = match &preset.value {

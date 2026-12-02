@@ -1,4 +1,4 @@
-use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::Console;
 use crate::show::{Kind, Look};
@@ -36,18 +36,18 @@ pub(super) struct View3d {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
-    pub wide: bool,
-    pub cones: bool,
-    pub gobos: bool,
-    pub haze: u8,
-    pub bloom: bool,
-    pub grid: bool,
+    pub beam: f32,
+    pub cones: f32,
+    pub gobos: f32,
+    pub haze: f32,
+    pub bloom: f32,
+    pub grid: f32,
     pub target: V3,
 }
 
 impl Default for View3d {
     fn default() -> Self {
-        Self { yaw: 0.5, pitch: 0.32, distance: 14.0, wide: false, cones: true, gobos: false, haze: 1, bloom: true, grid: true, target: [0.0, 2.5, 0.0] }
+        Self { yaw: 0.5, pitch: 0.32, distance: 14.0, beam: 0.3, cones: 1.0, gobos: 0.0, haze: 0.5, bloom: 0.7, grid: 1.0, target: [0.0, 2.5, 0.0] }
     }
 }
 
@@ -82,12 +82,67 @@ impl Camera {
     }
 }
 
-pub(super) fn fixture_position(look: &Look) -> V3 {
+pub(super) fn base_position(look: &Look) -> V3 {
     let height = if look.kind == Kind::Blinder { 4.5 } else { 6.0 };
     [(look.stage.x - 0.5) * 12.0, height, (look.stage.y - 0.5) * 10.0]
 }
 
+pub(super) fn fixture_position(look: &Look) -> V3 {
+    add(base_position(look), look.place.offset)
+}
+
+pub(super) fn rotate(v: V3, degrees: [f32; 3]) -> V3 {
+    let [x, y, z] = degrees.map(f32::to_radians);
+    let v = [v[0] * z.cos() - v[1] * z.sin(), v[0] * z.sin() + v[1] * z.cos(), v[2]];
+    let v = [v[0], v[1] * x.cos() - v[2] * x.sin(), v[1] * x.sin() + v[2] * x.cos()];
+    [v[0] * y.cos() + v[2] * y.sin(), v[1], -v[0] * y.sin() + v[2] * y.cos()]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum WorldTool {
+    Move,
+    Rotate,
+    Align(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Axis {
+    Local,
+    Group,
+    World,
+}
+
+impl Axis {
+    pub fn name(self) -> &'static str {
+        match self {
+            Axis::Local => "Local",
+            Axis::Group => "Group",
+            Axis::World => "World",
+        }
+    }
+}
+
+pub(super) const ALIGNS: [&str; 4] = [">", "<", "<>", "><"];
+
+fn align_factor(mode: u8, index: usize, count: usize) -> f32 {
+    if count < 2 {
+        return 0.0;
+    }
+    let t = index as f32 / (count - 1) as f32;
+    let centre = (index as f32 - (count - 1) as f32 / 2.0) / ((count - 1) as f32 / 2.0);
+    match mode {
+        0 => t,
+        1 => 1.0 - t,
+        2 => centre,
+        _ => centre.signum() * (1.0 - centre.abs()),
+    }
+}
+
 pub(super) fn beam_direction(look: &Look) -> V3 {
+    rotate(local_direction(look), look.place.rotation)
+}
+
+fn local_direction(look: &Look) -> V3 {
     match look.kind {
         Kind::Spot => {
             let pan = (look.pan - 0.5) * std::f32::consts::PI * 3.0;
@@ -180,41 +235,121 @@ fn glow(painter: &egui::Painter, at: Pos2, radius: f32, colour: Color32, strengt
     }
 }
 
+fn base_of(fixture: &crate::show::Fixture) -> V3 {
+    let height = if fixture.kind == Kind::Blinder { 4.5 } else { 6.0 };
+    [(fixture.stage.x - 0.5) * 12.0, height, (fixture.stage.y - 0.5) * 10.0]
+}
+
+fn unit(axis: usize) -> V3 {
+    let mut v = [0.0; 3];
+    v[axis] = 1.0;
+    v
+}
+
 impl Console {
-    pub(super) fn view3d_options(&mut self, ui: &mut Ui) {
-        let view = &mut self.view3d;
-        let row = |ui: &mut Ui, label: &str, options: &[&str], current: usize| -> Option<usize> {
-            let mut chosen = None;
-            ui.label(egui::RichText::new(label).size(13.0).color(DIM));
-            ui.horizontal(|ui| {
-                for (index, option) in options.iter().enumerate() {
-                    let response = ui.add(egui::Button::selectable(index == current, egui::RichText::new(*option).size(15.0)).min_size(vec2(112.0, 44.0)));
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} {option}")));
-                    if response.clicked() {
-                        chosen = Some(index);
+    pub(super) fn world_text(&self, axis: usize) -> (String, String) {
+        let names = ["X", "Y", "Z"];
+        let picked: Vec<&crate::show::Fixture> = self.show.fixtures.iter().filter(|f| self.show.is_selected(f.id)).collect();
+        let average = |value: &dyn Fn(&crate::show::Fixture) -> f32| {
+            if picked.is_empty() { None } else { Some(picked.iter().map(|f| value(f)).sum::<f32>() / picked.len() as f32) }
+        };
+        match (self.world_tool, axis) {
+            (WorldTool::Align(_), 3) => ("Turn spread".into(), format!("{:.0}°", self.align_amount[3])),
+            (_, 3) => ("—".into(), String::new()),
+            (WorldTool::Move, a) => (format!("{} move", names[a]), average(&|f| f.place.offset[a]).map_or("—".into(), |v| format!("{v:.2} m"))),
+            (WorldTool::Rotate, a) => (format!("{} rotate", names[a]), average(&|f| f.place.rotation[a]).map_or("—".into(), |v| format!("{v:.0}°"))),
+            (WorldTool::Align(_), a) => (format!("{} spread", names[a]), format!("{:.2} m", self.align_amount[a])),
+        }
+    }
+
+    pub(super) fn world_tool_select(&mut self, tool: WorldTool) {
+        if let WorldTool::Align(_) = tool
+            && self.world_tool != tool
+        {
+            self.checkpoint();
+            let ids = self.show.selection.clone();
+            for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
+                fixture.place = crate::show::Place::default();
+            }
+            self.align_amount = [0.0; 4];
+        }
+        self.world_tool = tool;
+    }
+
+    pub(super) fn world_turn(&mut self, axis: usize, steps: f32) {
+        let ids = self.show.selection.clone();
+        if ids.is_empty() {
+            self.message = Err("Select fixtures to place them in 3D".into());
+            return;
+        }
+        match self.world_tool {
+            WorldTool::Move if axis < 3 => {
+                let distance = steps * 0.05;
+                let mode = self.world_axis;
+                for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
+                    let along = if mode == Axis::Local { rotate(unit(axis), fixture.place.rotation) } else { unit(axis) };
+                    fixture.place.offset = add(fixture.place.offset, scale(along, distance));
+                }
+            }
+            WorldTool::Rotate if axis < 3 => {
+                let degrees = steps;
+                let mut turn = [0.0; 3];
+                turn[axis] = degrees;
+                let picked: Vec<V3> = self.show.fixtures.iter().filter(|f| ids.contains(&f.id)).map(|f| add(base_of(f), f.place.offset)).collect();
+                let centre = match self.world_axis {
+                    Axis::Local => None,
+                    Axis::Group => Some(scale(picked.iter().fold([0.0; 3], |a, b| add(a, *b)), 1.0 / picked.len() as f32)),
+                    Axis::World => Some([0.0, 0.0, 0.0]),
+                };
+                for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
+                    if let Some(centre) = centre {
+                        let base = base_of(fixture);
+                        let at = add(base, fixture.place.offset);
+                        fixture.place.offset = sub(add(centre, rotate(sub(at, centre), turn)), base);
+                    }
+                    fixture.place.rotation[axis] = (fixture.place.rotation[axis] + degrees).rem_euclid(360.0);
+                }
+            }
+            WorldTool::Align(mode) => {
+                self.align_amount[axis] += steps * if axis == 3 { 1.0 } else { 0.05 };
+                let amount = self.align_amount;
+                let count = ids.len();
+                for (index, id) in ids.iter().enumerate() {
+                    let t = align_factor(mode, index, count);
+                    if let Some(fixture) = self.show.fixtures.iter_mut().find(|f| f.id == *id) {
+                        fixture.place.offset = [amount[0] * t, amount[1] * t, amount[2] * t];
+                        fixture.place.rotation[1] = amount[3] * t;
                     }
                 }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn view3d_options(&mut self, ui: &mut Ui) {
+        let view = &mut self.view3d;
+        let slider = |ui: &mut Ui, label: &str, value: &mut f32| {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(80.0, 40.0), egui::Label::new(egui::RichText::new(label).size(15.0)));
+                let (rect, response) = ui.allocate_exact_size(vec2(220.0, 40.0), Sense::click_and_drag());
+                response.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, format!("{label} slider")));
+                let track = rect.shrink2(vec2(8.0, 14.0));
+                if let Some(pos) = response.interact_pointer_pos() {
+                    *value = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                }
+                let painter = ui.painter();
+                painter.rect_filled(track, 4.0, Color32::from_gray(20));
+                painter.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * *value, track.height())), 4.0, ACCENT.gamma_multiply(0.8));
+                painter.circle(pos2(track.left() + track.width() * *value, track.center().y), 11.0, Color32::from_gray(60), Stroke::new(2.0, ACCENT));
+                ui.label(egui::RichText::new(format!("{:.0}%", *value * 100.0)).monospace().color(DIM));
             });
-            chosen
         };
-        if let Some(i) = row(ui, "Beam", &["Narrow", "Wide"], view.wide as usize) {
-            view.wide = i == 1;
-        }
-        if let Some(i) = row(ui, "Haze", &["Off", "Light", "Heavy"], view.haze as usize) {
-            view.haze = i as u8;
-        }
-        if let Some(i) = row(ui, "Cones", &["Hide", "Show"], view.cones as usize) {
-            view.cones = i == 1;
-        }
-        if let Some(i) = row(ui, "Gobos", &["Hide", "Show"], view.gobos as usize) {
-            view.gobos = i == 1;
-        }
-        if let Some(i) = row(ui, "Bloom", &["Off", "On"], view.bloom as usize) {
-            view.bloom = i == 1;
-        }
-        if let Some(i) = row(ui, "Grid", &["Hide", "Show"], view.grid as usize) {
-            view.grid = i == 1;
-        }
+        slider(ui, "Beam", &mut view.beam);
+        slider(ui, "Haze", &mut view.haze);
+        slider(ui, "Cones", &mut view.cones);
+        slider(ui, "Gobos", &mut view.gobos);
+        slider(ui, "Bloom", &mut view.bloom);
+        slider(ui, "Grid", &mut view.grid);
         ui.add_space(6.0);
         if ui.add(egui::Button::new(egui::RichText::new("Reset camera").size(15.0)).min_size(vec2(160.0, 44.0))).clicked() {
             *view = View3d { yaw: View3d::default().yaw, pitch: View3d::default().pitch, distance: View3d::default().distance, target: View3d::default().target, ..*view };
@@ -254,9 +389,9 @@ impl Console {
         }
         let camera = Camera::new(&view, rect);
 
-        if view.grid {
+        if view.grid > 0.01 {
             for i in -10i32..=10 {
-                let colour = Color32::from_gray(if i % 5 == 0 { 55 } else { 30 });
+                let colour = Color32::from_gray(if i % 5 == 0 { 70 } else { 40 }).gamma_multiply(view.grid);
                 let line = |a: V3, b: V3| {
                     if let (Some(a), Some(b)) = (camera.project(a), camera.project(b)) {
                         painter.line_segment([a, b], Stroke::new(1.0, colour));
@@ -283,20 +418,18 @@ impl Console {
         let now = ui.input(|i| i.time);
         let mut looks = self.live(now);
         looks.sort_by(|a, b| camera.depth(fixture_position(b)).total_cmp(&camera.depth(fixture_position(a))));
-        let haze = [0.0, 0.55, 1.0][view.haze as usize];
+        let haze = view.haze;
         let mut nearest: Option<(u32, f32)> = None;
         let pointer = response.interact_pointer_pos();
         for look in &looks {
             let position = fixture_position(look);
             let direction = beam_direction(look);
-            let base = match (look.kind, view.wide) {
-                (Kind::Spot, false) => 4.0,
-                (Kind::Spot, true) => 12.0,
-                (Kind::Wash, false) => 12.0,
-                (Kind::Wash, true) => 25.0,
-                (Kind::Blinder, false) => 25.0,
-                (Kind::Blinder, true) => 35.0,
+            let (narrow, wide) = match look.kind {
+                Kind::Spot => (2.0, 14.0),
+                Kind::Wash => (8.0, 28.0),
+                Kind::Blinder => (20.0, 38.0),
             };
+            let base = narrow + (wide - narrow) * view.beam;
             let angle = (base * (0.5 + look.zoom)).to_radians();
             let length = if direction[1] < -0.05 { (position[1] / -direction[1]).min(25.0) } else { 15.0 };
             let lit = look.dimmer;
@@ -306,16 +439,16 @@ impl Console {
                     let end = add(position, scale(direction, length));
                     let floor_radius = length * angle.tan() / (-direction[1]).max(0.3);
                     soft_disc(&painter, &camera, end, [0.0, 1.0, 0.0], floor_radius, look.colour, 0.9 * lit);
-                    if view.gobos && look.kind == Kind::Spot {
+                    if view.gobos > 0.01 && look.kind == Kind::Spot {
                         for hole in ring(end, [0.0, 1.0, 0.0], floor_radius * 0.55, 6) {
                             let points: Vec<Pos2> = ring(hole, [0.0, 1.0, 0.0], floor_radius * 0.2, 12).into_iter().filter_map(|p| camera.project(p)).collect();
                             if points.len() >= 3 {
-                                painter.add(Shape::convex_polygon(points, Color32::from_rgb(6, 7, 10).gamma_multiply(0.85), Stroke::NONE));
+                                painter.add(Shape::convex_polygon(points, Color32::from_rgb(6, 7, 10).gamma_multiply(0.9 * view.gobos), Stroke::NONE));
                             }
                         }
                     }
                 }
-                if view.cones && haze > 0.0 {
+                if view.cones > 0.01 && haze > 0.01 {
                     let segments = 10;
                     for k in 0..segments {
                         let (t0, t1) = (k as f32 / segments as f32, (k + 1) as f32 / segments as f32);
@@ -329,7 +462,7 @@ impl Console {
                             outline.extend(ring(far, direction, r1, 16).into_iter().filter_map(|p| camera.project(p)));
                             let outline = hull(outline);
                             if outline.len() >= 3 {
-                                painter.add(Shape::convex_polygon(outline, additive(look.colour, haze * lit * fade * part * 2.0), Stroke::NONE));
+                                painter.add(Shape::convex_polygon(outline, additive(look.colour, haze * view.cones * lit * fade * part * 2.2), Stroke::NONE));
                             }
                         }
                     }
@@ -337,12 +470,12 @@ impl Console {
             }
             self.draw_fixture(&painter, &camera, look, position, direction);
             if lit > 0.01
-                && view.bloom
+                && view.bloom > 0.01
                 && dot(direction, sub(camera.eye, mouth)) > 0.0
                 && let Some(lens) = camera.project(mouth)
             {
                 let size = (camera.focal / camera.depth(mouth).max(0.5)) * 0.12;
-                glow(&painter, lens, size.max(2.0), look.colour, lit);
+                glow(&painter, lens, size.max(2.0), look.colour, lit * view.bloom * 1.4);
             }
             if let (Some(pointer), Some(head)) = (pointer, camera.project(position)) {
                 let distance = head.distance(pointer);
@@ -364,8 +497,10 @@ impl Console {
         let edge = Stroke::new(if selected { 1.6 } else { 0.6 }, if selected { ACCENT } else { Color32::from_gray(20) });
         let parts: std::cell::RefCell<Vec<(f32, Shape)>> = std::cell::RefCell::new(Vec::new());
         let mean = |points: &[V3]| points.iter().map(|p| camera.depth(*p)).sum::<f32>() / points.len().max(1) as f32;
+        let rot = look.place.rotation;
+        let turn = |p: V3| add(position, rotate(sub(p, position), rot));
         let draw_box = |center: V3, size: V3, base: u8| {
-            let corners = box_corners(center, size);
+            let corners = box_corners(center, size).map(turn);
             let faces: [([usize; 4], V3); 6] = [
                 ([0, 1, 2, 3], [0.0, 0.0, -1.0]),
                 ([4, 5, 6, 7], [0.0, 0.0, 1.0]),
@@ -374,8 +509,9 @@ impl Console {
                 ([1, 2, 6, 5], [1.0, 0.0, 0.0]),
                 ([0, 3, 7, 4], [-1.0, 0.0, 0.0]),
             ];
-            for (face, normal) in faces {
-                let toward = dot(normal, normalize(sub(camera.eye, add(center, [normal[0] * size[0] * 0.5, normal[1] * size[1] * 0.5, normal[2] * size[2] * 0.5])))) > 0.0;
+            for (face, local) in faces {
+                let normal = rotate(local, rot);
+                let toward = dot(normal, normalize(sub(camera.eye, turn(add(center, [local[0] * size[0] * 0.5, local[1] * size[1] * 0.5, local[2] * size[2] * 0.5]))))) > 0.0;
                 if !toward {
                     continue;
                 }
@@ -452,8 +588,8 @@ impl Console {
                 draw_box(position, [0.62, 0.34, 0.14], 60);
                 for x in [-0.15, 0.15] {
                     for y in [-0.08, 0.08] {
-                        let cell = add(position, [x, y, 0.075]);
-                        lens(cell, [0.0, 0.0, 1.0], 0.065);
+                        let cell = turn(add(position, [x, y, 0.075]));
+                        lens(cell, rotate([0.0, 0.0, 1.0], rot), 0.065);
                     }
                 }
             }
@@ -474,7 +610,7 @@ mod tests {
 
     #[test]
     fn spots_point_down_at_home_and_hulls_are_convex() {
-        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: pos2(0.5, 0.5), extra: Default::default() };
+        let look = Look { id: 1, kind: Kind::Spot, dimmer: 1.0, pan: 0.5, tilt: 0.5, colour: Color32::WHITE, zoom: 0.5, shutter: 0.0, focus: 0.5, gobo: 0.0, stage: pos2(0.5, 0.5), extra: Default::default(), place: Default::default() };
         let down = beam_direction(&look);
         assert!(down[1] < -0.99);
         assert_eq!(fixture_position(&look), [0.0, 6.0, 0.0]);

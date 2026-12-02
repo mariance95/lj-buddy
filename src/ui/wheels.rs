@@ -23,6 +23,7 @@ pub(super) enum WheelTarget {
     ShapeWidth,
     ShapeHeight,
     ShapeLine,
+    World(usize),
 }
 
 impl Console {
@@ -56,6 +57,9 @@ impl Console {
     }
 
     pub(super) fn wheel_pages(&self) -> (String, Vec<Vec<WheelTarget>>) {
+        if self.world_edit {
+            return ("3D EDIT".into(), vec![(0..4).map(WheelTarget::World).collect()]);
+        }
         if let Some(pages) = self.effect_wheels() {
             return ("EFFECT".into(), pages);
         }
@@ -100,6 +104,7 @@ impl Console {
             WheelTarget::ShapeWidth => ("Width".into(), shape.map_or("—".into(), |s| format!("{:.2}", s.size.x))),
             WheelTarget::ShapeHeight => ("Height".into(), shape.map_or("—".into(), |s| format!("{:.2}", s.size.y))),
             WheelTarget::ShapeLine => ("Line".into(), shape.map_or("—".into(), |s| format!("{:.0}", s.width))),
+            WheelTarget::World(axis) => self.world_text(axis),
         }
     }
 
@@ -141,6 +146,7 @@ impl Console {
             WheelTarget::Channel(channel) => {
                 self.show.nudge_channel(channel, steps / 100.0);
             }
+            WheelTarget::World(axis) => self.world_turn(axis, steps),
             WheelTarget::ShapeWidth | WheelTarget::ShapeHeight | WheelTarget::ShapeLine => {
                 let (Some(StageItem::Shape(i)), Some(view)) = (self.stage_selected, self.current_view) else { return };
                 let Some(shape) = self.show.views.get_mut(&view).and_then(|v| v.shapes.get_mut(i)) else { return };
@@ -313,7 +319,28 @@ impl Console {
         self.wheel_page = page;
         ui.horizontal(|ui| {
             let button = vec2(118.0, 44.0);
-            if effect {
+            if self.world_edit {
+                use super::stage3d::{ALIGNS, Axis, WorldTool};
+                let axis = ui.add(egui::Button::new(RichText::new(self.world_axis.name()).size(14.0).color(ACCENT)).min_size(button));
+                axis.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Axis"));
+                if axis.clicked() {
+                    self.world_axis = match self.world_axis {
+                        Axis::Local => Axis::Group,
+                        Axis::Group => Axis::World,
+                        Axis::World => Axis::Local,
+                    };
+                }
+                let mut tools: Vec<(WorldTool, String)> = vec![(WorldTool::Move, "MOVE".into()), (WorldTool::Rotate, "ROTATE".into())];
+                tools.extend(ALIGNS.iter().enumerate().map(|(i, name)| (WorldTool::Align(i as u8), format!("ALIGN {name}"))));
+                for (tool, name) in tools {
+                    let width = if matches!(tool, WorldTool::Align(_)) { 62.0 } else { 74.0 };
+                    let response = ui.add(egui::Button::selectable(self.world_tool == tool, RichText::new(&name).size(12.0)).min_size(vec2(width, 44.0)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+                    if response.clicked() {
+                        self.world_tool_select(tool);
+                    }
+                }
+            } else if effect {
                 let count = self.effect_edit.and_then(|id| self.show.effect(id)).map_or(1, |e| e.layers.len());
                 let layer = format!("Effect layer\n{} of {count}", self.effect_layer + 1);
                 let response = ui.add(egui::Button::new(RichText::new(layer).size(13.0).color(GREEN)).min_size(button));
@@ -336,17 +363,19 @@ impl Console {
                 };
                 let response = ui.add(egui::Button::new(RichText::new(feature).size(14.0)).min_size(button));
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Feature"));
-                ui.add_space(WHEELS_WIDTH - button.x - 3.0 * 64.0 - GAP * 4.0);
-                let back = ui.add_enabled(page > 0, egui::Button::new(RichText::new("<").size(18.0)).min_size(vec2(64.0, 44.0)));
-                back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page back"));
-                if back.clicked() {
-                    self.wheel_page -= 1;
-                }
-                ui.add_sized(vec2(64.0, 44.0), egui::Label::new(RichText::new(format!("{}/{}", page + 1, pages.len().max(1))).monospace().color(DIM)));
-                let next = ui.add_enabled(page + 1 < pages.len(), egui::Button::new(RichText::new(">").size(18.0)).min_size(vec2(64.0, 44.0)));
-                next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page next"));
-                if next.clicked() {
-                    self.wheel_page += 1;
+                if pages.len() > 1 {
+                    ui.add_space(WHEELS_WIDTH - button.x - 3.0 * 40.0 - GAP * 4.0);
+                    let back = ui.add_enabled(page > 0, egui::Button::new(RichText::new("<").size(15.0)).min_size(vec2(40.0, 44.0)));
+                    back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page back"));
+                    if back.clicked() {
+                        self.wheel_page -= 1;
+                    }
+                    ui.add_sized(vec2(40.0, 44.0), egui::Label::new(RichText::new(format!("{}/{}", page + 1, pages.len())).monospace().size(11.0).color(DIM)));
+                    let next = ui.add_enabled(page + 1 < pages.len(), egui::Button::new(RichText::new(">").size(15.0)).min_size(vec2(40.0, 44.0)));
+                    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Wheel page next"));
+                    if next.clicked() {
+                        self.wheel_page += 1;
+                    }
                 }
             }
         });

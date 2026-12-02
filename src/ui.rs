@@ -241,6 +241,11 @@ pub struct Console {
     console_open: bool,
     console_button: Rect,
     tab_at: f64,
+    sheet_scroll: Option<(usize, bool)>,
+    world_edit: bool,
+    world_tool: stage3d::WorldTool,
+    world_axis: stage3d::Axis,
+    align_amount: [f32; 4],
 }
 
 impl Console {
@@ -374,6 +379,11 @@ impl Console {
             console_open: false,
             console_button: Rect::NOTHING,
             tab_at: 0.0,
+            sheet_scroll: None,
+            world_edit: false,
+            world_tool: stage3d::WorldTool::Move,
+            world_axis: stage3d::Axis::Local,
+            align_amount: [0.0; 4],
         }
     }
 
@@ -799,7 +809,8 @@ impl Console {
                 }
                 None => {
                     self.window(ui, id, rect, index, panel);
-                    Rect::from_min_size(rect.min + vec2(SQUARE_ZONE, 0.0), vec2(rect.width() - SQUARE_ZONE, HEADER))
+                    let edit = if panel.view == View::Stage3d { 70.0 } else { 0.0 };
+                    Rect::from_min_size(rect.min + vec2(SQUARE_ZONE, 0.0), vec2(rect.width() - SQUARE_ZONE - edit, HEADER))
                 }
             };
 
@@ -931,6 +942,21 @@ impl Console {
             _ => String::new(),
         };
         painter.text(header.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, info, FontId::monospace(11.0), ACCENT);
+        if view == View::Stage3d {
+            let button = Rect::from_min_max(pos2(header.right() - 64.0, header.top() + 3.0), header.right_bottom() - vec2(6.0, 3.0));
+            let edit = ui.interact(button, id.with("world-edit"), Sense::click());
+            edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "3D edit"));
+            let on = self.world_edit;
+            ui.painter().rect(button, 4.0, if on { ACCENT } else { PANEL3 }, Stroke::new(1.0, if on { ACCENT } else { LINE }), StrokeKind::Inside);
+            ui.painter().text(button.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(13.0), if on { BG } else { TEXT });
+            if edit.clicked() {
+                self.world_edit = !on;
+                if self.world_edit {
+                    self.wheels_open = true;
+                    self.checkpoint();
+                }
+            }
+        }
         let content = Rect::from_min_max(pos2(rect.left() + 8.0, header.bottom() + 6.0), rect.max - vec2(8.0, 26.0));
         ui.scope_builder(UiBuilder::new().id_salt(id).max_rect(content), |ui| {
             ui.set_clip_rect(content);
@@ -1854,15 +1880,14 @@ mod screen_tests {
         harness.state_mut().show.select(&[1, 2]);
         harness.state_mut().show.set_dimmer(1.0);
         tap(&mut harness, "3D view options");
-        tap(&mut harness, "Gobos Show");
-        tap(&mut harness, "Beam Wide");
-        tap(&mut harness, "Haze Heavy");
-        tap(&mut harness, "Grid Hide");
-        assert!(harness.state().view3d.gobos && harness.state().view3d.wide && !harness.state().view3d.grid);
-        assert_eq!(harness.state().view3d.haze, 2);
+        let haze = harness.get_by_label("Haze slider").rect();
+        click(&mut harness, pos2(haze.right() - 10.0, haze.center().y));
+        assert!(harness.state().view3d.haze > 0.9, "the haze slider goes up to heavy");
+        let grid = harness.get_by_label("Grid slider").rect();
+        click(&mut harness, pos2(grid.left() + 2.0, grid.center().y));
+        assert!(harness.state().view3d.grid < 0.05, "the grid fades out");
         save(&mut harness, "37-3d-options");
         tap(&mut harness, "Close");
-        harness.state_mut().view3d.wide = false;
         save(&mut harness, "37-3d");
         let view = harness.get_by_label("3D view").rect();
         let start = harness.state().view3d.yaw;
@@ -2874,5 +2899,43 @@ mod screen_tests {
         view.pitch = 0.35;
         harness.run_steps(3);
         save(&mut harness, "3d-close-up");
+    }
+
+    #[test]
+    fn edited_selection_starts_fresh() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        type_line(&mut harness, "Fixture 1 Thru 4 At 50");
+        harness.state_mut().show.toggle(11);
+        assert_eq!(harness.state().show.selection, vec![11], "after changing values the next pick starts a new selection");
+        harness.state_mut().show.toggle(12);
+        assert_eq!(harness.state().show.selection, vec![11, 12], "until values change again picks add up");
+        assert!(harness.state().show.programmer.contains_key(&1), "the values stay in the programmer");
+    }
+
+    #[test]
+    fn world_edit_moves_rotates_and_aligns() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Others", "3D view");
+        harness.state_mut().show.select(&[1, 2, 3]);
+        tap(&mut harness, "3D edit");
+        assert!(harness.state().world_edit && harness.state().wheels_open);
+        save(&mut harness, "world-edit");
+        harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(1), 10.0);
+        assert!((harness.state().show.fixture(2).unwrap().place.offset[1] - 0.5).abs() < 1e-4, "Y moves half a metre");
+        tap(&mut harness, "ROTATE");
+        tap(&mut harness, "Axis");
+        assert_eq!(harness.state().world_axis, super::stage3d::Axis::Group);
+        harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(1), 90.0);
+        let first = harness.state().show.fixture(1).unwrap().place;
+        assert_eq!(first.rotation[1], 90.0);
+        assert!(first.offset[0].abs() > 0.1, "group rotation swings the fixtures around their centre");
+        tap(&mut harness, "ALIGN >");
+        assert_eq!(harness.state().show.fixture(1).unwrap().place, crate::show::Place::default(), "a new align starts from zero");
+        harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(2), 20.0);
+        let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
+        assert!((z[0]).abs() < 1e-4 && (z[1] - 0.5).abs() < 1e-4 && (z[2] - 1.0).abs() < 1e-4, "{z:?}");
+        harness.run();
+        save(&mut harness, "world-align");
     }
 }

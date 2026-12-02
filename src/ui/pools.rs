@@ -339,7 +339,8 @@ impl Console {
                     return;
                 }
                 if links.iter().any(|id| !self.show.is_selected(*id)) {
-                    let mut ids = self.show.selection.clone();
+                    self.show.reselect();
+                let mut ids = self.show.selection.clone();
                     for id in links {
                         if !ids.contains(&id) {
                             ids.push(id);
@@ -357,6 +358,7 @@ impl Console {
                 };
             }
             PoolKind::Groups if exists => {
+                self.show.reselect();
                 let mut ids = self.show.selection.clone();
                 for id in self.show.group_members(number as u32) {
                     if !ids.contains(&id) {

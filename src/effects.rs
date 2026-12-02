@@ -29,7 +29,7 @@ impl Channel {
             Channel::Red => "Red",
             Channel::Green => "Green",
             Channel::Blue => "Blue",
-            Channel::Shutter => "Strobe",
+            Channel::Shutter => "StrobeIntensity",
             Channel::Zoom => "Zoom",
             Channel::Focus => "Focus",
             Channel::Gobo => "Gobo",

@@ -4,27 +4,72 @@ use super::programmer::Function;
 use super::setup::{Entry, Field};
 use super::{Action, Console, Menu, Target};
 use crate::screens::{self, PoolKind};
-use crate::show::{Attribute, DRAFT, Drawing, POOL_SIZE, Value};
-use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
+use crate::show::{Attribute, Drawing, POOL_SIZE, Value};
+use crate::theme::{ACCENT, BG, DIM, GREEN, LINE, PANEL2, PANEL3, TEXT};
 
-pub(super) fn pool_tint(kind: PoolKind) -> Color32 {
+pub(super) fn pool_title(kind: PoolKind) -> &'static str {
     match kind {
-        PoolKind::Preset(attribute) => match attribute {
-            Attribute::All => Color32::from_rgb(240, 240, 250),
-            Attribute::Dimmer => Color32::from_rgb(255, 196, 0),
-            Attribute::Position => Color32::from_rgb(20, 120, 255),
-            Attribute::Gobo => Color32::from_rgb(0, 205, 95),
-            Attribute::Colour => Color32::from_rgb(255, 30, 160),
-            Attribute::Beam => Color32::from_rgb(255, 95, 0),
-            Attribute::Focus => Color32::from_rgb(140, 70, 255),
-            Attribute::Control => Color32::from_rgb(160, 160, 175),
-        },
-        PoolKind::Effects => GREEN,
-        PoolKind::Groups => Color32::from_rgb(160, 196, 232),
-        PoolKind::Sequences => Color32::from_rgb(170, 222, 190),
-        PoolKind::Pages => Color32::from_rgb(230, 214, 168),
-        PoolKind::Views => Color32::from_rgb(184, 186, 232),
+        PoolKind::Preset(attribute) => attribute.name(),
+        PoolKind::Groups => "Groups",
+        PoolKind::Effects => "Effects",
+        PoolKind::Pages => "Pages",
+        PoolKind::Sequences => "Sequences",
+        PoolKind::Views => "Views",
     }
+}
+
+fn colour_field(ui: &mut Ui, colour: Color32) -> Color32 {
+    use egui::ecolor::Hsva;
+    let mut hsva = Hsva::from(colour);
+    let mut touched = false;
+    let (square, response) = ui.allocate_exact_size(vec2(330.0, 220.0), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Colour field"));
+    let mut mesh = egui::Mesh::default();
+    let steps = 24;
+    for i in 0..=steps {
+        for j in 0..=steps {
+            let (s, v) = (i as f32 / steps as f32, 1.0 - j as f32 / steps as f32);
+            let at = square.min + vec2(s * square.width(), (1.0 - v) * square.height());
+            mesh.colored_vertex(at, Hsva::new(hsva.h, s, v, 1.0).into());
+        }
+    }
+    for i in 0..steps {
+        for j in 0..steps {
+            let a = (i * (steps + 1) + j) as u32;
+            let b = a + steps as u32 + 1;
+            mesh.add_triangle(a, b, a + 1);
+            mesh.add_triangle(b, b + 1, a + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    if let Some(pos) = response.interact_pointer_pos() {
+        touched = true;
+        hsva.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
+        hsva.v = 1.0 - ((pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
+    }
+    let mark = square.min + vec2(hsva.s * square.width(), (1.0 - hsva.v) * square.height());
+    ui.painter().circle_stroke(mark, 7.0, Stroke::new(2.0, Color32::WHITE));
+
+    let (bar, response) = ui.allocate_exact_size(vec2(330.0, 30.0), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Hue"));
+    let segments = 36;
+    for i in 0..segments {
+        let x = bar.left() + i as f32 / segments as f32 * bar.width();
+        let part = Rect::from_min_size(egui::pos2(x, bar.top()), vec2(bar.width() / segments as f32 + 1.0, bar.height()));
+        ui.painter().rect_filled(part, 0.0, Color32::from(Hsva::new(i as f32 / segments as f32, 1.0, 1.0, 1.0)));
+    }
+    if let Some(pos) = response.interact_pointer_pos() {
+        touched = true;
+        hsva.h = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 0.999);
+    }
+    let x = bar.left() + hsva.h * bar.width();
+    ui.painter().rect_stroke(Rect::from_center_size(egui::pos2(x, bar.center().y), vec2(6.0, bar.height() + 4.0)), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    if touched { hsva.into() } else { colour }
+}
+
+pub(super) fn ink_for(colour: Color32) -> Color32 {
+    let light = 0.299 * colour.r() as f32 + 0.587 * colour.g() as f32 + 0.114 * colour.b() as f32;
+    if light > 140.0 { Color32::BLACK } else { Color32::WHITE }
 }
 
 pub(super) fn style_key(kind: PoolKind, number: u16) -> String {
@@ -62,6 +107,55 @@ struct Slot {
 }
 
 impl Console {
+    pub(super) fn pool_colour(&self, kind: PoolKind) -> Color32 {
+        self.show.pool_colours.get(pool_title(kind)).map_or(ACCENT, |c| Color32::from_rgb(c[0], c[1], c[2]))
+    }
+
+    pub(super) fn pool_colour_dialog(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.colour_picker else { return };
+        let mut colour = self.pool_colour(kind);
+        let before = colour;
+        let mut close = false;
+        let mut reset = false;
+        let modal = egui::Modal::new(Id::unique("pool-colour")).show(ctx, |ui| {
+            super::steady(ui, "pool-colour", |ui| {
+                ui.set_width(360.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} colour", pool_title(kind))).size(18.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let response = ui.add(egui::Button::new(egui::RichText::new("X").size(18.0)).min_size(vec2(48.0, 44.0)));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+                        close = response.clicked();
+                    });
+                });
+                colour = colour_field(ui, colour);
+                ui.horizontal_wrapped(|ui| {
+                    for (index, preset) in super::history::PALETTE.iter().enumerate() {
+                        let swatch = Color32::from_rgb(preset[0], preset[1], preset[2]);
+                        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Swatch {}", index + 1)));
+                        ui.painter().rect(rect, 4.0, swatch, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                        if response.clicked() {
+                            colour = swatch;
+                        }
+                    }
+                });
+                if ui.add(egui::Button::new(egui::RichText::new("LJ Buddy yellow").size(15.0)).min_size(vec2(180.0, 44.0))).clicked() {
+                    reset = true;
+                }
+            })
+        });
+        let key = pool_title(kind).to_string();
+        if reset {
+            self.show.pool_colours.remove(&key);
+        } else if colour != before {
+            self.show.pool_colours.insert(key, [colour.r(), colour.g(), colour.b()]);
+        }
+        if close || modal.should_close() {
+            self.colour_picker = None;
+        }
+    }
+
     fn slot(&self, kind: PoolKind, number: u16) -> Option<Slot> {
         match kind {
             PoolKind::Preset(attribute) => self.show.pool(attribute).presets.get(&number).map(|preset| Slot {
@@ -90,26 +184,15 @@ impl Console {
         }
     }
 
-    pub(super) fn pool_count(&self, kind: PoolKind) -> usize {
-        match kind {
-            PoolKind::Preset(attribute) => self.show.pool(attribute).presets.len(),
-            PoolKind::Groups => self.show.pool_groups.len(),
-            PoolKind::Effects => self.show.effects.iter().filter(|e| e.id != DRAFT).count(),
-            PoolKind::Views => self.show.views.len(),
-            PoolKind::Pages => self.pages.len(),
-            PoolKind::Sequences => self.show.sequences.len(),
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pool(&mut self, ui: &mut Ui, id: Id, rect: Rect, cell: Vec2, panel: &screens::Panel, kind: PoolKind, actions: &mut Vec<Action>) -> Response {
         let body = ui.interact(rect, id.with("scroll"), Sense::drag());
         let a = panel.area;
-        let tint = pool_tint(kind);
+        let tint = self.pool_colour(kind);
         let grid = self.grid();
         let pictures = (cell.x / cell.y - 1.0).abs() < 0.25 || grid.rows as u16 * grid.columns as u16 <= 128;
         let painter = ui.painter().clone();
-        painter.rect(rect, 6.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        painter.rect(rect, 6.0, tint.gamma_multiply(0.28), Stroke::new(2.0, tint), StrokeKind::Inside);
         let first = panel.scroll as u32 * a.w as u32;
         let visible = a.w as u32 * a.h as u32;
         for k in 0..visible {
@@ -117,20 +200,7 @@ impl Console {
             let compact = slot.height() < 46.0;
             if k == 0 {
                 painter.rect_filled(slot, 4.0, tint);
-                let title = match kind {
-                    PoolKind::Preset(attribute) => attribute.name(),
-                    PoolKind::Groups => "Groups",
-                    PoolKind::Effects => "Effects",
-                    PoolKind::Pages => "Pages",
-                    PoolKind::Sequences => "Sequences",
-                    PoolKind::Views => "Views",
-                };
-                painter.text(slot.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, title, FontId::proportional(if compact { 11.0 } else { 13.0 }), Color32::BLACK);
-                let last = (first + visible - 1).min(POOL_SIZE as u32);
-                painter.text(slot.left_bottom() + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, format!("{}–{last}", first + 1), FontId::monospace(9.0), Color32::from_black_alpha(170));
-                if !compact {
-                    painter.text(slot.right_top() + vec2(-6.0, 5.0), Align2::RIGHT_TOP, self.pool_count(kind).to_string(), FontId::monospace(10.0), Color32::from_black_alpha(170));
-                }
+                painter.text(slot.center(), Align2::CENTER_CENTER, pool_title(kind), FontId::proportional(if compact { 12.0 } else { 14.0 }), ink_for(tint));
                 continue;
             }
             let number = first + k;

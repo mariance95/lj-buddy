@@ -51,6 +51,7 @@ pub enum View {
     EffectSheet,
     PresetSheet,
     DmxSheet,
+    Clock,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,6 +82,7 @@ impl View {
             View::EffectSheet => "Effects sheet",
             View::PresetSheet => "Preset sheet",
             View::DmxSheet => "DMX sheet",
+            View::Clock => "System time",
         }
     }
 
@@ -100,6 +102,7 @@ impl View {
         match self {
             _ if self.pool().is_some() => (1, 1),
             View::Stage | View::Stage3d => (4, 3),
+            View::Clock => (3, 1),
             View::Programmer => (4, 4),
             _ => (5, 3),
         }
@@ -109,6 +112,7 @@ impl View {
         match self {
             _ if self.pool().is_some() => (8, 2),
             View::Programmer => (4, 5),
+            View::Clock => (6, 2),
             _ => (8, 4),
         }
     }
@@ -142,7 +146,7 @@ pub fn categories() -> Vec<Category> {
         },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
         Category { name: "Views", views: vec![View::Stage, View::Stage3d] },
-        Category { name: "System", views: vec![] },
+        Category { name: "System", views: vec![View::Clock] },
     ]
 }
 

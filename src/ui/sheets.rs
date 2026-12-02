@@ -23,6 +23,7 @@ impl Console {
             View::CueSheet if self.show.sequences.is_empty() => vec!["No sequence".into()],
             View::CueSheet => self.show.sequences.values().map(|s| s.name.clone()).collect(),
             View::SequenceSheet => vec!["All".into()],
+            View::Clock => super::clock::CLOCK_FORMATS.iter().map(|f| f.to_string()).collect(),
             View::DmxSheet => {
                 let universes = self.show.universes();
                 if universes.is_empty() { vec!["Universe 1".into()] } else { universes.iter().map(|u| format!("Universe {u}")).collect() }

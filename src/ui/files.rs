@@ -43,6 +43,7 @@ impl Console {
                 views: self.show.views.clone(),
                 backups: self.backups,
                 styles: self.show.styles.clone(),
+                pool_colours: self.show.pool_colours.clone(),
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone() },
@@ -68,6 +69,7 @@ impl Console {
         show.history = history;
         show.sequences = sequences;
         show.styles = common.styles;
+        show.pool_colours = common.pool_colours;
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;

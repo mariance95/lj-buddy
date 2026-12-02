@@ -43,6 +43,8 @@ pub struct Common {
     pub backups: BackupSettings,
     #[serde(default)]
     pub styles: BTreeMap<String, Drawing>,
+    #[serde(default)]
+    pub pool_colours: BTreeMap<String, [u8; 3]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

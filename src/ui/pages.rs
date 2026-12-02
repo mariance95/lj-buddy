@@ -1,7 +1,6 @@
 use egui::{Align2, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use super::Console;
-use super::pools::pool_tint;
 use crate::screens::{Page, PoolKind};
 use crate::theme::{BG, DIM, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
@@ -61,7 +60,7 @@ impl Console {
             return;
         }
         let anchor = self.pages_button;
-        let tint = pool_tint(PoolKind::Pages);
+        let tint = self.pool_colour(PoolKind::Pages);
         let frame = egui::Frame::new()
             .fill(PANEL)
             .stroke(Stroke::new(1.0, tint))
@@ -113,7 +112,7 @@ impl Console {
     }
 
     fn page_tile(&self, painter: &egui::Painter, rect: Rect, number: u16, hovered: bool) {
-        let tint = pool_tint(PoolKind::Pages);
+        let tint = self.pool_colour(PoolKind::Pages);
         match self.pages.get(&number) {
             Some(page) => {
                 let current = number == self.page;

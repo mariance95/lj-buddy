@@ -12,6 +12,7 @@ use crate::show::{Camera, POOL_SIZE, Show};
 use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 mod banks;
+mod clock;
 mod effects;
 mod executors;
 mod files;
@@ -30,6 +31,7 @@ use setup::{AddFixtures, Confirm, Entry, SetupTab};
 
 const SCREEN_COUNT: usize = SCREENS_PER_PAGE;
 const HEADER: f32 = 30.0;
+const SQUARE_ZONE: f32 = 30.0;
 const SCREEN_BUTTON: f32 = 56.0;
 const LONG_PRESS: f64 = 0.5;
 const SCREENS_KEY: &str = "screens";
@@ -177,6 +179,7 @@ pub struct Console {
     confirm_exit: bool,
     confirm_new: bool,
     allow_close: bool,
+    colour_picker: Option<PoolKind>,
     playback: BTreeMap<(u16, u32), crate::playback::ExecState>,
     exec_effects: BTreeSet<u32>,
     exec_editor: Option<executors::ExecEditor>,
@@ -290,6 +293,7 @@ impl Console {
             confirm_exit: false,
             confirm_new: false,
             allow_close: false,
+            colour_picker: None,
             playback: BTreeMap::new(),
             exec_effects: BTreeSet::new(),
             exec_editor: None,
@@ -347,6 +351,7 @@ impl Console {
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
             || self.stage_setup
+            || self.colour_picker.is_some()
     }
 
     fn long_press(&mut self, ui: &Ui, response: &Response, target: Target) -> bool {
@@ -481,7 +486,8 @@ impl Console {
         for panel in &self.screens[index].panels {
             let a = panel.area;
             let block = Rect::from_min_size(preview.min + vec2(a.x as f32 * cell.x, a.y as f32 * cell.y), vec2(a.w as f32 * cell.x, a.h as f32 * cell.y));
-            painter.rect_filled(block.shrink(0.5), 1.0, view_colour(panel.view));
+            let colour = panel.view.pool().map_or(ACCENT.gamma_multiply(0.7), |kind| self.pool_colour(kind));
+            painter.rect_filled(block.shrink(0.5), 1.0, colour);
         }
     }
 
@@ -606,7 +612,7 @@ impl Console {
             if effects.clicked() {
                 self.open_effects(!self.effects_open);
             }
-            let pages = toggle_button(ui, &format!("Pages\n{}", self.page), self.pages_open, width, pools::pool_tint(PoolKind::Pages));
+            let pages = toggle_button(ui, &format!("Pages\n{}", self.page), self.pages_open, width, ACCENT);
             pages.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Pages"));
             self.pages_button = pages.rect;
             if pages.clicked() {
@@ -686,15 +692,25 @@ impl Console {
                 }
                 None => {
                     self.window(ui, id, rect, index, panel);
-                    Rect::from_min_size(rect.min, vec2(rect.width(), HEADER))
+                    Rect::from_min_size(rect.min + vec2(SQUARE_ZONE, 0.0), vec2(rect.width() - SQUARE_ZONE, HEADER))
                 }
             };
 
             let grab = ui.interact(handle, id.with("grab"), Sense::click_and_drag());
             grab.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} handle", panel.view.name())));
-            if self.long_press(ui, &grab, Target::Panel(index)) || grab.secondary_clicked() {
+            let pool = panel.view.pool();
+            if pool.is_some() && (self.long_press(ui, &grab, Target::Panel(index)) || grab.secondary_clicked()) {
                 self.menu = Some(Menu { target: Target::Panel(index), anchor: handle });
                 self.drag = None;
+            }
+            if grab.clicked()
+                && let Some(kind) = pool
+            {
+                if self.long_pressed {
+                    self.long_pressed = false;
+                } else {
+                    self.colour_picker = Some(kind);
+                }
             }
             if grab.drag_started()
                 && self.menu.is_none()
@@ -785,7 +801,22 @@ impl Console {
         painter.rect(rect, 6.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
         painter.rect_filled(header, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, PANEL2);
-        painter.text(header.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, view.name().to_uppercase(), FontId::monospace(11.0), DIM);
+        painter.text(header.left_center() + vec2(SQUARE_ZONE, 0.0), Align2::LEFT_CENTER, view.name().to_uppercase(), FontId::monospace(11.0), DIM);
+        let square = Rect::from_center_size(header.left_center() + vec2(15.0, 0.0), vec2(18.0, 18.0));
+        let options = ui.interact(square.expand(5.0), id.with("options"), Sense::click());
+        options.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} options", view.name())));
+        ui.painter().rect_filled(square, 3.0, if options.hovered() || options.is_pointer_button_down_on() { ACCENT } else { ACCENT.gamma_multiply(0.85) });
+        if self.long_press(ui, &options, Target::Panel(index)) || options.secondary_clicked() {
+            self.menu = Some(Menu { target: Target::Panel(index), anchor: square });
+        }
+        if options.clicked() {
+            if self.long_pressed {
+                self.long_pressed = false;
+            } else {
+                self.window_options(index, view, square);
+            }
+        }
+        let painter = ui.painter();
         let info = match view {
             View::Fixtures | View::Programmer => format!("{} selected", self.show.selection.len()),
             View::Stage if self.show.blind.is_some() => "BLIND · live stays".into(),
@@ -797,6 +828,7 @@ impl Console {
         ui.scope_builder(UiBuilder::new().id_salt(id).max_rect(content), |ui| {
             ui.set_clip_rect(content);
             match view {
+                View::Clock => self.clock(ui, panel.option),
                 View::Stage => self.stage(ui),
                 View::Stage3d => self.stage3d(ui),
                 View::Programmer => self.programmer(ui),
@@ -822,37 +854,39 @@ impl Console {
                     ui.label(RichText::new(format!("cell {},{}", x + 1, y + 1)).monospace().color(DIM));
                 });
             });
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    for (index, category) in categories.iter().enumerate() {
-                        let text = RichText::new(category.name).size(14.0);
-                        let button = egui::Button::selectable(index == picker.category, text).min_size(vec2(150.0, 48.0));
-                        let response = ui.add(button);
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Category {}", category.name)));
-                        if response.clicked() {
-                            picker.category = index;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (index, category) in categories.iter().enumerate() {
+                    let selected = index == picker.category;
+                    let (rect, response) = ui.allocate_exact_size(vec2(124.0, 44.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Category {}", category.name)));
+                    let fill = if selected { PANEL3 } else { PANEL };
+                    ui.painter().rect(rect, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill, Stroke::new(1.0, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+                    if selected {
+                        ui.painter().rect_filled(Rect::from_min_size(rect.left_top() + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 3.0)), 2.0, ACCENT);
+                    }
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, category.name, FontId::proportional(15.0), if selected { ACCENT } else { TEXT });
+                    if response.clicked() {
+                        picker.category = index;
+                    }
+                }
+            });
+            let frame = egui::Frame::new().fill(PANEL3).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::same(10));
+            frame.show(ui, |ui| {
+                ui.set_min_size(vec2(500.0, 230.0));
+                if categories[picker.category].views.is_empty() {
+                    ui.label(RichText::new("Nothing here yet").color(DIM));
+                }
+                egui::Grid::new("views").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+                    for (i, &view) in categories[picker.category].views.iter().enumerate() {
+                        let button = egui::Button::new(RichText::new(view.name()).color(TEXT).strong()).fill(PANEL2).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.7))).min_size(vec2(112.0, 56.0));
+                        if ui.add(button).clicked() {
+                            chosen = Some(view);
+                        }
+                        if i % 4 == 3 {
+                            ui.end_row();
                         }
                     }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    if categories[picker.category].views.is_empty() {
-                        ui.label(RichText::new("Nothing here yet").color(DIM));
-                    }
-                    egui::Grid::new("views").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
-                        for (i, &view) in categories[picker.category].views.iter().enumerate() {
-                            let ink = if view.pool().is_some() { Color32::BLACK } else { TEXT };
-                            let button = egui::Button::new(RichText::new(view.name()).color(ink).strong()).fill(view_colour(view)).min_size(vec2(108.0, 64.0));
-                            if ui.add(button).clicked() {
-                                chosen = Some(view);
-                            }
-                            if i % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
                 });
             });
         });
@@ -907,15 +941,6 @@ impl Console {
     }
 }
 
-fn view_colour(view: View) -> Color32 {
-    match view {
-        _ if view.pool().is_some() => pools::pool_tint(view.pool().unwrap()),
-        View::Stage | View::Stage3d => Color32::from_rgb(70, 90, 120),
-        View::Programmer => Color32::from_rgb(150, 110, 30),
-        View::CueSheet | View::SequenceSheet | View::EffectSheet => GREEN.gamma_multiply(0.7),
-        _ => Color32::from_gray(150),
-    }
-}
 
 fn max_scroll(w: u8, h: u8) -> u16 {
     let visible = w as u32 * h as u32;
@@ -993,6 +1018,10 @@ impl eframe::App for Console {
         self.effect_switch_dialog(&ctx);
         self.style_dialog(&ctx);
         self.stage_setup_dialog(&ctx);
+        self.pool_colour_dialog(&ctx);
+        if self.screens[self.current].panels.iter().any(|p| p.view == View::Clock) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
         self.store_choice_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
@@ -1672,6 +1701,50 @@ mod screen_tests {
     }
 
     #[test]
+    fn pool_colours_window_squares_and_clock() {
+        let mut harness = harness();
+        layout(&mut harness);
+        tap(&mut harness, "Dimmer handle");
+        assert_eq!(harness.state().colour_picker, Some(PoolKind::Preset(Attribute::Dimmer)), "tapping a pool header opens its colour");
+        save(&mut harness, "43-pool-colour");
+        tap(&mut harness, "Swatch 2");
+        assert_eq!(harness.state().show.pool_colours["Dimmer"], [255, 64, 64]);
+        tap(&mut harness, "Close");
+        harness.state_mut().show.pool_colours.insert("Dimmer".into(), [64, 110, 255]);
+        harness.run();
+        save(&mut harness, "44-pool-coloured");
+
+        tap(&mut harness, "Fixture sheet options");
+        assert_eq!(harness.state().menu.as_ref().map(|m| m.target), Some(Target::Sheet(2)), "a tap on the square opens the window options");
+        tap(&mut harness, "Spots");
+        assert_eq!(harness.state().screens[0].panels[2].option, 1);
+
+        tap(&mut harness, "Screen 2");
+        open(&mut harness, (0, 0), "System", "System time");
+        save(&mut harness, "45-clock");
+        tap(&mut harness, "System time options");
+        tap(&mut harness, "HH:MM:SS.MS");
+        assert_eq!(harness.state().screens[1].panels[0].option, 2);
+        assert_eq!(crate::show::Show::demo().fixture(1).unwrap().shutter, 0.0);
+    }
+
+    #[test]
+    fn strobe_is_its_own_attribute() {
+        let mut show = crate::show::Show::demo();
+        show.select(&[1]);
+        show.set_dimmer(1.0);
+        show.set_channel(Channel::Shutter, 0.7);
+        for time in [0.0, 0.03, 0.07, 0.11] {
+            let look = show.live(time);
+            assert_eq!(look[0].dimmer, 1.0, "strobe does not touch the dimmer");
+            assert_eq!(show.dmx(&look)[&1][8], 179, "it has its own DMX channel");
+        }
+        assert_eq!(Channel::Shutter.name(), "StrobeIntensity");
+        assert_eq!(Channel::Shutter.group(), Attribute::Dimmer);
+        assert!(!Channel::Shutter.applies(crate::show::Kind::Blinder), "only fixtures with a strobe show it");
+    }
+
+    #[test]
     fn sizes_stay_put() {
         let mut harness = harness();
         let screen = harness.get_by_label("Screen 1").rect();
@@ -1907,7 +1980,7 @@ mod screen_tests {
         let pos = cell(&harness, 0, 0);
         click(&mut harness, pos);
         tap(&mut harness, "Category System");
-        assert!(harness.query_by_label("Nothing here yet").is_some());
+        assert!(harness.query_by_label("System time").is_some());
         tap(&mut harness, "Cancel");
 
         open(&mut harness, (0, 0), "Sheets", "Preset sheet");
@@ -2126,7 +2199,7 @@ mod screen_tests {
     fn panels_open_a_menu_on_long_press() {
         let mut harness = harness();
         layout(&mut harness);
-        let pos = harness.get_by_label("Fixture sheet handle").rect().center();
+        let pos = harness.get_by_label("Fixture sheet options").rect().center();
         harness.hover_at(pos);
         harness.run();
         harness.drag_at(pos);

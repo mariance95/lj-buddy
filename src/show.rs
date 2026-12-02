@@ -310,6 +310,8 @@ pub struct Show {
     pub styles: BTreeMap<String, Drawing>,
     #[serde(default)]
     pub pool_groups: BTreeMap<u32, PoolGroup>,
+    #[serde(default)]
+    pub pool_colours: BTreeMap<String, [u8; 3]>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -554,6 +556,7 @@ impl Show {
             sequences: BTreeMap::new(),
             styles: BTreeMap::new(),
             pool_groups,
+            pool_colours: BTreeMap::new(),
             programmer: BTreeMap::new(),
             highlight: false,
             blind: None,
@@ -1146,12 +1149,6 @@ impl Show {
                     look.tilt = look.tilt.clamp(0.0, 1.0);
                     look.zoom = look.zoom.clamp(0.0, 1.0);
                 }
-            }
-        }
-        for look in looks.iter_mut().filter(|l| l.shutter > 0.02) {
-            let rate = 1.0 + look.shutter as f64 * 14.0;
-            if (now * rate).fract() > 0.5 {
-                look.dimmer = 0.0;
             }
         }
         for (fixtures, level) in masters {

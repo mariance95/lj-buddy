@@ -59,10 +59,18 @@ impl Console {
         self.pages.get(&page).and_then(|p| p.executors.get(&index)).cloned().unwrap_or_else(|| if self.exec_is_fader(index) { Executor::fader() } else { Executor::button() })
     }
 
+    fn default_executor(&self, fader: bool) -> Executor {
+        let saved = if fader { &self.show.exec_defaults.fader } else { &self.show.exec_defaults.button };
+        let mut executor = saved.clone().unwrap_or_else(|| if fader { Executor::fader() } else { Executor::button() });
+        executor.assignment = Assignment::Empty;
+        executor
+    }
+
     pub(super) fn executor_mut(&mut self, page: u16, index: u32) -> &mut Executor {
         let fader = self.exec_is_fader(index);
+        let default = self.default_executor(fader);
         let page = self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page));
-        page.executors.entry(index).or_insert_with(|| if fader { Executor::fader() } else { Executor::button() })
+        page.executors.entry(index).or_insert(default)
     }
 
     pub(super) fn exec_state(&self, page: u16, index: u32) -> ExecState {
@@ -366,6 +374,10 @@ impl Console {
                     }
                     _ => {
                         let effects = self.programmer_effects();
+                        if self.executor(page, index).assignment == Assignment::Empty {
+                            let default = self.default_executor(self.exec_is_fader(index));
+                            *self.executor_mut(page, index) = default;
+                        }
                         let id = self.show.new_sequence(None);
                         let sequence = self.show.sequences.get_mut(&id).unwrap();
                         sequence.add_cue(values);
@@ -414,6 +426,20 @@ impl Console {
                 self.line.clear();
                 self.checkpoint();
                 self.open_exec_editor(page, index, None);
+            }
+            Function::On => {
+                let now = self.now;
+                if !self.exec_state(page, index).active {
+                    self.exec_action(page, index, crate::playback::Action::GoPlus, now);
+                }
+                self.message = Ok(format!("{label} on"));
+            }
+            Function::Off => {
+                if let Some(state) = self.playback.get_mut(&(page, index)) {
+                    state.active = false;
+                    state.hold = None;
+                }
+                self.message = Ok(format!("{label} off"));
             }
             Function::Copy | Function::Move => {
                 let moving = function == Function::Move;
@@ -570,6 +596,24 @@ impl Console {
                     if executor.assignment != Assignment::Empty && big_button(ui, "Clear assignment", vec2(170.0, 44.0)).clicked() {
                         executor.assignment = Assignment::Empty;
                     }
+                    if matches!(editor.tab, ExecTab::Actions | ExecTab::Priority) {
+                        if big_button(ui, "Load default", vec2(130.0, 44.0)).clicked() {
+                            let default = self.default_executor(fader);
+                            executor.actions = default.actions;
+                            executor.mode = default.mode;
+                            executor.priority = default.priority;
+                            self.message = Ok("Default options loaded".into());
+                        }
+                        if big_button(ui, "Save default", vec2(130.0, 44.0)).clicked() {
+                            let template = Executor { assignment: Assignment::Empty, ..executor.clone() };
+                            if fader {
+                                self.show.exec_defaults.fader = Some(template);
+                            } else {
+                                self.show.exec_defaults.button = Some(template);
+                            }
+                            self.message = Ok(format!("These options are the default for new {} executors", if fader { "fader" } else { "button" }));
+                        }
+                    }
                 });
             });
             ui.horizontal(|ui| {
@@ -581,7 +625,9 @@ impl Console {
                     }
                 }
             });
+            ui.add_space(4.0);
             ui.separator();
+            ui.add_space(6.0);
             match editor.tab {
                 ExecTab::Actions => exec_actions(ui, &mut executor, fader),
                 ExecTab::Priority => {

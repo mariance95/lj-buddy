@@ -17,6 +17,8 @@ pub(super) enum Function {
     Edit,
     Style,
     DeleteStyle,
+    On,
+    Off,
 }
 
 impl Function {
@@ -31,6 +33,8 @@ impl Function {
             Function::Edit => "Edit",
             Function::Style => "Style",
             Function::DeleteStyle => "Delete Style",
+            Function::On => "On",
+            Function::Off => "Off",
         }
     }
 
@@ -45,11 +49,13 @@ impl Function {
             Function::Edit => "Edit: tap an executor to edit it, or type Exec 1.1 Enter",
             Function::Style => "Style: tap a pool item to draw its picture",
             Function::DeleteStyle => "Delete Style: tap a pool item to remove its picture",
+            Function::On => "On: tap an effect or an executor",
+            Function::Off => "Off: tap an effect or an executor",
         }
     }
 }
 
-const EDITING: [&str; 3] = ["Delete", "Move", "Copy"];
+const EDITING: [&str; 5] = ["Delete", "Move", "Copy", "On", "Off"];
 const OBJECTS: [&str; 5] = ["Group", "Fixture", "Attribute", "Preset", "Effect"];
 const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit"], &["Highlight"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
 const ROWS: usize = 5;
@@ -69,7 +75,7 @@ impl Console {
     pub(super) fn run(&mut self) {
         let mut input = std::mem::take(&mut self.line);
         if let Some(function) = self.function
-            && matches!(function, Function::Delete | Function::Copy | Function::Move | Function::Label | Function::Style | Function::Assign | Function::Edit)
+            && matches!(function, Function::Delete | Function::Copy | Function::Move | Function::Label | Function::Style | Function::Assign | Function::Edit | Function::On | Function::Off)
             && !input.trim().to_ascii_lowercase().starts_with(&function.name().to_ascii_lowercase())
             && !input.trim().is_empty()
         {
@@ -261,6 +267,8 @@ impl Console {
             }
             "Move" => self.arm(Function::Move),
             "Copy" => self.arm(Function::Copy),
+            "On" => self.arm(Function::On),
+            "Off" => self.arm(Function::Off),
             "Delete" => self.arm(Function::Delete),
             "Label" => self.arm(Function::Label),
             "Style" if self.function == Some(Function::Delete) => self.arm(Function::DeleteStyle),
@@ -324,16 +332,15 @@ impl Console {
             };
             ui.add_sized([width, KEY_HEIGHT], egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill)).clicked()
         };
-        let third = ((full - 2.0 * GAP) / 3.0).max(20.0);
+        let fifth = ((full - 4.0 * GAP) / 5.0).max(20.0);
         ui.horizontal(|ui| {
             for key in EDITING {
-                if key_button(self, ui, key, third) {
+                if key_button(self, ui, key, fifth) {
                     pressed = Some(key);
                 }
             }
         });
         ui.add_space(6.0);
-        let fifth = ((full - 4.0 * GAP) / 5.0).max(20.0);
         ui.horizontal(|ui| {
             for key in OBJECTS {
                 if key_button(self, ui, key, fifth) {

@@ -512,7 +512,7 @@ impl Console {
         let Some(effect) = self.show.effect(id) else { return };
         let name = effect.name.clone();
         if effect.running() {
-            self.message = self.show.toggle_effect(id, now);
+            self.message = Ok(format!("{name} is running: use Off to stop it"));
             return;
         }
         let targets = if effect.scope == crate::effects::Scope::Selective {
@@ -548,6 +548,21 @@ impl Console {
             self.checkpoint();
         }
         let done = match (function, kind) {
+            (Function::On | Function::Off, PoolKind::Effects) if exists => {
+                let id = number as u32;
+                let now = self.now;
+                if function == Function::Off {
+                    self.show.stop_effect(id, now);
+                    self.message = Ok(format!("{name} off"));
+                } else if !self.show.effect(id).is_some_and(|e| e.running()) {
+                    self.effect_tap(id, now);
+                }
+                true
+            }
+            (Function::On | Function::Off, _) => {
+                self.message = Err(format!("{} works on effects and executors", function.name()));
+                false
+            }
             (Function::Style, _) if exists => {
                 self.style_editor = Some((kind, number));
                 true

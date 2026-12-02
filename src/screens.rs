@@ -192,6 +192,8 @@ pub struct Panel {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Screen {
     pub panels: Vec<Panel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Grid>,
 }
 
 pub const SCREENS_PER_PAGE: usize = 9;

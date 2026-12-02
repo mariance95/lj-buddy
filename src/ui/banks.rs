@@ -280,7 +280,7 @@ impl Console {
                 self.exec_release(page, index);
             }
         }
-        if response.secondary_clicked() || (!action.held() && self.long_press(ui, &response, Target::Exec(index, slot))) {
+        if response.secondary_clicked() {
             self.open_exec_editor(page, index, None);
         }
         if response.clicked() {

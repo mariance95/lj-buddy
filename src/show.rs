@@ -409,6 +409,8 @@ pub struct Show {
     pub devices: crate::screens::DeviceGrids,
     #[serde(default)]
     pub types: Vec<crate::library::FixtureType>,
+    #[serde(default)]
+    pub exec_defaults: ExecDefaults,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -419,6 +421,12 @@ pub struct Show {
     pub fresh: bool,
     #[serde(skip)]
     pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ExecDefaults {
+    pub fader: Option<crate::playback::Executor>,
+    pub button: Option<crate::playback::Executor>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -760,6 +768,7 @@ impl Show {
             pool_colours: BTreeMap::new(),
             devices: Default::default(),
             types: Vec::new(),
+            exec_defaults: ExecDefaults::default(),
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,
@@ -1381,17 +1390,6 @@ impl Show {
             if effect.finished(now) {
                 effect.run = None;
             }
-        }
-    }
-
-    pub fn toggle_effect(&mut self, id: u32, now: f64) -> Result<String, String> {
-        let effect = self.effect(id).ok_or("Unknown effect")?;
-        let name = effect.name.clone();
-        if effect.running() {
-            self.stop_effect(id, now);
-            Ok(format!("{name} stopped"))
-        } else {
-            self.start_effect(id, now).map(|count| format!("{name} running on {count} fixtures"))
         }
     }
 

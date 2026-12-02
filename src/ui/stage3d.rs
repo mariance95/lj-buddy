@@ -403,18 +403,6 @@ impl Console {
                 }
             }
         }
-        for (_, y) in crate::show::TRUSSES {
-            let z = (y - 0.5) * 10.0;
-            for offset in [[0.0, 0.12], [0.0, -0.12]] {
-                if let (Some(a), Some(b)) = (camera.project([-7.0, 6.35 + offset[1], z - 0.12]), camera.project([7.0, 6.35 + offset[1], z - 0.12])) {
-                    painter.line_segment([a, b], Stroke::new(2.0, Color32::from_gray(100)));
-                }
-                if let (Some(a), Some(b)) = (camera.project([-7.0, 6.35 + offset[1], z + 0.12]), camera.project([7.0, 6.35 + offset[1], z + 0.12])) {
-                    painter.line_segment([a, b], Stroke::new(2.0, Color32::from_gray(80)));
-                }
-            }
-        }
-
         let now = ui.input(|i| i.time);
         let mut looks = self.live(now);
         looks.sort_by(|a, b| camera.depth(fixture_position(b)).total_cmp(&camera.depth(fixture_position(a))));

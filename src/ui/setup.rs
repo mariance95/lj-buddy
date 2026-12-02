@@ -13,7 +13,6 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum SetupTab {
     General,
-    Screens,
     Fixtures,
     Output,
     Backups,
@@ -21,12 +20,11 @@ pub(super) enum SetupTab {
 }
 
 impl SetupTab {
-    const ALL: [SetupTab; 6] = [SetupTab::General, SetupTab::Screens, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups, SetupTab::Webserver];
+    const ALL: [SetupTab; 5] = [SetupTab::General, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups, SetupTab::Webserver];
 
     fn name(self) -> &'static str {
         match self {
             SetupTab::General => "General",
-            SetupTab::Screens => "Screens",
             SetupTab::Fixtures => "Fixtures",
             SetupTab::Output => "Output",
             SetupTab::Backups => "Backups",
@@ -224,7 +222,6 @@ impl Console {
                 ui.separator();
                 ui.vertical(|ui| match self.setup_tab {
                     SetupTab::General => self.setup_general(ui),
-                    SetupTab::Screens => self.setup_screens(ui),
                     SetupTab::Fixtures => self.setup_fixtures(ui),
                     SetupTab::Output => self.setup_output(ui),
                     SetupTab::Backups => self.setup_backups(ui),
@@ -252,21 +249,48 @@ impl Console {
         ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM));
     }
 
-    fn setup_screens(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Screen grid").size(20.0).strong());
-        ui.label(RichText::new("Rows x columns. Windows keep their place and scale to the new grid.").color(DIM));
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            for grid in Grid::OPTIONS {
-                self.grid_option(ui, grid);
-            }
+    pub(super) fn screen_options_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.screen_options else { return };
+        let current = self.screens.get(index).and_then(|s| s.grid).unwrap_or(self.device_grid());
+        let mut chosen = None;
+        let mut close = false;
+        let modal = egui::Modal::new(Id::unique("screen-options")).show(ctx, |ui| {
+            ui.set_width(700.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Screen {}.{} options", self.page, index + 1)).size(18.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = super::close_x(ui));
+            });
+            ui.separator();
+            ui.label(RichText::new("GRID · rows x columns. Windows keep their place and scale to the new grid.").monospace().color(DIM));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for grid in self.device.grid_options() {
+                    if self.grid_option(ui, grid, grid == current) {
+                        chosen = Some(grid);
+                    }
+                }
+            });
         });
+        if let Some(grid) = chosen
+            && grid != current
+        {
+            self.checkpoint();
+            if let Some(screen) = self.screens.get_mut(index) {
+                screen.rescale(current, grid);
+                screen.grid = Some(grid);
+            }
+            self.drag = None;
+            self.pool_drag = None;
+            self.message = Ok(format!("Screen {}.{} grid is now {}", self.page, index + 1, grid.label()));
+        }
+        if close || modal.should_close() {
+            self.screen_options = None;
+        }
     }
 
-    fn grid_option(&mut self, ui: &mut Ui, grid: Grid) {
+    fn grid_option(&mut self, ui: &mut Ui, grid: Grid, selected: bool) -> bool {
         let (rect, response) = ui.allocate_exact_size(vec2(210.0, 170.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, grid.label()));
-        let selected = grid == self.grid();
         let painter = ui.painter();
         let border = if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, if response.hovered() { DIM } else { LINE }) };
         painter.rect(rect, 8.0, if selected { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
@@ -283,14 +307,13 @@ impl Console {
         painter.text(rect.left_bottom() + vec2(14.0, -14.0), Align2::LEFT_BOTTOM, grid.label(), FontId::monospace(22.0), ink);
         let cells = format!("{} cells", grid.rows as u16 * grid.columns as u16);
         painter.text(rect.right_bottom() + vec2(-14.0, -16.0), Align2::RIGHT_BOTTOM, cells, FontId::monospace(11.0), DIM);
-        if response.clicked() && !selected {
-            self.set_grid(grid);
-        }
+        response.clicked() && !selected
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn set_grid(&mut self, grid: Grid) {
-        let old = self.grid();
-        for screen in &mut self.screens {
+        let old = self.device_grid();
+        for screen in self.screens.iter_mut().filter(|s| s.grid.is_none()) {
             screen.rescale(old, grid);
         }
         let (device, current) = (self.device, self.page);

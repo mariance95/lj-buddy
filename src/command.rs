@@ -42,6 +42,7 @@ pub enum Action {
     Store(Objects),
     Assign(Objects, Option<u16>, u32),
     Run(Objects),
+    Switch(bool, Option<Objects>, Option<(Option<u16>, u32)>),
     Attribute { feature: u8, index: u8, values: Vec<f32> },
 }
 
@@ -96,6 +97,8 @@ enum Word<'a> {
     Label,
     Style,
     Assign,
+    On,
+    Off,
     Effect,
     Attribute,
     Thru,
@@ -124,6 +127,8 @@ fn word(text: &str) -> Word<'_> {
         "label" => Word::Label,
         "style" => Word::Style,
         "assign" => Word::Assign,
+        "on" => Word::On,
+        "off" => Word::Off,
         "fx" | "effect" | "effects" => Word::Effect,
         "att" | "attribute" | "attr" => Word::Attribute,
         "thru" | "t" => Word::Thru,
@@ -360,6 +365,8 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::Label => "Label",
         Word::Style => "Style",
         Word::Assign => "Assign",
+        Word::On => "On",
+        Word::Off => "Off",
         Word::Effect => "Fx",
         Word::Attribute => "Att",
         Word::Thru => "Thru",
@@ -462,6 +469,21 @@ fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Act
         Some(Word::Edit) if target(parser, 1) => {
             parser.next();
             Action::Edit(parser.objects()?)
+        }
+        Some(Word::On | Word::Off) => {
+            let on = verb == Some(Word::On);
+            parser.next();
+            if parser.peek() == Some(Word::Exec) {
+                parser.next();
+                let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Exec".into())) };
+                let (a, b) = split_number(text)?;
+                match b {
+                    Some(exec) => Action::Switch(on, None, Some((Some(a as u16), exec))),
+                    None => Action::Switch(on, None, Some((None, a))),
+                }
+            } else {
+                Action::Switch(on, Some(parser.objects()?), None)
+            }
         }
         Some(Word::Effect) => Action::Run(parser.objects()?),
         _ => return Ok(None),

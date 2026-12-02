@@ -390,6 +390,35 @@ impl Console {
                 }
                 reference => Err(format!("{} is empty", reference.label())),
             },
+            Action::Switch(on, objects, exec) => {
+                let now = self.now;
+                if let Some((page, index)) = exec {
+                    let current = self.page;
+                    if let Some(page) = page {
+                        self.page = page;
+                    }
+                    self.function = Some(if on { Function::On } else { Function::Off });
+                    self.exec_function(index);
+                    self.page = current;
+                    self.function = None;
+                    return self.message.clone();
+                }
+                let found = objects.map(|o| self.existing(o)).unwrap_or_default();
+                let effects: Vec<u32> = found.iter().filter_map(|r| if let Ref::Effect(id) = r { Some(*id) } else { None }).collect();
+                if effects.is_empty() {
+                    return Err("On and Off work on effects and executors".into());
+                }
+                for id in &effects {
+                    if on {
+                        if !self.show.effect(*id).is_some_and(|e| e.running()) {
+                            let _ = self.show.start_effect(*id, now);
+                        }
+                    } else {
+                        self.show.stop_effect(*id, now);
+                    }
+                }
+                Ok(format!("{} effects {}", effects.len(), if on { "on" } else { "off" }))
+            }
             Action::EditEffect { effect, layer, params } => {
                 self.checkpoint();
                 self.edit_effect(effect, layer, &params)

@@ -250,6 +250,7 @@ pub struct Console {
     armed_line: bool,
     controls_anchor: Option<Rect>,
     editor_bottom: f32,
+    screen_options: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -294,7 +295,7 @@ impl Console {
             programmer_open: false,
             settings,
             setup_open: false,
-            setup_tab: SetupTab::Screens,
+            setup_tab: SetupTab::General,
             setup_group: None,
             entry: None,
             adding: None,
@@ -398,10 +399,15 @@ impl Console {
             armed_line: false,
             controls_anchor: None,
             editor_bottom: 0.0,
+            screen_options: None,
         }
     }
 
     fn grid(&self) -> Grid {
+        self.screens.get(self.current).and_then(|s| s.grid).unwrap_or(self.device_grid())
+    }
+
+    fn device_grid(&self) -> Grid {
         match self.device {
             screens::Device::Console => self.settings.grid,
             screens::Device::Tablet => self.show.devices.tablet,
@@ -411,7 +417,7 @@ impl Console {
 
     fn device_screens(&mut self) -> Vec<Screen> {
         let device = self.device;
-        let grid = self.grid();
+        let grid = self.device_grid();
         let console = self.settings.grid;
         let page = self.pages.entry(self.page).or_insert_with(|| Page::new(self.page));
         if page.screens_for(device).is_empty() {
@@ -509,6 +515,7 @@ impl Console {
                 self.screens[screen].panels.clear();
                 self.message = Ok(format!("Screen {} cleared", screen + 1));
             }
+            "Options" => self.screen_options = Some(screen),
             _ => {}
         }
         self.drag = None;
@@ -625,7 +632,7 @@ impl Console {
 
         let preview = Rect::from_center_size(rect.center() + vec2(0.0, 7.0), vec2(SCREEN_BUTTON - 10.0, (SCREEN_BUTTON - 10.0) / 2.0));
         painter.rect_filled(preview, 2.0, BG);
-        let grid = self.grid();
+        let grid = self.screens[index].grid.unwrap_or(self.device_grid());
         let cell = vec2(preview.width() / grid.columns as f32, preview.height() / grid.rows as f32);
         for panel in &self.screens[index].panels {
             let a = panel.area;
@@ -640,7 +647,7 @@ impl Console {
         let (target, anchor) = (menu.target, menu.anchor);
         let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         let (title, actions): (String, Vec<String>) = match target {
-            Target::Screen(screen) => (format!("Screen {}", screen + 1), words(&["Copy", "Paste", "Move", "Clear"])),
+            Target::Screen(screen) => (format!("Screen {}", screen + 1), words(&["Options", "Copy", "Paste", "Move", "Clear"])),
             Target::Panel(panel) | Target::Sheet(panel) => match self.screens[self.current].panels.get(panel) {
                 Some(p) if matches!(target, Target::Panel(_)) => (p.view.name().to_string(), words(&["Remove"])),
                 Some(p) => (p.view.name().to_string(), self.sheet_options(p.view)),
@@ -1274,6 +1281,7 @@ impl eframe::App for Console {
         self.stage_setup_dialog(&ctx);
         self.pool_colour_dialog(&ctx);
         self.window_options_dialog(&ctx);
+        self.screen_options_dialog(&ctx);
         if self.screens[self.current].panels.iter().any(|p| p.view == View::Clock) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
@@ -1842,7 +1850,10 @@ mod screen_tests {
         tap(&mut harness, "Effect 3");
         assert_eq!(harness.state().show.effect(3).unwrap().run.as_ref().unwrap().fixtures, (1..=8).collect::<Vec<_>>());
         save(&mut harness, "23-effect-running");
+        harness.run_steps(3);
         tap(&mut harness, "Effect 3");
+        assert!(harness.state().show.effect(3).unwrap().running(), "tapping a running effect keeps it running");
+        type_line(&mut harness, "Off Fx 3");
         assert!(!harness.state().show.running());
 
         harness.state_mut().show.select(&[21, 22]);
@@ -2532,18 +2543,22 @@ mod screen_tests {
     fn setup_changes_the_grid() {
         let mut harness = harness();
         layout(&mut harness);
-        tap(&mut harness, "Setup");
-        assert!(harness.state().setup_open);
-        save(&mut harness, "09-setup-grid");
+        right_click(&mut harness, "Screen 1");
+        tap(&mut harness, "Options");
+        assert_eq!(harness.state().screen_options, Some(0));
+        save(&mut harness, "09-screen-options");
         tap(&mut harness, "18x22");
         assert_eq!(harness.state().grid(), Grid::new(18, 22));
         assert_eq!(harness.state().screens[0].panels[2].area, Area { x: 11, y: 0, w: 11, h: 9 });
-        tap(&mut harness, "Screen 1");
-        assert!(!harness.state().setup_open);
+        tap(&mut harness, "Close");
         save(&mut harness, "10-grid-18x22");
-        tap(&mut harness, "Setup");
-        tap(&mut harness, "8x12");
+        tap(&mut harness, "Screen 2");
+        assert_eq!(harness.state().grid(), harness.state().settings.grid, "other screens keep their grid");
         tap(&mut harness, "Screen 1");
+        right_click(&mut harness, "Screen 1");
+        tap(&mut harness, "Options");
+        tap(&mut harness, "8x12");
+        tap(&mut harness, "Close");
         save(&mut harness, "11-grid-8x12");
         assert_eq!(harness.state().screens[0].panels.len(), 6);
     }
@@ -2764,9 +2779,11 @@ mod screen_tests {
         tap(&mut harness, "Effect 1");
         assert!(harness.state().show.effect(1).unwrap().running());
         save(&mut harness, "effect-running-badge");
-        harness.run_steps(3);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Off");
         tap(&mut harness, "Effect 1");
-        assert!(!harness.state().show.effect(1).unwrap().running());
+        assert!(!harness.state().show.effect(1).unwrap().running(), "Off stops it");
+        tap(&mut harness, "Command");
         harness.state_mut().show.select(&[5]);
         harness.run_steps(3);
         tap(&mut harness, "Effect 1");
@@ -3109,5 +3126,30 @@ mod screen_tests {
         click(&mut harness, picker_at);
         tap(&mut harness, "Category System");
         save(&mut harness, "picker-system");
+    }
+
+    #[test]
+    fn executor_defaults_and_on_off() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        tap(&mut harness, "Fader screen 1");
+        right_click(&mut harness, "Exec 1.2 header");
+        tap(&mut harness, "Tab Priority");
+        tap(&mut harness, "OTP");
+        tap(&mut harness, "Save default");
+        save(&mut harness, "exec-defaults");
+        tap(&mut harness, "Close");
+        assert_eq!(harness.state().show.exec_defaults.fader.as_ref().map(|e| e.priority), Some(crate::playback::Priority::Otp));
+        harness.state_mut().show.select(&[1]);
+        harness.state_mut().show.set_dimmer(1.0);
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Store");
+        tap(&mut harness, "Fader 1.4 key 1");
+        assert_eq!(harness.state().executor(1, 4).priority, crate::playback::Priority::Otp, "new executors take the saved default");
+        tap(&mut harness, "On");
+        tap(&mut harness, "Fader 1.4 key 2");
+        assert!(harness.state().exec_state(1, 4).active);
+        type_line(&mut harness, "Off Exec 1.4");
+        assert!(!harness.state().exec_state(1, 4).active);
     }
 }

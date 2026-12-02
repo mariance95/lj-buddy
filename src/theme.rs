@@ -17,7 +17,7 @@ pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
-    visuals.window_stroke = Stroke::new(1.0, LINE);
+    visuals.window_stroke = Stroke::new(1.5, ACCENT);
     visuals.extreme_bg_color = BG;
     visuals.faint_bg_color = Color32::from_rgb(17, 17, 17);
     visuals.override_text_color = Some(TEXT);

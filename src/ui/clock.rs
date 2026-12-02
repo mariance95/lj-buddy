@@ -126,6 +126,9 @@ impl Console {
                         }
                     });
                 });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(6.0);
                 if options.is_empty() && panel.view != View::Stage3d {
                     ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM));
                 }

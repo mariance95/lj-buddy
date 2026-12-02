@@ -8,7 +8,10 @@ import (
 	"syscall"
 )
 
-func runUI(_ string, quit <-chan struct{}, _ func()) {
+func runUI(url string, quit <-chan struct{}, _ func(), noBrowser bool) {
+	if !noBrowser {
+		openBrowser(url)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	select {

@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use super::programmer::Function;
 use super::setup::{Entry, Field};
@@ -107,14 +107,13 @@ pub(super) struct Slot {
     swatch: Option<Color32>,
     lit: bool,
     links: Vec<u32>,
-    programmer: bool,
     applied: bool,
     badge: Option<(bool, usize)>,
 }
 
 impl Slot {
     fn plain(name: String, lit: bool) -> Self {
-        Self { name, swatch: None, lit, links: Vec::new(), programmer: false, applied: false, badge: None }
+        Self { name, swatch: None, lit, links: Vec::new(), applied: false, badge: None }
     }
 }
 
@@ -182,7 +181,6 @@ impl Console {
                 },
                 lit: false,
                 links: preset.fixtures.clone(),
-                programmer: self.show.preset_in_programmer(attribute, number),
                 applied: self.show.preset_count(attribute, number) > 0,
                 badge: Some((!preset.universal(), self.show.preset_count(attribute, number))),
             }),
@@ -251,11 +249,8 @@ impl Console {
                         } else {
                             Color32::from_gray(80)
                         };
-                        let bar = Rect::from_min_size(slot.min + vec2(4.0, 2.0), vec2(slot.width() - if content.programmer { 20.0 } else { 8.0 }, 3.0));
+                        let bar = Rect::from_min_size(slot.min + vec2(4.0, 2.0), vec2(slot.width() - 8.0, 3.0));
                         painter.rect_filled(bar, 1.0, status);
-                        if content.programmer {
-                            painter.rect_filled(Rect::from_min_size(pos2(bar.right() + 3.0, slot.top() + 1.0), vec2(9.0, 7.0)), 1.0, Color32::from_rgb(255, 72, 72));
-                        }
                     }
                     let dim = if orphan { 0.35 } else { 1.0 };
                     let style = pictures.then(|| self.show.styles.get(&style_key(kind, number))).flatten();
@@ -281,11 +276,7 @@ impl Console {
                                 painter.rect(swatch, 3.0, colour, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
                             }
                         }
-                        Some(colour) => {
-                            let dot = Rect::from_min_size(slot.right_top() + vec2(-14.0, 4.0), vec2(10.0, 10.0));
-                            painter.rect(dot, 5.0, colour, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
-                        }
-                        None => {}
+                        _ => {}
                     }
                     let name_size = if compact { 11.0 } else { 12.0 };
                     painter.text(slot.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, &content.name, FontId::proportional(name_size), TEXT.gamma_multiply(dim));
@@ -508,7 +499,7 @@ impl Console {
         }
     }
 
-    fn effect_tap(&mut self, id: u32, now: f64) {
+    pub(super) fn effect_tap(&mut self, id: u32, now: f64) {
         let Some(effect) = self.show.effect(id) else { return };
         let name = effect.name.clone();
         if effect.running() {

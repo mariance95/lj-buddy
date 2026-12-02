@@ -6,13 +6,43 @@ pub enum Level {
     Preset(u8, u16),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Command {
     pub selection: Option<Vec<u32>>,
     pub level: Option<Level>,
     pub page: Option<u16>,
     pub edit: Option<EditExec>,
     pub store: Option<StoreTarget>,
+    pub action: Option<Action>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Objects {
+    Presets { pool: Option<u8>, from: u16, to: Option<u16> },
+    Effects { from: u32, to: Option<u32>, layer: Option<u8> },
+    Groups { from: u32, to: Option<u32> },
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum Param {
+    Form(u32),
+    Range(String, f32, f32),
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum Action {
+    Delete(Objects),
+    Copy(Objects, Objects),
+    Move(Objects, Objects),
+    CopyStyle(Objects, Objects),
+    Label(Objects, Option<String>),
+    Style(Objects),
+    Edit(Objects),
+    EditEffect { effect: u32, layer: u8, params: Vec<Param> },
+    Store(Objects),
+    Assign(Objects, Option<u16>, u32),
+    Run(Objects),
+    Attribute { feature: u8, index: u8, values: Vec<f32> },
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -60,6 +90,14 @@ enum Word<'a> {
     Exec,
     Cue,
     Store,
+    Delete,
+    Copy,
+    Move,
+    Label,
+    Style,
+    Assign,
+    Effect,
+    Attribute,
     Thru,
     At,
     Full,
@@ -80,6 +118,14 @@ fn word(text: &str) -> Word<'_> {
         "exec" | "executor" => Word::Exec,
         "cue" => Word::Cue,
         "store" => Word::Store,
+        "delete" | "del" => Word::Delete,
+        "copy" => Word::Copy,
+        "move" => Word::Move,
+        "label" => Word::Label,
+        "style" => Word::Style,
+        "assign" => Word::Assign,
+        "fx" | "effect" | "effects" => Word::Effect,
+        "att" | "attribute" | "attr" => Word::Attribute,
         "thru" | "t" => Word::Thru,
         "at" | "@" => Word::At,
         "full" => Word::Full,
@@ -95,6 +141,23 @@ struct Parser<'a, 'g> {
     words: Vec<Word<'a>>,
     index: usize,
     groups: &'g dyn Fn(u32) -> Vec<u32>,
+    fixtures: &'g [u32],
+}
+
+fn split_number(text: &str) -> Result<(u32, Option<u32>), Error> {
+    let bad = || Error::Unexpected(text.into());
+    match text.split_once('.') {
+        Some((a, b)) => Ok((a.parse().map_err(|_| bad())?, Some(b.parse().map_err(|_| bad())?))),
+        None => Ok((text.parse().map_err(|_| bad())?, None)),
+    }
+}
+
+fn values(text: &str) -> Result<Vec<f32>, Error> {
+    let values: Vec<f32> = text.split('/').map(|v| v.parse::<f32>().map_err(|_| Error::Unexpected(text.into()))).collect::<Result<_, _>>()?;
+    if values.iter().any(|v| !(0.0..=100.0).contains(v)) {
+        return Err(Error::LevelOutOfRange);
+    }
+    Ok(values.into_iter().map(|v| v / 100.0).collect())
 }
 
 impl<'a> Parser<'a, '_> {
@@ -115,16 +178,100 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
+    fn open_number(&mut self) -> Option<&'a str> {
+        match self.peek() {
+            Some(Word::Number(text)) => {
+                self.next();
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    fn objects(&mut self) -> Result<Objects, Error> {
+        let kind = self.next();
+        let start = self.open_number();
+        let thru = self.peek() == Some(Word::Thru);
+        if thru {
+            self.next();
+        }
+        let end = if thru { self.open_number() } else { None };
+        if start.is_none() && !thru {
+            return Err(Error::ExpectedNumber(kind.map_or("", |k| match k {
+                Word::Preset => "Preset",
+                Word::Effect => "Fx",
+                _ => "Group",
+            }).into()));
+        }
+        match kind {
+            Some(Word::Preset) => {
+                let (pool, from) = match start {
+                    Some(text) => {
+                        let (pool, slot) = split_number(text)?;
+                        (Some(u8::try_from(pool).map_err(|_| Error::BadPreset)?), slot.unwrap_or(0) as u16)
+                    }
+                    None => (None, 0),
+                };
+                if !thru && from == 0 {
+                    return Err(Error::BadPreset);
+                }
+                let to = match end {
+                    Some(text) => Some(split_number(text)?.1.unwrap_or(split_number(text)?.0) as u16),
+                    None if thru => None,
+                    None => Some(from),
+                };
+                Ok(Objects::Presets { pool, from, to })
+            }
+            Some(Word::Effect) => {
+                let (from, layer) = match start {
+                    Some(text) => split_number(text)?,
+                    None => (0, None),
+                };
+                let to = match end {
+                    Some(text) => Some(split_number(text)?.0),
+                    None if thru => None,
+                    None => Some(from),
+                };
+                Ok(Objects::Effects { from, to, layer: layer.map(|l| l as u8) })
+            }
+            Some(Word::Group) => {
+                let from = match start {
+                    Some(text) => split_number(text)?.0,
+                    None => 0,
+                };
+                let to = match end {
+                    Some(text) => Some(split_number(text)?.0),
+                    None if thru => None,
+                    None => Some(from),
+                };
+                Ok(Objects::Groups { from, to })
+            }
+            Some(other) => Err(unexpected(other)),
+            None => Err(Error::Empty),
+        }
+    }
+
     fn range(&mut self) -> Result<Vec<u32>, Error> {
         let group = self.peek() == Some(Word::Group);
         if matches!(self.peek(), Some(Word::Group | Word::Fixture)) {
             self.next();
         }
+        if !group && self.peek() == Some(Word::Thru) {
+            self.next();
+            let end = self.open_number().map(|t| t.parse::<u32>().map_err(|_| Error::Unexpected(t.into()))).transpose()?;
+            return Ok(self.fixtures.iter().copied().filter(|id| end.is_none_or(|e| *id <= e)).collect());
+        }
         let start = self.id(if group { "Group" } else { "Fixture" })?;
         let numbers: Vec<u32> = if self.peek() == Some(Word::Thru) {
             self.next();
-            let end = self.id("Thru")?;
-            if start <= end { (start..=end).collect() } else { (end..=start).rev().collect() }
+            match self.open_number() {
+                Some(text) => {
+                    let end: u32 = text.parse().map_err(|_| Error::Unexpected(text.into()))?;
+                    if start <= end { (start..=end).collect() } else { (end..=start).rev().collect() }
+                }
+                None if group => return Err(Error::ExpectedNumber("Thru".into())),
+                None => self.fixtures.iter().copied().filter(|id| *id >= start).collect(),
+            }
         } else {
             vec![start]
         };
@@ -207,6 +354,14 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::Exec => "Exec",
         Word::Cue => "Cue",
         Word::Store => "Store",
+        Word::Delete => "Delete",
+        Word::Copy => "Copy",
+        Word::Move => "Move",
+        Word::Label => "Label",
+        Word::Style => "Style",
+        Word::Assign => "Assign",
+        Word::Effect => "Fx",
+        Word::Attribute => "Att",
         Word::Thru => "Thru",
         Word::At => "At",
         Word::Full => "Full",
@@ -217,8 +372,116 @@ fn unexpected(word: Word<'_>) -> Error {
     Error::Unexpected(text.into())
 }
 
+fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Action>, Error> {
+    let verb = parser.peek();
+    let target = |parser: &Parser<'_, '_>, at: usize| matches!(parser.words.get(at), Some(Word::Preset | Word::Effect | Word::Group));
+    let action = match verb {
+        Some(Word::Delete) if target(parser, 1) => {
+            parser.next();
+            Action::Delete(parser.objects()?)
+        }
+        Some(Word::Copy | Word::Move) if target(parser, 1) => {
+            parser.next();
+            let from = parser.objects()?;
+            if parser.next() != Some(Word::At) {
+                return Err(Error::ExpectedNumber("At".into()));
+            }
+            let to = parser.objects()?;
+            if verb == Some(Word::Copy) { Action::Copy(from, to) } else { Action::Move(from, to) }
+        }
+        Some(Word::Copy) if parser.words.get(1) == Some(&Word::Style) => {
+            parser.next();
+            parser.next();
+            let from = parser.objects()?;
+            if parser.next() != Some(Word::At) {
+                return Err(Error::ExpectedNumber("At".into()));
+            }
+            Action::CopyStyle(from, parser.objects()?)
+        }
+        Some(Word::Label) if target(parser, 1) => {
+            parser.next();
+            let objects = parser.objects()?;
+            let words: Vec<&str> = input.split_whitespace().skip(parser.index).collect();
+            parser.index = parser.words.len();
+            Action::Label(objects, (!words.is_empty()).then(|| words.join(" ")))
+        }
+        Some(Word::Style) if target(parser, 1) => {
+            parser.next();
+            Action::Style(parser.objects()?)
+        }
+        Some(Word::Store) if target(parser, 1) => {
+            parser.next();
+            Action::Store(parser.objects()?)
+        }
+        Some(Word::Assign) if target(parser, 1) => {
+            parser.next();
+            let objects = parser.objects()?;
+            if parser.next() != Some(Word::Exec) {
+                return Err(Error::ExpectedNumber("Exec".into()));
+            }
+            let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Exec".into())) };
+            let (a, b) = split_number(text)?;
+            match b {
+                Some(exec) => Action::Assign(objects, Some(a as u16), exec),
+                None => Action::Assign(objects, None, a),
+            }
+        }
+        Some(Word::Edit) if parser.words.get(1) == Some(&Word::Effect) => {
+            parser.next();
+            let Objects::Effects { from, layer, .. } = parser.objects()? else { return Err(Error::Empty) };
+            let mut params = Vec::new();
+            let tokens: Vec<&str> = input.split_whitespace().collect();
+            while parser.index < tokens.len() {
+                let token = tokens[parser.index];
+                parser.index += 1;
+                if token.eq_ignore_ascii_case("form") {
+                    let Some(next) = tokens.get(parser.index) else { return Err(Error::ExpectedNumber("Form".into())) };
+                    parser.index += 1;
+                    params.push(Param::Form(next.parse().map_err(|_| Error::Unexpected((*next).into()))?));
+                } else if let Some(rest) = token.strip_prefix('/') {
+                    let (name, value) = rest.split_once('=').ok_or(Error::Unexpected(token.into()))?;
+                    let bad = || Error::Unexpected(token.into());
+                    if name.eq_ignore_ascii_case("form") {
+                        params.push(Param::Form(value.parse().map_err(|_| bad())?));
+                        continue;
+                    }
+                    let (a, b) = match value.split_once("..") {
+                        Some((a, b)) => (a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?),
+                        None => {
+                            let v: f32 = value.parse().map_err(|_| bad())?;
+                            (v, v)
+                        }
+                    };
+                    params.push(Param::Range(name.to_ascii_lowercase(), a, b));
+                } else {
+                    return Err(Error::Unexpected(token.into()));
+                }
+            }
+            Action::EditEffect { effect: from, layer: layer.unwrap_or(1), params }
+        }
+        Some(Word::Edit) if target(parser, 1) => {
+            parser.next();
+            Action::Edit(parser.objects()?)
+        }
+        Some(Word::Effect) => Action::Run(parser.objects()?),
+        _ => return Ok(None),
+    };
+    if let Some(extra) = parser.next() {
+        return Err(unexpected(extra));
+    }
+    Ok(Some(action))
+}
+
+#[cfg(test)]
 pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, Error> {
-    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups };
+    parse_with(input, groups, &[])
+}
+
+pub fn parse_with(input: &str, groups: &dyn Fn(u32) -> Vec<u32>, fixtures: &[u32]) -> Result<Command, Error> {
+    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups, fixtures };
+    if let Some(action) = object_command(&mut parser, input)? {
+        return Ok(Command { action: Some(action), ..Default::default() });
+    }
     if parser.peek() == Some(Word::Store) {
         parser.next();
         let selection = match parser.peek() {
@@ -243,7 +506,7 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
         if let Some(extra) = parser.next() {
             return Err(unexpected(extra));
         }
-        return Ok(Command { selection, level: None, page: None, edit: None, store: Some(store) });
+        return Ok(Command { selection, store: Some(store), ..Default::default() });
     }
     if parser.peek() == Some(Word::Edit) {
         parser.next();
@@ -264,7 +527,7 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
         if let Some(extra) = parser.next() {
             return Err(unexpected(extra));
         }
-        return Ok(Command { selection: None, level: None, page: None, edit: Some(EditExec { page, exec, cue }), store: None });
+        return Ok(Command { edit: Some(EditExec { page, exec, cue }), ..Default::default() });
     }
     if parser.peek() == Some(Word::Page) {
         parser.next();
@@ -273,18 +536,46 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
             return Err(unexpected(extra));
         }
         let page = u16::try_from(page).ok().filter(|p| *p >= 1).ok_or(Error::Unexpected(page.to_string()))?;
-        return Ok(Command { selection: None, level: None, page: Some(page), edit: None, store: None });
+        return Ok(Command { page: Some(page), ..Default::default() });
     }
     let selection = match parser.peek() {
         None => return Err(Error::Empty),
         Some(Word::Fixture | Word::Group | Word::Number(_)) => Some(parser.selection()?),
         _ => None,
     };
+    if parser.peek() == Some(Word::Effect) {
+        let objects = parser.objects()?;
+        if let Some(extra) = parser.next() {
+            return Err(unexpected(extra));
+        }
+        return Ok(Command { selection, action: Some(Action::Run(objects)), ..Default::default() });
+    }
+    if parser.peek() == Some(Word::Attribute) {
+        parser.next();
+        let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Att".into())) };
+        let (feature, index) = split_number(text)?;
+        let values = match parser.next() {
+            Some(Word::At) => match parser.next() {
+                Some(Word::Number(text) | Word::Other(text)) => values(text)?,
+                Some(Word::Full) => vec![1.0],
+                Some(Word::Out) => vec![0.0],
+                _ => return Err(Error::ExpectedNumber("At".into())),
+            },
+            Some(Word::Full) => vec![1.0],
+            Some(Word::Out) => vec![0.0],
+            _ => return Err(Error::ExpectedNumber("At".into())),
+        };
+        if let Some(extra) = parser.next() {
+            return Err(unexpected(extra));
+        }
+        let attribute = Action::Attribute { feature: feature as u8, index: index.unwrap_or(1) as u8, values };
+        return Ok(Command { selection, action: Some(attribute), ..Default::default() });
+    }
     let level = parser.level()?;
     if let Some(extra) = parser.next() {
         return Err(unexpected(extra));
     }
-    Ok(Command { selection, level, page: None, edit: None, store: None })
+    Ok(Command { selection, level, ..Default::default() })
 }
 
 pub fn append(line: &mut String, key: &str) {
@@ -318,7 +609,7 @@ mod tests {
 
     #[test]
     fn presets_by_type_and_number() {
-        assert_eq!(ok("Fixture 1 Thru 10 At Preset 4.1"), Command { selection: Some((1..=10).collect()), level: Some(Level::Preset(4, 1)), page: None, edit: None, store: None });
+        assert_eq!(ok("Fixture 1 Thru 10 At Preset 4.1"), Command { selection: Some((1..=10).collect()), level: Some(Level::Preset(4, 1)), page: None, edit: None, store: None, action: None });
         assert_eq!(ok("Preset 0.12").level, Some(Level::Preset(0, 12)));
         assert_eq!(ok("2 p 2.3").level, Some(Level::Preset(2, 3)));
         assert_eq!(parse("At Preset 4"), Err(Error::BadPreset));
@@ -335,7 +626,7 @@ mod tests {
 
     #[test]
     fn store_commands() {
-        assert_eq!(ok("Store Fixture 1 Thru 3 Group 4"), Command { selection: Some(vec![1, 2, 3]), level: None, page: None, edit: None, store: Some(StoreTarget::Group(4)) });
+        assert_eq!(ok("Store Fixture 1 Thru 3 Group 4"), Command { selection: Some(vec![1, 2, 3]), level: None, page: None, edit: None, store: Some(StoreTarget::Group(4)), action: None });
         assert_eq!(ok("Store Fixture 2").store, Some(StoreTarget::Pending));
         assert_eq!(ok("Store Group 2").selection, None);
         assert_eq!(ok("Store 5 Exec 1.3").store, Some(StoreTarget::Exec(Some(1), 3)));
@@ -344,7 +635,7 @@ mod tests {
 
     #[test]
     fn pages() {
-        assert_eq!(ok("Page 2"), Command { selection: None, level: None, page: Some(2), edit: None, store: None });
+        assert_eq!(ok("Page 2"), Command { selection: None, level: None, page: Some(2), edit: None, store: None, action: None });
         assert_eq!(parse("Page"), Err(Error::ExpectedNumber("Page".into())));
         assert_eq!(parse("Page 0"), Err(Error::Unexpected("0".into())));
         assert_eq!(parse("Page 2 At 5"), Err(Error::Unexpected("At".into())));
@@ -352,7 +643,7 @@ mod tests {
 
     #[test]
     fn groups_select_their_fixtures() {
-        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(Level::Value(0.5)), page: None, edit: None, store: None });
+        assert_eq!(ok("Group 1 + Group 2 At 50"), Command { selection: Some(vec![1, 2, 3, 11, 12]), level: Some(Level::Value(0.5)), page: None, edit: None, store: None, action: None });
         assert_eq!(ok("Group 1 Thru 2 - 2").selection, Some(vec![1, 3, 11, 12]));
         assert_eq!(ok("g 2 + Fixture 5").selection, Some(vec![11, 12, 5]));
         assert_eq!(parse("Group"), Err(Error::ExpectedNumber("Group".into())));
@@ -360,12 +651,12 @@ mod tests {
 
     #[test]
     fn range_with_level() {
-        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(Level::Value(0.8)), page: None, edit: None, store: None });
+        assert_eq!(ok("Fixture 1 Thru 8 At 80"), Command { selection: Some((1..=8).collect()), level: Some(Level::Value(0.8)), page: None, edit: None, store: None, action: None });
     }
 
     #[test]
     fn shorthand_and_case() {
-        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(Level::Value(0.5)), page: None, edit: None, store: None });
+        assert_eq!(ok("f 3 t 1 @ 50"), Command { selection: Some(vec![3, 2, 1]), level: Some(Level::Value(0.5)), page: None, edit: None, store: None, action: None });
     }
 
     #[test]
@@ -376,7 +667,7 @@ mod tests {
 
     #[test]
     fn level_only_applies_to_current_selection() {
-        assert_eq!(ok("At 25"), Command { selection: None, level: Some(Level::Value(0.25)), page: None, edit: None, store: None });
+        assert_eq!(ok("At 25"), Command { selection: None, level: Some(Level::Value(0.25)), page: None, edit: None, store: None, action: None });
         assert_eq!(ok("Out").level, Some(Level::Value(0.0)));
         assert_eq!(ok("At Full").level, Some(Level::Value(1.0)));
     }
@@ -385,7 +676,6 @@ mod tests {
     fn errors() {
         assert_eq!(parse("   "), Err(Error::Empty));
         assert_eq!(parse("Fixture"), Err(Error::ExpectedNumber("Fixture".into())));
-        assert_eq!(parse("Fixture 1 Thru"), Err(Error::ExpectedNumber("Thru".into())));
         assert_eq!(parse("Fixture 1 At 120"), Err(Error::LevelOutOfRange));
         assert_eq!(parse("Fixture 1 At 50 9"), Err(Error::Unexpected("9".into())));
         assert_eq!(parse("Cue 1"), Err(Error::Unexpected("Cue".into())));
@@ -398,5 +688,45 @@ mod tests {
             append(&mut line, key);
         }
         assert_eq!(line, "Fixture 12 Thru 20 At 50");
+    }
+
+    fn full(input: &str) -> Command {
+        super::parse_with(input, &groups, &[1, 2, 3, 11, 12]).unwrap_or_else(|error| panic!("{input}: {error}"))
+    }
+
+    #[test]
+    fn open_thru_selects_everything() {
+        assert_eq!(full("Fixture Thru").selection, Some(vec![1, 2, 3, 11, 12]));
+        assert_eq!(full("Fixture 3 Thru").selection, Some(vec![3, 11, 12]));
+        assert_eq!(full("Fixture Thru 3 At Preset 4.1").level, Some(Level::Preset(4, 1)));
+    }
+
+    #[test]
+    fn object_commands() {
+        let action = |input: &str| ok(input).action.unwrap();
+        assert_eq!(action("Delete Preset Thru"), Action::Delete(Objects::Presets { pool: None, from: 0, to: None }));
+        assert_eq!(action("Delete Preset 1 Thru"), Action::Delete(Objects::Presets { pool: Some(1), from: 0, to: None }));
+        assert_eq!(action("Delete Preset 4.2 Thru 4.6"), Action::Delete(Objects::Presets { pool: Some(4), from: 2, to: Some(6) }));
+        assert_eq!(action("Label Preset 4.1 Deep Red"), Action::Label(Objects::Presets { pool: Some(4), from: 1, to: Some(1) }, Some("Deep Red".into())));
+        assert_eq!(action("Style Preset 4.1"), Action::Style(Objects::Presets { pool: Some(4), from: 1, to: Some(1) }));
+        assert_eq!(
+            action("Copy Style Preset 4.1 At Preset 4.2"),
+            Action::CopyStyle(Objects::Presets { pool: Some(4), from: 1, to: Some(1) }, Objects::Presets { pool: Some(4), from: 2, to: Some(2) })
+        );
+        assert_eq!(
+            action("Copy Preset 4.1 At Preset 4.5 Thru 4.8"),
+            Action::Copy(Objects::Presets { pool: Some(4), from: 1, to: Some(1) }, Objects::Presets { pool: Some(4), from: 5, to: Some(8) })
+        );
+        assert_eq!(action("Fx 3"), Action::Run(Objects::Effects { from: 3, to: Some(3), layer: None }));
+        assert_eq!(ok("Fixture 1 Thru 2 Fx 3").selection, Some(vec![1, 2]));
+        assert_eq!(
+            action("Edit Fx 1.1 Form 3 /phase=0..360 /speed=30"),
+            Action::EditEffect { effect: 1, layer: 1, params: vec![Param::Form(3), Param::Range("phase".into(), 0.0, 360.0), Param::Range("speed".into(), 30.0, 30.0)] }
+        );
+        assert_eq!(action("Assign Fx 2 Exec 1.4"), Action::Assign(Objects::Effects { from: 2, to: Some(2), layer: None }, Some(1), 4));
+        assert_eq!(ok("Fixture 1 Att 4.1 At 100/50/0").action, Some(Action::Attribute { feature: 4, index: 1, values: vec![1.0, 0.5, 0.0] }));
+        assert_eq!(ok("Att 1.1 At 75").action, Some(Action::Attribute { feature: 1, index: 1, values: vec![0.75] }));
+        assert!(parse("Delete Preset 4").is_err());
+        assert!(parse("Att 1.1 At 120").is_err());
     }
 }

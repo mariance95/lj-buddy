@@ -1736,6 +1736,7 @@ impl Show {
         self.applied.get(&id).and_then(|a| a.get(&channel)).copied()
     }
 
+    #[cfg(test)]
     pub fn preset_in_programmer(&self, attribute: Attribute, number: u16) -> bool {
         self.selection.iter().any(|id| self.applied.get(id).is_some_and(|a| a.values().any(|p| *p == (attribute, number))))
     }

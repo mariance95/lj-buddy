@@ -362,6 +362,8 @@ impl Console {
     fn draw_fixture(&self, painter: &egui::Painter, camera: &Camera, look: &Look, position: V3, direction: V3) {
         let selected = self.show.is_selected(look.id);
         let edge = Stroke::new(if selected { 1.6 } else { 0.6 }, if selected { ACCENT } else { Color32::from_gray(20) });
+        let parts: std::cell::RefCell<Vec<(f32, Shape)>> = std::cell::RefCell::new(Vec::new());
+        let mean = |points: &[V3]| points.iter().map(|p| camera.depth(*p)).sum::<f32>() / points.len().max(1) as f32;
         let draw_box = |center: V3, size: V3, base: u8| {
             let corners = box_corners(center, size);
             let faces: [([usize; 4], V3); 6] = [
@@ -373,13 +375,14 @@ impl Console {
                 ([0, 3, 7, 4], [-1.0, 0.0, 0.0]),
             ];
             for (face, normal) in faces {
-                let toward = dot(normal, normalize(sub(camera.eye, center))) > 0.0;
+                let toward = dot(normal, normalize(sub(camera.eye, add(center, [normal[0] * size[0] * 0.5, normal[1] * size[1] * 0.5, normal[2] * size[2] * 0.5])))) > 0.0;
                 if !toward {
                     continue;
                 }
                 let points: Vec<Pos2> = face.iter().filter_map(|&i| camera.project(corners[i])).collect();
                 if points.len() == 4 {
-                    painter.add(Shape::convex_polygon(hull(points), shade(base, normal), edge));
+                    let depth = mean(&face.map(|i| corners[i]));
+                    parts.borrow_mut().push((depth, Shape::convex_polygon(hull(points), shade(base, normal), edge)));
                 }
             }
         };
@@ -388,14 +391,15 @@ impl Console {
             let mut points: Vec<Pos2> = ring(from, axis, back, 18).into_iter().filter_map(|p| camera.project(p)).collect();
             points.extend(ring(to, axis, front, 18).into_iter().filter_map(|p| camera.project(p)));
             let outline = hull(points);
+            let body = mean(&[from, to]);
             if outline.len() >= 3 {
-                painter.add(Shape::convex_polygon(outline, shade(base, [axis[0], 0.4, axis[2]]), edge));
+                parts.borrow_mut().push((body, Shape::convex_polygon(outline, shade(base, [axis[0], 0.4, axis[2]]), edge)));
             }
             let facing = dot(axis, normalize(sub(camera.eye, to))) > 0.0;
             let cap = if facing { (to, front) } else { (from, back) };
             let disc: Vec<Pos2> = ring(cap.0, axis, cap.1, 18).into_iter().filter_map(|p| camera.project(p)).collect();
             if disc.len() >= 3 {
-                painter.add(Shape::convex_polygon(disc, shade(base.saturating_sub(10), axis), edge));
+                parts.borrow_mut().push((camera.depth(cap.0) - 0.01, Shape::convex_polygon(disc, shade(base.saturating_sub(10), axis), edge)));
             }
             facing
         };
@@ -411,7 +415,7 @@ impl Console {
             }
             let disc: Vec<Pos2> = ring(at, normal, radius, 20).into_iter().filter_map(|p| camera.project(p)).collect();
             if disc.len() >= 3 {
-                painter.add(Shape::convex_polygon(disc, lens_colour(1.0), Stroke::new(1.0, Color32::from_gray(60))));
+                parts.borrow_mut().push((camera.depth(at) - 0.02, Shape::convex_polygon(disc, lens_colour(1.0), Stroke::new(1.0, Color32::from_gray(60)))));
             }
         };
         match look.kind {
@@ -439,7 +443,7 @@ impl Console {
                     for cell in ring(face, direction, 0.1, 6) {
                         if let Some(at) = camera.project(cell) {
                             let size = (camera.focal / camera.depth(cell).max(0.5)) * 0.025;
-                            painter.circle_filled(at, size.max(1.0), lens_colour(1.2));
+                            parts.borrow_mut().push((camera.depth(cell) - 0.03, Shape::circle_filled(at, size.max(1.0), lens_colour(1.2))));
                         }
                     }
                 }
@@ -454,6 +458,9 @@ impl Console {
                 }
             }
         }
+        let mut parts = parts.into_inner();
+        parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        painter.extend(parts.into_iter().map(|(_, shape)| shape));
         if let Some(label) = camera.project(add(position, [0.0, 0.6, 0.0])) {
             painter.text(label, egui::Align2::CENTER_BOTTOM, look.id.to_string(), egui::FontId::monospace(10.0), if selected { ACCENT } else { DIM });
         }

@@ -13,6 +13,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, T
 
 mod banks;
 mod clock;
+mod commands;
 mod controls;
 mod editing;
 mod effects;
@@ -28,6 +29,7 @@ mod setup;
 mod sheets;
 mod stage;
 mod stage3d;
+mod terminal;
 mod wheels;
 
 use programmer::Function;
@@ -233,6 +235,12 @@ pub struct Console {
     library_open: bool,
     controls_raw: bool,
     editing: Option<editing::Editing>,
+    copy_plan: Option<commands::CopyPlan>,
+    log: Vec<terminal::LogLine>,
+    logged: Option<Result<String, String>>,
+    console_open: bool,
+    console_button: Rect,
+    tab_at: f64,
 }
 
 impl Console {
@@ -360,6 +368,12 @@ impl Console {
             library_open: false,
             controls_raw: false,
             editing: None,
+            copy_plan: None,
+            log: Vec::new(),
+            logged: None,
+            console_open: false,
+            console_button: Rect::NOTHING,
+            tab_at: 0.0,
         }
     }
 
@@ -403,6 +417,7 @@ impl Console {
             || self.store_choice.is_some()
             || self.effect_store_choice.is_some()
             || self.library_open
+            || self.copy_plan.is_some()
             || self.attribute_picker
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
@@ -993,6 +1008,7 @@ impl Console {
     fn command_line(&mut self, ui: &mut Ui) {
         let narrow = ui.available_width() < 600.0;
         ui.horizontal_centered(|ui| {
+            self.console_button(ui);
             match self.function {
                 Some(function) => ui.label(RichText::new(format!("[{}]>", function.name())).monospace().strong().color(ACCENT)),
                 None => ui.label(RichText::new("[Fixture]>").monospace().color(DIM)),
@@ -1126,6 +1142,8 @@ impl eframe::App for Console {
             self.current = 0;
         }
         self.sync_remote(ui.ctx(), now);
+        let context = ui.ctx().clone();
+        self.log_messages(&context);
         if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
             self.long_pressed = false;
         }
@@ -1152,6 +1170,8 @@ impl eframe::App for Console {
         self.wheels_drawer(&ctx);
         self.command_drawer(&ctx);
         self.edit_bar(&ctx);
+        self.console(&ctx);
+        self.copy_plan_dialog(&ctx);
         self.attributes_list(&ctx);
         self.controls_drawer(&ctx);
         self.effects_drawer(&ctx);
@@ -2780,5 +2800,79 @@ mod screen_tests {
         assert_eq!(harness.state().show.fixture(21).unwrap().dimmer, level, "any selected fixture can use a universal preset");
         assert_eq!(harness.state().show.preset_count(Attribute::Dimmer, 9), 3);
         save(&mut harness, "universal-preset-count");
+    }
+
+    fn type_line(harness: &mut Harness<'_, Console>, line: &str) {
+        harness.state_mut().line = line.into();
+        harness.state_mut().run();
+        settle(harness);
+    }
+
+    #[test]
+    fn typed_object_commands_and_console() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Presets", "Colour");
+        type_line(&mut harness, "Label Preset 4.1 Deep White");
+        assert_eq!(harness.state().show.pool(Attribute::Colour).presets[&1].name, "Deep White");
+        type_line(&mut harness, "Copy Preset 4.2 At Preset 4.20 Thru 4.22");
+        assert!((20..=22).all(|n| harness.state().show.pool(Attribute::Colour).presets.contains_key(&n)));
+        type_line(&mut harness, "Copy Preset 4.3 At Preset 4.20");
+        assert!(harness.state().copy_plan.is_some(), "a taken place asks what to do");
+        save(&mut harness, "copy-conflict");
+        tap(&mut harness, "Overwrite");
+        assert_eq!(harness.state().show.pool(Attribute::Colour).presets[&20].name, harness.state().show.pool(Attribute::Colour).presets[&3].name);
+        type_line(&mut harness, "Delete Preset 4.20 Thru");
+        assert!(!harness.state().show.pool(Attribute::Colour).presets.contains_key(&21));
+        assert!(harness.state().show.pool(Attribute::Colour).presets.contains_key(&2));
+        type_line(&mut harness, "Delete Preset 1 Thru");
+        assert!(harness.state().show.pool(Attribute::Dimmer).presets.is_empty());
+        type_line(&mut harness, "Fixture 1 Att 4.1 At 100/0/0");
+        assert_eq!(harness.state().show.fixture(1).unwrap().colour.rgb, egui::Color32::from_rgb(255, 0, 0));
+        type_line(&mut harness, "Fixture Thru Att 1.1 At 40");
+        assert!(harness.state().show.fixtures.iter().all(|f| (f.dimmer - 0.4).abs() < 0.01));
+        {
+            let show = &mut harness.state_mut().show;
+            show.new_draft(crate::effects::Target::Channel(Channel::Dimmer));
+            show.store_effect(DRAFT, 2);
+        }
+        type_line(&mut harness, "Edit Fx 2.1 Form 2 /phase=0..360 /speed=30");
+        let layer = harness.state().show.effect(2).unwrap().layers[0].clone();
+        assert_eq!((layer.form, layer.phase.from, layer.phase.to, layer.speed.from), (crate::effects::Form::SawUp, 0.0, 360.0, 30.0));
+        type_line(&mut harness, "Fixture 1 Thru 2 Fx 2");
+        assert!(harness.state().show.effect(2).unwrap().running());
+
+        let tab = |harness: &mut Harness<'_, Console>| {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+        };
+        tab(&mut harness);
+        tab(&mut harness);
+        assert!(harness.state().console_open, "Tab twice opens the console");
+        harness.run_steps(2);
+        assert!(harness.state().log.iter().any(|l| l.text == "> Label Preset 4.1 Deep White"));
+        assert!(harness.state().log.iter().any(|l| l.text.starts_with("Copied")));
+        save(&mut harness, "console");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(!harness.state().console_open, "Esc closes it");
+        tap(&mut harness, "Console");
+        assert!(harness.state().console_open);
+    }
+
+    #[test]
+    fn close_up_3d_fixture() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Others", "3D view");
+        harness.state_mut().screens[0].panels[0].area = Area { x: 0, y: 0, w: 16, h: 8 };
+        harness.state_mut().show.select(&[1]);
+        harness.state_mut().show.set_dimmer(1.0);
+        let spot = harness.state().live(0.0).into_iter().find(|l| l.id == 1).unwrap();
+        let position = super::stage3d::fixture_position(&spot);
+        let view = &mut harness.state_mut().view3d;
+        view.target = position;
+        view.distance = 4.0;
+        view.pitch = 0.35;
+        harness.run_steps(3);
+        save(&mut harness, "3d-close-up");
     }
 }

@@ -68,12 +68,8 @@ func main() {
 			log.Printf("Panel web: %v", err)
 		}
 	}()
-	if !*noBrowser {
-		openBrowser(url)
-	}
-
 	// Bloquea hasta que el usuario sale (bandeja, panel o Ctrl+C).
-	runUI(url, quit, requestQuit)
+	runUI(url, quit, requestQuit, *noBrowser)
 
 	log.Print("Cerrando…")
 	e.Stop()

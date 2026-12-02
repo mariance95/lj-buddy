@@ -51,7 +51,7 @@ impl Function {
 
 const COLUMNS: [&[&str]; 4] = [
     &["Store", "Back!", "Edit", "Copy", "Move", "Delete"],
-    &["Group", "Fixture", "Attribute", "Highlight"],
+    &["Group", "Fixture", "Attribute", "Preset", "Effect", "Highlight"],
     &["Exec", "Cue", "Assign", "Label", "Style"],
     &["Blind", "BlackOut", "Page"],
 ];
@@ -70,15 +70,35 @@ pub(super) const DRAWER_WIDTH: f32 = 500.0;
 
 impl Console {
     pub(super) fn run(&mut self) {
-        let input = std::mem::take(&mut self.line);
+        let mut input = std::mem::take(&mut self.line);
+        if let Some(function) = self.function
+            && matches!(function, Function::Delete | Function::Copy | Function::Move | Function::Label | Function::Style | Function::Assign | Function::Edit)
+            && !input.trim().to_ascii_lowercase().starts_with(&function.name().to_ascii_lowercase())
+            && !input.trim().is_empty()
+        {
+            input = format!("{} {}", function.name(), input.trim());
+        }
         let typed = input.clone();
+        self.log_line(format!("> {input}"), false);
         let show = &self.show;
-        let parsed = command::parse(&input, &|group| show.group_members(group));
+        let fixtures: Vec<u32> = show.fixtures.iter().filter(|f| f.typed.as_ref().is_none_or(|t| t.parent.is_none())).map(|f| f.id).collect();
+        let parsed = command::parse_with(&input, &|group| show.group_members(group), &fixtures);
         self.message = match parsed {
             Ok(parsed) => {
                 let mut parts = Vec::new();
                 if let Some(ids) = &parsed.selection {
                     parts.push(format!("{} selected", self.show.select(ids)));
+                }
+                if let Some(action) = parsed.action {
+                    self.disarm();
+                    match self.run_action(action) {
+                        Ok(text) => parts.push(text),
+                        Err(error) => {
+                            self.message = Err(error);
+                            self.record(&typed);
+                            return;
+                        }
+                    }
                 }
                 match parsed.level {
                     Some(Level::Value(level)) => {
@@ -91,6 +111,12 @@ impl Console {
                             self.message = Err(format!("There is no preset type {kind}"));
                             return;
                         };
+                        let preset = self.show.pool(attribute).presets.get(&number);
+                        if preset.is_some_and(|p| !p.universal() && !self.show.selection.iter().any(|id| p.fixtures.contains(id))) {
+                            self.line = input;
+                            self.message = Err(format!("Preset {kind}.{number} does not belong to the selection"));
+                            return;
+                        }
                         match self.show.apply(attribute, number) {
                             Some(changed) => parts.push(format!("Preset {kind}.{number} ({}) on {changed}", self.show.pool(attribute).presets[&number].name)),
                             None => {
@@ -254,7 +280,8 @@ impl Console {
                 self.message = Ok(if on { "Blind on: changes stay off stage until Blind is off" } else { "Blind off: changes are live" }.into());
             }
             "Attribute" => self.attribute_bank = !self.attribute_bank,
-            "Fixture" | "Group" | "Page" => command::append(&mut self.line, key),
+            "Fixture" | "Group" | "Page" | "Preset" => command::append(&mut self.line, key),
+            "Effect" => command::append(&mut self.line, "Fx"),
             _ => self.message = Ok(format!("{key} is not defined yet")),
         }
         self.focus_line = true;

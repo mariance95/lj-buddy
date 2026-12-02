@@ -4,7 +4,7 @@ use egui_extras::{Column, TableBuilder};
 use super::{Console, Target, level_bar};
 use crate::screens::View;
 use crate::effects::Channel;
-use crate::show::{Attribute, DRAFT, Kind, Value};
+use crate::show::{Attribute, DRAFT, Value};
 use crate::theme::{DIM, GREEN, PANEL3, TEXT};
 
 fn heading(ui: &mut Ui, title: &str) {
@@ -144,7 +144,8 @@ impl Console {
                     let id = fixture.id;
                     row.col(|ui| {
                         status(ui, id, None);
-                        ui.label(RichText::new(fixture.id.to_string()).monospace());
+                        let module = fixture.typed.as_ref().is_some_and(|t| t.parent.is_some());
+                        ui.label(RichText::new(fixture.label()).monospace().color(if module { DIM } else { TEXT }));
                     });
                     row.col(|ui| {
                         status(ui, id, Some(&[]));
@@ -157,7 +158,7 @@ impl Console {
                     });
                     row.col(|ui| {
                         status(ui, id, None);
-                        ui.label(RichText::new(fixture.kind.label()).color(DIM));
+                        ui.label(RichText::new(fixture.type_label()).color(DIM));
                     });
                     row.col(|ui| {
                         status(ui, id, Some(&[Channel::Dimmer]));
@@ -167,7 +168,7 @@ impl Console {
                     for (value, channel) in [(fixture.pan, Channel::Pan), (fixture.tilt, Channel::Tilt)] {
                         row.col(|ui| {
                             status(ui, id, Some(&[channel]));
-                            let text = if fixture.kind == Kind::Spot { percent(value) } else { "—".into() };
+                            let text = if fixture.has(channel) { percent(value) } else { "—".into() };
                             ui.label(RichText::new(text).monospace().color(DIM));
                         });
                     }

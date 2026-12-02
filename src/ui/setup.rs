@@ -117,6 +117,7 @@ impl Entry {
 pub(super) struct AddFixtures {
     pub group: u32,
     pub kind: Kind,
+    pub source: Option<(String, String)>,
     pub count: u32,
     pub first_id: u32,
     pub patch: Option<Patch>,
@@ -126,11 +127,19 @@ pub(super) struct AddFixtures {
 }
 
 impl AddFixtures {
+    fn footprint(&self, show: &Show) -> u16 {
+        match &self.source {
+            Some((key, mode)) => show.types.iter().find(|t| t.key() == *key).and_then(|t| t.modes.iter().find(|m| m.name == *mode)).map_or(1, |m| m.footprint()),
+            None => self.kind.footprint(),
+        }
+    }
+
     fn new(show: &Show, group: u32) -> Self {
         let kind = Kind::Spot;
         Self {
             group,
             kind,
+            source: None,
             count: 1,
             first_id: show.next_free_id(1),
             patch: Some(show.next_free_patch(kind.footprint())),
@@ -322,6 +331,14 @@ impl Console {
                     let name = format!("Layer {}", self.show.groups.len() + 1);
                     self.entry = Some(Entry::letters(Field::NewGroup, "New layer name (- or = make separators)", name));
                 }
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("FIXTURE TYPES · {} in show", self.show.types.len())).monospace().color(DIM));
+                if big_button(ui, "Import fixture file", vec2(228.0, 48.0)).clicked() {
+                    self.import_fixture_files();
+                }
+                if big_button(ui, "Fixture library", vec2(228.0, 48.0)).clicked() {
+                    self.library_open = true;
+                }
             });
             ui.separator();
             ui.vertical(|ui| match self.setup_group {
@@ -355,7 +372,12 @@ impl Console {
         ui.label(RichText::new("Tap an ID, name or address to change it. Addresses are universe.address, like 2.001").color(DIM));
         ui.add_space(6.0);
 
-        let fixtures: Vec<(u32, String, Kind, Option<Patch>)> = self.show.group_fixtures(group).map(|f| (f.id, f.name.clone(), f.kind, f.patch)).collect();
+        let fixtures: Vec<(u32, String, String, u16, Option<Patch>)> = self
+            .show
+            .group_fixtures(group)
+            .filter(|f| f.typed.as_ref().is_none_or(|t| t.parent.is_none()))
+            .map(|f| (f.id, f.name.clone(), f.type_label(), f.footprint(), f.patch))
+            .collect();
         if fixtures.is_empty() {
             ui.label(RichText::new("No fixtures in this group yet").color(DIM).size(15.0));
             return;
@@ -366,7 +388,7 @@ impl Console {
                     ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
                 }
                 ui.end_row();
-                for (id, name, kind, patch) in fixtures {
+                for (id, name, type_label, footprint, patch) in fixtures {
                     if value_button(ui, id.to_string(), format!("Fixture {id} ID"), vec2(80.0, 44.0)).clicked() {
                         self.entry = Some(Entry::numbers(Field::FixtureId(id), format!("ID for {name}"), id.to_string()));
                     }
@@ -375,15 +397,15 @@ impl Console {
                     if response.clicked() {
                         self.entry = Some(Entry::letters(Field::FixtureName(id), format!("Name for fixture {id}"), name.clone()));
                     }
-                    ui.label(RichText::new(kind.label()).color(DIM));
+                    ui.label(RichText::new(type_label).color(DIM));
                     let shown = patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
                     if value_button(ui, shown, format!("Fixture {id} address"), vec2(120.0, 44.0)).clicked() {
                         let text = patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
                         self.entry = Some(Entry::numbers(Field::FixturePatch(id), format!("Address for {name} (empty = unpatched)"), text));
                     }
                     let channels = match patch {
-                        Some(p) => format!("{} ch · {}–{}", kind.footprint(), p.address, p.last(kind.footprint())),
-                        None => format!("{} ch", kind.footprint()),
+                        Some(p) => format!("{footprint} ch · {}–{}", p.address, p.last(footprint)),
+                        None => format!("{footprint} ch"),
                     };
                     ui.label(RichText::new(channels).monospace().color(DIM));
                     if self.delete_button(ui, Confirm::Fixture(id), "Remove", format!("Fixture {id} remove"), vec2(100.0, 44.0)) {
@@ -410,15 +432,40 @@ impl Console {
             ui.label(RichText::new("TYPE").monospace().color(DIM));
             ui.horizontal(|ui| {
                 for kind in Kind::ALL {
-                    let text = RichText::new(format!("{}\n{} ch", kind.label(), kind.footprint())).size(15.0);
-                    if ui.add(egui::Button::selectable(adding.kind == kind, text).min_size(vec2(176.0, 60.0))).clicked() && adding.kind != kind {
+                    let text = RichText::new(format!("{} · {} ch", kind.label(), kind.footprint())).size(15.0);
+                    let on = adding.source.is_none() && adding.kind == kind;
+                    if ui.add(egui::Button::selectable(on, text).min_size(vec2(176.0, 48.0))).clicked() && !on {
                         adding.kind = kind;
+                        adding.source = None;
                         if adding.auto_patch {
                             adding.patch = Some(show.next_free_patch(kind.footprint()));
                         }
                     }
                 }
             });
+            if !show.types.is_empty() {
+                ui.label(RichText::new("IMPORTED").monospace().color(DIM));
+                egui::ScrollArea::vertical().id_salt("imported-types").max_height(200.0).show(ui, |ui| {
+                    for fixture_type in &show.types {
+                        for mode in &fixture_type.modes {
+                            let choice = (fixture_type.key(), mode.name.clone());
+                            let cells = mode.cells();
+                            let extra = if cells > 0 { format!(" · {cells} modules") } else { String::new() };
+                            let text = RichText::new(format!("{} · {} · {} ch{extra}", fixture_type.key(), mode.name, mode.footprint())).size(14.0);
+                            let on = adding.source.as_ref() == Some(&choice);
+                            let response = ui.add(egui::Button::selectable(on, text).min_size(vec2(540.0, 40.0)));
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Type {} {}", choice.0, choice.1)));
+                            if response.clicked() && !on {
+                                adding.source = Some(choice);
+                                adding.kind = fixture_type.base_kind();
+                                if adding.auto_patch {
+                                    adding.patch = Some(show.next_free_patch(mode.footprint()));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
             ui.add_space(8.0);
             egui::Grid::new("add-fields").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
                 ui.label(RichText::new("Quantity").size(15.0));
@@ -441,7 +488,7 @@ impl Console {
             });
             let last = adding.first_id + adding.count.saturating_sub(1);
             let ids = if adding.count > 1 { format!("IDs {}–{last}", adding.first_id) } else { format!("ID {}", adding.first_id) };
-            let channels = adding.kind.footprint() as u32 * adding.count;
+            let channels = adding.footprint(show) as u32 * adding.count;
             ui.label(RichText::new(format!("{ids} · {channels} channels in total")).monospace().color(DIM));
             if let Some(error) = &adding.error {
                 ui.label(RichText::new(error).color(ERROR));
@@ -460,7 +507,11 @@ impl Console {
             self.entry = Some(entry);
         } else if confirm {
             let adding = self.adding.as_mut().unwrap();
-            match self.show.add_fixtures(adding.group, adding.kind, adding.count, adding.first_id, adding.patch) {
+            let added = match adding.source.clone() {
+                Some((key, mode)) => self.show.add_typed_fixtures(adding.group, &key, &mode, adding.count, adding.first_id, adding.patch),
+                None => self.show.add_fixtures(adding.group, adding.kind, adding.count, adding.first_id, adding.patch),
+            };
+            match added {
                 Ok(ids) => {
                     self.message = Ok(format!("Added {} fixtures", ids.len()));
                     self.adding = None;

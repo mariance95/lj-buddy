@@ -109,11 +109,11 @@ impl Target {
         }
     }
 
-    pub fn applies(self, kind: Kind) -> bool {
+    pub fn applies_to(self, fixture: &crate::show::Fixture) -> bool {
         match self {
-            Target::Channel(channel) => channel.applies(kind),
-            Target::Position => Channel::Pan.applies(kind),
-            Target::ColourMix => Channel::Red.applies(kind),
+            Target::Channel(channel) => fixture.has(channel),
+            Target::Position => fixture.has(Channel::Pan),
+            Target::ColourMix => fixture.has(Channel::Red),
         }
     }
 
@@ -649,8 +649,8 @@ impl Effect {
         Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default() }
     }
 
-    pub fn applies(&self, kind: Kind) -> bool {
-        self.layers.iter().any(|l| l.target.applies(kind))
+    pub fn applies_to(&self, fixture: &crate::show::Fixture) -> bool {
+        self.layers.iter().any(|l| l.target.applies_to(fixture))
     }
 
     pub fn level(&self, layer: &Layer, index: usize, count: usize, now: f64) -> f32 {

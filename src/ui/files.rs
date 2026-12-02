@@ -49,7 +49,7 @@ impl Console {
                 devices: self.show.devices,
             },
             connection: self.settings.output.clone(),
-            fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone() },
+            fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone(), types: self.show.types.clone() },
             sequences: file::Document::split_sequences(&self.show.sequences).0,
             cues: file::Document::split_sequences(&self.show.sequences).1,
             presets: self.show.pools.clone(),
@@ -65,6 +65,7 @@ impl Console {
         show.groups = fixtures.groups;
         show.fixtures = fixtures.fixtures;
         show.pool_groups = fixtures.pool_groups;
+        show.types = fixtures.types;
         show.pools = presets;
         show.effects = effects.effects;
         show.forms = effects.forms;

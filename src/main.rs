@@ -3,6 +3,7 @@
 mod command;
 mod effects;
 mod file;
+mod library;
 mod output;
 mod playback;
 mod screens;

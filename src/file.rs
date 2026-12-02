@@ -55,6 +55,8 @@ pub struct FixtureList {
     pub fixtures: Vec<Fixture>,
     #[serde(default)]
     pub pool_groups: BTreeMap<u32, PoolGroup>,
+    #[serde(default)]
+    pub types: Vec<crate::library::FixtureType>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

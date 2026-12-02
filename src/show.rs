@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use egui::{Color32, Pos2, pos2};
+use egui::{Color32, Pos2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::effects::{Channel, CustomForm, Effect, Form, Path, Run, Scope, Target};
@@ -212,6 +212,24 @@ pub struct Fixture {
     pub gobo: f32,
     #[serde(default)]
     pub extra: BTreeMap<Channel, f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<Typed>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Typed {
+    pub fixture_type: String,
+    pub mode: String,
+    pub footprint: u16,
+    pub channels: Vec<Channel>,
+    #[serde(default)]
+    pub parent: Option<u32>,
+    #[serde(default)]
+    pub cell: u16,
+}
+
+pub fn module_id(parent: u32, cell: u16) -> u32 {
+    1_000_000 + parent * 1000 + cell as u32
 }
 
 fn half() -> f32 {
@@ -268,6 +286,42 @@ impl Fixture {
             Channel::Focus => self.focus,
             Channel::Gobo => self.gobo,
             extra => self.extra.get(&extra).copied().unwrap_or(extra.rest()),
+        }
+    }
+
+    pub fn has(&self, channel: Channel) -> bool {
+        match &self.typed {
+            Some(typed) => typed.channels.contains(&channel),
+            None => channel.applies(self.kind),
+        }
+    }
+
+    pub fn channel_list(&self) -> Vec<Channel> {
+        match &self.typed {
+            Some(typed) => typed.channels.clone(),
+            None => self.kind.channels().to_vec(),
+        }
+    }
+
+    pub fn footprint(&self) -> u16 {
+        match &self.typed {
+            Some(typed) if typed.parent.is_some() => 0,
+            Some(typed) => typed.footprint,
+            None => self.kind.footprint(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match &self.typed {
+            Some(Typed { parent: Some(parent), cell, .. }) => format!("{parent}.{cell}"),
+            _ => self.id.to_string(),
+        }
+    }
+
+    pub fn type_label(&self) -> String {
+        match &self.typed {
+            Some(typed) => typed.fixture_type.clone(),
+            None => self.kind.label().to_string(),
         }
     }
 }
@@ -337,6 +391,8 @@ pub struct Show {
     pub pool_colours: BTreeMap<String, [u8; 3]>,
     #[serde(default)]
     pub devices: crate::screens::DeviceGrids,
+    #[serde(default)]
+    pub types: Vec<crate::library::FixtureType>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -445,8 +501,31 @@ pub fn preset_values(value: &Value, kind: Kind) -> Values {
     }
 }
 
+fn typed_value(channel: &crate::library::TypeChannel, look: Option<&Look>) -> u16 {
+    let wide = |byte: u16| byte << 8;
+    let Some(look) = look else { return wide(channel.default) };
+    let Some(mapped) = crate::library::channel_of(&channel.attribute) else { return wide(channel.default) };
+    let unit = match mapped {
+        Channel::Dimmer => look.dimmer,
+        Channel::Pan => look.pan,
+        Channel::Tilt => look.tilt,
+        Channel::Red => look.colour.r() as f32 / 255.0,
+        Channel::Green => look.colour.g() as f32 / 255.0,
+        Channel::Blue => look.colour.b() as f32 / 255.0,
+        Channel::Shutter if look.shutter <= 0.0 => {
+            return channel.ranges.iter().find(|r| r.kind == "open").map_or(wide(channel.default), |r| wide(r.from));
+        }
+        Channel::Shutter => look.shutter,
+        Channel::Zoom => look.zoom,
+        Channel::Focus => look.focus,
+        Channel::Gobo => look.gobo,
+        other => look.channel(other),
+    };
+    (unit.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
 fn fixture_values(f: &Fixture, keep: impl Fn(Channel) -> bool) -> Values {
-    let on = |channel: Channel| channel.applies(f.kind) && keep(channel);
+    let on = |channel: Channel| f.has(channel) && keep(channel);
     Values {
         dimmer: on(Channel::Dimmer).then_some(f.dimmer),
         pan: on(Channel::Pan).then_some(f.pan),
@@ -462,7 +541,7 @@ fn fixture_values(f: &Fixture, keep: impl Fn(Channel) -> bool) -> Values {
 
 fn set_values(f: &mut Fixture, values: &Values) -> Vec<Channel> {
     let mut set = Vec::new();
-    let spot = Channel::Pan.applies(f.kind);
+    let spot = f.has(Channel::Pan);
     if let Some(level) = values.dimmer {
         f.dimmer = level;
         set.push(Channel::Dimmer);
@@ -472,22 +551,23 @@ fn set_values(f: &mut Fixture, values: &Values) -> Vec<Channel> {
         f.tilt = values.tilt.unwrap_or(f.tilt);
         set.extend([Channel::Pan, Channel::Tilt]);
     }
-    if let Some(colour) = values.colour.as_ref().filter(|_| Channel::Red.applies(f.kind)) {
+    if let Some(colour) = values.colour.as_ref().filter(|_| f.has(Channel::Red)) {
         f.colour = colour.clone();
         set.extend([Channel::Red, Channel::Green, Channel::Blue]);
     }
+    let present = f.channel_list();
     for (channel, value, slot) in [
         (Channel::Shutter, values.shutter, &mut f.shutter),
         (Channel::Zoom, values.zoom, &mut f.zoom),
         (Channel::Focus, values.focus, &mut f.focus),
         (Channel::Gobo, values.gobo, &mut f.gobo),
     ] {
-        if let Some(value) = value.filter(|_| channel.applies(f.kind)) {
+        if let Some(value) = value.filter(|_| present.contains(&channel)) {
             *slot = value;
             set.push(channel);
         }
     }
-    for (channel, value) in values.extra.iter().filter(|(c, _)| c.applies(f.kind)) {
+    for (channel, value) in values.extra.iter().filter(|(c, _)| present.contains(c)) {
         f.extra.insert(*channel, *value);
         set.push(*channel);
     }
@@ -576,7 +656,7 @@ impl Show {
         let mut fixtures = Vec::new();
         let mut patch = Patch::new(1, 1);
         let mut add = |id: u32, group: u32, name: String, kind: Kind, dimmer: f32, colour: Colour, stage: Pos2| {
-            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0, extra: BTreeMap::new() });
+            fixtures.push(Fixture { id, name, kind, group, patch: Some(patch), dimmer, pan: 0.5, tilt: 0.5, colour, stage, shutter: 0.0, zoom: 0.5, focus: 0.5, gobo: 0.0, extra: BTreeMap::new(), typed: None });
             patch = patch.next(kind.footprint(), kind.footprint());
         };
         for i in 0..8u32 {
@@ -660,6 +740,7 @@ impl Show {
             pool_groups,
             pool_colours: BTreeMap::new(),
             devices: Default::default(),
+            types: Vec::new(),
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,
@@ -736,7 +817,7 @@ impl Show {
     }
 
     pub fn remove_fixture(&mut self, id: u32) {
-        self.fixtures.retain(|f| f.id != id);
+        self.fixtures.retain(|f| f.id != id && f.typed.as_ref().is_none_or(|t| t.parent != Some(id)));
         self.selection.retain(|&s| s != id);
     }
 
@@ -753,7 +834,7 @@ impl Show {
         self.fixtures
             .iter()
             .filter(|f| Some(f.id) != ignore)
-            .find(|f| f.patch.is_some_and(|p| p.universe == patch.universe && p.address <= end && patch.address <= p.last(f.kind.footprint())))
+            .find(|f| f.patch.is_some_and(|p| p.universe == patch.universe && p.address <= end && patch.address <= p.last(f.footprint())))
             .map(|f| f.id)
     }
 
@@ -761,10 +842,80 @@ impl Show {
         let mut patch = Patch::new(1, 1);
         while let Some(id) = self.patch_conflict(patch, footprint, None) {
             let blocker = self.fixture(id).unwrap();
-            let end = blocker.patch.unwrap().last(blocker.kind.footprint());
+            let end = blocker.patch.unwrap().last(blocker.footprint());
             patch = Patch::new(patch.universe, end).next(1, footprint);
         }
         patch
+    }
+
+    pub fn import_type(&mut self, fixture: crate::library::FixtureType) -> bool {
+        let key = fixture.key();
+        let replaced = self.types.iter().position(|t| t.key() == key);
+        match replaced {
+            Some(index) => self.types[index] = fixture,
+            None => self.types.push(fixture),
+        }
+        replaced.is_none()
+    }
+
+    pub fn add_typed_fixtures(&mut self, group: u32, key: &str, mode: &str, count: u32, first_id: u32, first_patch: Option<Patch>) -> Result<Vec<u32>, String> {
+        let fixture_type = self.types.iter().find(|t| t.key() == key).cloned().ok_or("Unknown fixture type")?;
+        let mode = fixture_type.modes.iter().find(|m| m.name == mode).cloned().ok_or("Unknown mode")?;
+        if count == 0 {
+            return Err("Quantity must be at least 1".into());
+        }
+        if first_id == 0 || first_id + count > 1_000_000 {
+            return Err("IDs go from 1 to 999999".into());
+        }
+        let footprint = mode.footprint();
+        let cells = mode.cells();
+        let mut planned = Vec::new();
+        let mut patch = first_patch;
+        for i in 0..count {
+            let id = first_id + i;
+            if self.fixture(id).is_some() {
+                return Err(format!("ID {id} is already used"));
+            }
+            if let Some(p) = patch {
+                if !p.fits(footprint) {
+                    return Err(format!("{} does not fit {footprint} channels", p.label()));
+                }
+                if let Some(other) = self.patch_conflict(p, footprint, None) {
+                    return Err(format!("{} overlaps fixture {other}", p.label()));
+                }
+            }
+            planned.push((id, patch));
+            patch = patch.map(|p| p.next(footprint, footprint));
+        }
+        let kind = fixture_type.base_kind();
+        let existing = self.fixtures.len();
+        for (i, &(id, patch)) in planned.iter().enumerate() {
+            let slot = existing + i;
+            let stage = pos2(0.06 + (slot % 12) as f32 * 0.08, 0.93 - ((slot / 12) % 3) as f32 * 0.04);
+            for cell in 0..=cells {
+                let typed = Typed { fixture_type: key.to_string(), mode: mode.name.clone(), footprint, channels: mode.channels_for(cell), parent: (cell > 0).then_some(id), cell };
+                let (fixture_id, name) = if cell == 0 { (id, format!("{} {id}", fixture_type.short())) } else { (module_id(id, cell), format!("{} {id}.{cell}", fixture_type.short())) };
+                self.fixtures.push(Fixture {
+                    id: fixture_id,
+                    name,
+                    kind,
+                    group,
+                    patch: if cell == 0 { patch } else { None },
+                    dimmer: 0.0,
+                    pan: 0.5,
+                    tilt: 0.5,
+                    colour: colour("White", 255, 255, 255),
+                    stage: stage + vec2(cell as f32 * 0.012, 0.0),
+                    shutter: 0.0,
+                    zoom: 0.5,
+                    focus: 0.5,
+                    gobo: 0.0,
+                    extra: BTreeMap::new(),
+                    typed: Some(typed),
+                });
+            }
+        }
+        Ok(planned.into_iter().map(|(id, _)| id).collect())
     }
 
     pub fn add_fixtures(&mut self, group: u32, kind: Kind, count: u32, first_id: u32, first_patch: Option<Patch>) -> Result<Vec<u32>, String> {
@@ -813,6 +964,7 @@ impl Show {
                 focus: 0.5,
                 gobo: 0.0,
                 extra: BTreeMap::new(),
+                typed: None,
             });
         }
         Ok(planned.into_iter().map(|(id, _)| id).collect())
@@ -827,6 +979,11 @@ impl Show {
         }
         let fixture = self.fixture_mut(id).ok_or("Unknown fixture")?;
         fixture.id = new_id;
+        for module in self.fixtures.iter_mut().filter(|f| f.typed.as_ref().is_some_and(|t| t.parent == Some(id))) {
+            let typed = module.typed.as_mut().unwrap();
+            typed.parent = Some(new_id);
+            module.id = module_id(new_id, typed.cell);
+        }
         for selected in &mut self.selection {
             if *selected == id {
                 *selected = new_id;
@@ -836,7 +993,7 @@ impl Show {
     }
 
     pub fn set_fixture_patch(&mut self, id: u32, patch: Option<Patch>) -> Result<(), String> {
-        let footprint = self.fixture(id).ok_or("Unknown fixture")?.kind.footprint();
+        let footprint = self.fixture(id).ok_or("Unknown fixture")?.footprint();
         if let Some(p) = patch {
             if !p.fits(footprint) {
                 return Err(format!("{} does not fit {footprint} channels", p.label()));
@@ -894,7 +1051,7 @@ impl Show {
     }
 
     pub fn selected_value(&self, channel: Channel) -> Option<f32> {
-        let values: Vec<f32> = self.fixtures.iter().filter(|f| self.is_selected(f.id) && channel.applies(f.kind)).map(|f| f.channel(channel)).collect();
+        let values: Vec<f32> = self.fixtures.iter().filter(|f| self.is_selected(f.id) && f.has(channel)).map(|f| f.channel(channel)).collect();
         (!values.is_empty()).then(|| values.iter().sum::<f32>() / values.len() as f32)
     }
 
@@ -909,7 +1066,7 @@ impl Show {
     fn change_channel(&mut self, channel: Channel, change: impl Fn(f32) -> f32) -> usize {
         let changed: Vec<u32> = self
             .selected_mut()
-            .filter(|f| channel.applies(f.kind))
+            .filter(|f| f.has(channel))
             .map(|f| {
                 let level = change(f.channel(channel)).clamp(0.0, 1.0);
                 let byte = (level * 255.0).round() as u8;
@@ -965,7 +1122,7 @@ impl Show {
     }
 
     pub fn set_mark(&mut self, channel: Channel, mark: Mark) -> usize {
-        let ids: Vec<u32> = self.fixtures.iter().filter(|f| self.selection.contains(&f.id) && channel.applies(f.kind)).map(|f| f.id).collect();
+        let ids: Vec<u32> = self.fixtures.iter().filter(|f| self.selection.contains(&f.id) && f.has(channel)).map(|f| f.id).collect();
         for id in &ids {
             let touched = self.programmer.entry(*id).or_default();
             for linked in linked(channel) {
@@ -1037,7 +1194,7 @@ impl Show {
     }
 
     pub fn available_targets(&self) -> Vec<Target> {
-        let mut channels: Vec<Channel> = self.fixtures.iter().flat_map(|f| f.kind.channels().iter().copied()).collect();
+        let mut channels: Vec<Channel> = self.fixtures.iter().flat_map(|f| f.channel_list()).collect();
         channels.sort();
         channels.dedup();
         let mut targets = Vec::new();
@@ -1159,7 +1316,7 @@ impl Show {
 
     pub fn effect_targets(&self, id: u32) -> Vec<u32> {
         let Some(effect) = self.effect(id) else { return Vec::new() };
-        let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.applies(f.kind));
+        let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.applies_to(f));
         match effect.scope {
             Scope::Universal => {
                 let picked: Vec<u32> = self.selection.iter().copied().filter(fits).collect();
@@ -1253,7 +1410,7 @@ impl Show {
             for layer in &effect.layers {
                 for (index, id) in run.fixtures.iter().enumerate() {
                     let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
-                    if !layer.target.applies(look.kind) {
+                    if !base.iter().find(|f| f.id == *id).is_some_and(|f| layer.target.applies_to(f)) {
                         continue;
                     }
                     let level = effect.level(layer, index, count, now);
@@ -1325,6 +1482,21 @@ impl Show {
         let mut universes: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
         for fixture in &self.fixtures {
             let (Some(patch), Some(look)) = (fixture.patch, looks.iter().find(|l| l.id == fixture.id)) else { continue };
+            if let Some(typed) = &fixture.typed {
+                let Some(mode) = self.types.iter().find(|t| t.key() == typed.fixture_type).and_then(|t| t.modes.iter().find(|m| m.name == typed.mode)) else { continue };
+                let universe = universes.entry(patch.universe).or_insert_with(|| vec![0; UNIVERSE_SIZE as usize]);
+                for channel in &mode.channels {
+                    let source = if channel.cell == 0 { Some(look) } else { looks.iter().find(|l| l.id == module_id(fixture.id, channel.cell)) };
+                    let raw = typed_value(channel, source);
+                    let bytes: Vec<u8> = if channel.offsets.len() >= 2 { vec![(raw >> 8) as u8, (raw & 0xff) as u8] } else { vec![(raw >> 8) as u8] };
+                    for (offset, byte) in channel.offsets.iter().zip(bytes) {
+                        if let Some(slot) = universe.get_mut(patch.address as usize + *offset as usize - 2) {
+                            *slot = byte;
+                        }
+                    }
+                }
+                continue;
+            }
             let [r, g, b] = [look.colour.r(), look.colour.g(), look.colour.b()];
             let channels: Vec<u8> = match fixture.kind {
                 Kind::Spot => {
@@ -1474,7 +1646,7 @@ impl Show {
         };
         for fixture in self.fixtures.iter().filter(|f| self.selection.contains(&f.id)) {
             let applied = self.applied.entry(fixture.id).or_default();
-            for channel in covered.iter().filter(|c| c.applies(fixture.kind)) {
+            for channel in covered.iter().filter(|c| fixture.has(**c)) {
                 applied.insert(*channel, (attribute, number));
             }
         }
@@ -1539,6 +1711,37 @@ mod tests {
             assert_eq!(show.patch_conflict(f.patch.unwrap(), f.kind.footprint(), Some(f.id)), None);
         }
         assert_eq!(show.group_fixtures(2).count(), 4);
+    }
+
+    #[test]
+    fn imported_types_patch_modules_and_output_dmx() {
+        let mut show = Show::empty("Test");
+        let bar = crate::library::FixtureType::read(crate::library::tests::BAR.as_bytes()).unwrap();
+        assert!(show.import_type(bar.clone()));
+        assert!(!show.import_type(bar), "importing again updates it");
+        let patch = show.next_free_patch(9);
+        let ids = show.add_typed_fixtures(1, "Test Bar 3", "Cells", 2, 101, Some(patch)).unwrap();
+        assert_eq!(ids, vec![101, 102]);
+        let labels: Vec<String> = show.fixtures.iter().filter(|f| f.typed.is_some()).map(|f| f.label()).collect();
+        assert_eq!(labels, ["101", "101.1", "101.2", "102", "102.1", "102.2"]);
+        assert!(show.fixture(101).unwrap().has(Channel::Pan));
+        assert!(!show.fixture(101).unwrap().has(Channel::Red));
+        assert!(show.fixture(module_id(101, 2)).unwrap().has(Channel::Blue));
+        assert_eq!(show.patch_conflict(patch, 1, None), Some(101));
+        show.select(&[101, module_id(101, 2)]);
+        show.set_dimmer(1.0);
+        show.set_channel(Channel::Red, 1.0);
+        show.set_channel(Channel::Green, 0.0);
+        show.set_channel(Channel::Blue, 0.0);
+        show.set_channel(Channel::Pan, 1.0);
+        let dmx = show.dmx(&show.live(0.0));
+        let base = patch.address as usize - 1;
+        let universe = &dmx[&patch.universe];
+        assert_eq!(universe[base], 255, "dimmer");
+        assert_eq!(&universe[base + 4..base + 7], &[255, 0, 0], "module 2 is red");
+        assert_eq!(&universe[base + 7..base + 9], &[255, 255], "16 bit pan");
+        show.remove_fixture(101);
+        assert!(show.fixture(module_id(101, 1)).is_none(), "modules go with their fixture");
     }
 
     #[test]

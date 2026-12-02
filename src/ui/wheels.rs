@@ -42,7 +42,7 @@ impl Console {
 
     fn selected_channels(&self) -> Vec<Channel> {
         let any = self.show.selection.is_empty();
-        let mut channels: Vec<Channel> = self.show.fixtures.iter().filter(|f| any || self.show.is_selected(f.id)).flat_map(|f| f.kind.channels().iter().copied()).collect();
+        let mut channels: Vec<Channel> = self.show.fixtures.iter().filter(|f| any || self.show.is_selected(f.id)).flat_map(|f| f.channel_list()).collect();
         channels.sort();
         channels.dedup();
         channels
@@ -88,7 +88,7 @@ impl Console {
             WheelTarget::Phasing => ("Phase type".into(), layer.map(|l| l.phasing.name().to_string()).unwrap_or_default()),
             WheelTarget::Param(param) => (param.name().into(), layer.map(|l| param.text(l)).unwrap_or_default()),
             WheelTarget::Channel(channel) => {
-                let presets: Vec<Option<(Attribute, u16)>> = self.show.selection.iter().filter(|id| self.show.fixture(**id).is_some_and(|f| channel.applies(f.kind))).map(|id| self.show.applied_preset(*id, channel)).collect();
+                let presets: Vec<Option<(Attribute, u16)>> = self.show.selection.iter().filter(|id| self.show.fixture(**id).is_some_and(|f| f.has(channel))).map(|id| self.show.applied_preset(*id, channel)).collect();
                 let value = match presets.first() {
                     Some(Some((attribute, number))) if presets.iter().all(|p| *p == presets[0]) => {
                         self.show.pool(*attribute).presets.get(number).map_or_else(|| format!("Preset {}.{number}", attribute.index()), |p| p.name.clone())
@@ -157,7 +157,7 @@ impl Console {
         match target {
             WheelTarget::Channel(channel) => {
                 let any = self.show.selection.is_empty();
-                let ids: Vec<u32> = self.show.fixtures.iter().filter(|f| (any || self.show.is_selected(f.id)) && channel.applies(f.kind)).map(|f| f.id).collect();
+                let ids: Vec<u32> = self.show.fixtures.iter().filter(|f| (any || self.show.is_selected(f.id)) && f.has(channel)).map(|f| f.id).collect();
                 if !any && ids.iter().any(|id| self.show.mark(*id, channel) == Mark::Active) {
                     PROGRAMMER
                 } else if !any && ids.iter().any(|id| self.show.mark(*id, channel) != Mark::Untouched) {

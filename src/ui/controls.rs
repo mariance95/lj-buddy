@@ -424,7 +424,7 @@ impl Console {
 
     fn colour_picker_body(&mut self, ui: &mut Ui, side: f32) {
         let selected = !self.show.selection.is_empty();
-        let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && Channel::Red.applies(f.kind)).map_or(Color32::WHITE, |f| f.colour.rgb);
+        let colour = self.show.fixtures.iter().find(|f| self.show.is_selected(f.id) && f.has(Channel::Red)).map_or(Color32::WHITE, |f| f.colour.rgb);
         ui.allocate_ui_with_layout(vec2(side + 44.0, side + 70.0), Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.horizontal(|ui| {
@@ -451,7 +451,7 @@ impl Console {
     fn feature_channels(&self) -> Vec<Channel> {
         let picked: Vec<&crate::show::Fixture> = self.show.fixtures.iter().filter(|f| self.show.is_selected(f.id)).collect();
         let fixtures = if picked.is_empty() { self.show.fixtures.iter().collect() } else { picked };
-        let mut channels: Vec<Channel> = fixtures.iter().flat_map(|f| f.kind.channels().iter().copied()).collect();
+        let mut channels: Vec<Channel> = fixtures.iter().flat_map(|f| f.channel_list()).collect();
         channels.sort();
         channels.dedup();
         channels

@@ -18,6 +18,7 @@ mod effects;
 mod executors;
 mod files;
 mod history;
+mod library;
 mod pages;
 mod pools;
 mod programmer;
@@ -228,6 +229,7 @@ pub struct Console {
     attributes_open: bool,
     attributes_button: Rect,
     attributes_rect: Rect,
+    library_open: bool,
 }
 
 impl Console {
@@ -352,6 +354,7 @@ impl Console {
             attributes_open: false,
             attributes_button: Rect::NOTHING,
             attributes_rect: Rect::NOTHING,
+            library_open: false,
         }
     }
 
@@ -394,6 +397,7 @@ impl Console {
             || self.exec_editor.is_some()
             || self.store_choice.is_some()
             || self.effect_store_choice.is_some()
+            || self.library_open
             || self.attribute_picker
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
@@ -1161,6 +1165,7 @@ impl eframe::App for Console {
         self.effect_overwrite_dialog(&ctx);
         self.picker(&ctx);
         self.add_fixtures_dialog(&ctx);
+        self.library_dialog(&ctx);
         self.adapter_dialog(&ctx);
         self.usb_dialog(&ctx);
         self.entry_dialog(&ctx);
@@ -2398,7 +2403,7 @@ mod screen_tests {
         assert_eq!(harness.state().show.groups.last().unwrap().name, "Front");
 
         tap(&mut harness, "+ Add fixtures");
-        tap(&mut harness, "LED wash\n8 ch");
+        tap(&mut harness, "LED wash · 8 ch");
         tap(&mut harness, "Quantity");
         type_in(&mut harness, "6");
         tap(&mut harness, "First ID");
@@ -2600,5 +2605,32 @@ mod screen_tests {
         assert_eq!(effect.layers.len(), 2);
         assert!(effect.fixtures.contains(&3));
         assert_eq!(effect.layers[1].speed.from, 3.0, "pan/tilt effects start at 3 bpm");
+    }
+
+    #[test]
+    fn imported_fixtures_show_modules_in_the_sheet() {
+        let mut harness = harness();
+        let bar = crate::library::FixtureType::read(crate::library::tests::BAR.as_bytes()).unwrap();
+        harness.state_mut().show.import_type(bar);
+        tap(&mut harness, "Setup");
+        tap(&mut harness, "Fixtures");
+        tap(&mut harness, "+ Add fixtures");
+        tap(&mut harness, "Type Test Bar 3 Cells");
+        save(&mut harness, "add-imported");
+        tap(&mut harness, "Add");
+        let state = harness.state();
+        let added = state.show.fixtures.iter().filter(|f| f.typed.is_some()).count();
+        assert_eq!(added, 3, "the fixture and its two modules");
+        let first = state.show.fixtures.iter().find(|f| f.typed.as_ref().is_some_and(|t| t.parent.is_none())).unwrap().id;
+        assert!(state.show.fixture(crate::show::module_id(first, 2)).is_some());
+        tap(&mut harness, "Setup");
+        open(&mut harness, (0, 0), "Sheets", "Fixture sheet");
+        harness.state_mut().screens[0].panels[0].area = Area { x: 0, y: 0, w: 16, h: 8 };
+        harness.state_mut().show.fixtures.retain(|f| f.id < 9 || f.typed.is_some());
+        harness.state_mut().show.select(&[1]);
+        harness.state_mut().show.set_dimmer(0.5);
+        harness.run();
+        save(&mut harness, "sheet-modules");
+        assert!(harness.query_by_label(&format!("{first}.2")).is_some());
     }
 }

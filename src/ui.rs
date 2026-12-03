@@ -11,6 +11,7 @@ use crate::screens::{self, FaderScreen, Grid, Page, PoolKind, SCREENS_PER_PAGE, 
 use crate::show::{Camera, POOL_SIZE, Show};
 use crate::theme::{ACCENT, BG, DIM, ERROR, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
+mod actions;
 mod banks;
 mod clock;
 mod commands;
@@ -258,6 +259,8 @@ pub struct Console {
     band_start: Option<Pos2>,
     edit_bar_rect: Rect,
     controls_left: bool,
+    action_editor: Option<u16>,
+    action_line: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -412,6 +415,8 @@ impl Console {
             band_start: None,
             edit_bar_rect: Rect::NOTHING,
             controls_left: false,
+            action_editor: None,
+            action_line: String::new(),
         }
     }
 
@@ -460,6 +465,7 @@ impl Console {
             || self.effect_store_choice.is_some()
             || self.library_open
             || self.copy_plan.is_some()
+            || self.action_editor.is_some()
             || self.attribute_picker
             || self.effect_switch.is_some()
             || self.style_editor.is_some()
@@ -1322,6 +1328,7 @@ impl eframe::App for Console {
         self.pool_colour_dialog(&ctx);
         self.window_options_dialog(&ctx);
         self.screen_options_dialog(&ctx);
+        self.action_editor_dialog(&ctx);
         if self.screens[self.current].panels.iter().any(|p| p.view == View::Clock) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
@@ -3224,5 +3231,31 @@ mod screen_tests {
         assert_eq!(harness.state().screens[1].name.as_deref(), Some("Warm"));
         assert_eq!(harness.state().bank_name(0), "Fader 1");
         save(&mut harness, "screen-names");
+    }
+
+    #[test]
+    fn actions_run_their_commands() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        open(&mut harness, (0, 0), "Pools", "Actions");
+        tap(&mut harness, "Action 1");
+        assert!(harness.state().show.actions.is_empty(), "a tap on an empty place does nothing");
+        right_click(&mut harness, "Action 1");
+        assert_eq!(harness.state().action_editor, Some(1));
+        for line in ["Fixture 1 Thru 2", "At 60"] {
+            harness.state_mut().action_line = line.into();
+            tap(&mut harness, "Add");
+        }
+        save(&mut harness, "action-editor");
+        tap(&mut harness, "Close");
+        assert_eq!(harness.state().show.actions[&1].lines, vec!["Fixture 1 Thru 2".to_string(), "At 60".into()]);
+        tap(&mut harness, "Action 1");
+        assert!((harness.state().show.fixture(2).unwrap().dimmer - 0.6).abs() < 0.01, "the lines run one after the other");
+
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Label");
+        tap(&mut harness, "Action 1");
+        assert!(harness.state().entry.as_ref().is_some_and(|e| e.keyboard), "the keyboard always shows");
+        save(&mut harness, "entry-keyboard");
     }
 }

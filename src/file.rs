@@ -47,6 +47,8 @@ pub struct Common {
     pub pool_colours: BTreeMap<String, [u8; 3]>,
     #[serde(default)]
     pub devices: crate::screens::DeviceGrids,
+    #[serde(default)]
+    pub actions: BTreeMap<u16, crate::show::ActionMacro>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

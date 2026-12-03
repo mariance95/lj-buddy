@@ -36,6 +36,7 @@ impl SetupTab {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Field {
     ScreenName(usize),
+    ActionName(u16),
     BankName(usize),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     WebPort,
@@ -84,8 +85,13 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn with_keyboard(mut self) -> Self {
+        self.keyboard = true;
+        self
+    }
+
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None, fresh: true }
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None, fresh: true }.with_keyboard()
     }
 
     pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
@@ -800,10 +806,10 @@ impl Console {
     pub(super) fn entry_dialog(&mut self, ctx: &egui::Context) {
         let Some(entry) = &mut self.entry else { return };
         let mut ok = false;
-        let mut cancel = false;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         let mut function: Option<&str> = None;
-        let modal = egui::Modal::new(Id::unique("entry")).show(ctx, |ui| {
+        let centre = ctx.content_rect().center();
+        let modal = egui::Area::new(Id::unique("entry")).order(egui::Order::Foreground).movable(true).pivot(Align2::CENTER_CENTER).default_pos(centre).show(ctx, |ui| egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
             let key = vec2(if entry.letters { 58.0 } else { 84.0 }, 56.0);
             ui.label(RichText::new(&entry.title).size(17.0).strong());
             ui.add_space(4.0);
@@ -832,15 +838,10 @@ impl Console {
                         ok = true;
                     }
                 });
-                let plus = ui.add(egui::Button::selectable(entry.keyboard, RichText::new("+").size(22.0)).min_size(vec2(56.0, 56.0)));
-                plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Keyboard"));
-                if plus.clicked() {
-                    entry.keyboard = !entry.keyboard;
-                }
                 let close = ui.add(egui::Button::new(RichText::new("X").size(20.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(56.0, 56.0)));
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                 if close.clicked() {
-                    cancel = true;
+                    ok = true;
                 }
             });
             match &entry.error {
@@ -944,7 +945,8 @@ impl Console {
             if accent_button(ui, "OK", vec2(140.0, 56.0)).clicked() {
                 ok = true;
             }
-        });
+        }));
+        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !modal.response.rect.contains(p)));
         if let (Some(name), Some(Field::ChannelValue(channel))) = (function, self.entry.as_ref().map(|e| e.field)) {
             self.checkpoint();
             let mark = match name {
@@ -966,10 +968,9 @@ impl Console {
                 Ok(()) => self.entry = None,
                 Err(error) => self.entry.as_mut().unwrap().error = Some(error),
             }
-        } else if cancel || modal.should_close() {
-            let commits = self.entry.as_ref().is_some_and(|e| e.letters);
-            if commits && let Err(error) = self.apply_entry() {
-                self.entry.as_mut().unwrap().error = Some(error);
+        } else if outside {
+            if self.apply_entry().is_err() {
+                self.entry = None;
                 return;
             }
             self.entry = None;
@@ -1107,6 +1108,12 @@ impl Console {
                     return Err("Use a port from 1024 to 65535".into());
                 }
                 self.settings.web.port = port;
+            }
+            Field::ActionName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(action) = self.show.actions.get_mut(&number) {
+                    action.name = name;
+                }
             }
             Field::ScreenName(index) => {
                 let name = non_empty(&text)?.to_string();

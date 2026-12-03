@@ -411,6 +411,8 @@ pub struct Show {
     pub types: Vec<crate::library::FixtureType>,
     #[serde(default)]
     pub exec_defaults: ExecDefaults,
+    #[serde(default)]
+    pub actions: BTreeMap<u16, ActionMacro>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -421,6 +423,12 @@ pub struct Show {
     pub fresh: bool,
     #[serde(skip)]
     pub blind: Option<(Vec<Fixture>, BTreeMap<u32, Touched>)>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ActionMacro {
+    pub name: String,
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -769,6 +777,7 @@ impl Show {
             devices: Default::default(),
             types: Vec::new(),
             exec_defaults: ExecDefaults::default(),
+            actions: BTreeMap::new(),
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,

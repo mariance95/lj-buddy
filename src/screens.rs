@@ -46,6 +46,7 @@ pub enum View {
     PagePool,
     SequencePool,
     CameraPool,
+    ActionPool,
     CueSheet,
     SequenceSheet,
     EffectSheet,
@@ -66,6 +67,7 @@ pub enum PoolKind {
     Pages,
     Sequences,
     Views,
+    Actions,
 }
 
 impl View {
@@ -81,6 +83,7 @@ impl View {
             View::PagePool => "Pages",
             View::SequencePool => "Sequences",
             View::CameraPool => "Views",
+            View::ActionPool => "Actions",
             View::CueSheet => "Cue sheet",
             View::SequenceSheet => "Sequence sheet",
             View::EffectSheet => "Effects sheet",
@@ -102,6 +105,7 @@ impl View {
             View::PagePool => Some(PoolKind::Pages),
             View::SequencePool => Some(PoolKind::Sequences),
             View::CameraPool => Some(PoolKind::Views),
+            View::ActionPool => Some(PoolKind::Actions),
             _ => None,
         }
     }
@@ -151,7 +155,7 @@ pub struct Category {
 pub fn categories() -> Vec<Category> {
     vec![
         Category { name: "Presets", views: Attribute::ALL.iter().map(|&a| View::Pool(a)).collect() },
-        Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool] },
+        Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool, View::ActionPool] },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
         Category { name: "Others", views: vec![View::ColourPicker, View::EffectEditor, View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![View::Clock, View::Controls, View::Programmer, View::Wheels] },

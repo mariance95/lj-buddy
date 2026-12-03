@@ -47,6 +47,7 @@ impl Console {
                 styles: self.show.styles.clone(),
                 pool_colours: self.show.pool_colours.clone(),
                 devices: self.show.devices,
+                actions: self.show.actions.clone(),
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone(), types: self.show.types.clone() },
@@ -75,6 +76,7 @@ impl Console {
         show.styles = common.styles;
         show.pool_colours = common.pool_colours;
         show.devices = common.devices;
+        show.actions = common.actions;
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;

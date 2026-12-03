@@ -15,6 +15,7 @@ pub(super) fn pool_title(kind: PoolKind) -> &'static str {
         PoolKind::Pages => "Pages",
         PoolKind::Sequences => "Sequences",
         PoolKind::Views => "Views",
+        PoolKind::Actions => "Actions",
     }
 }
 
@@ -99,6 +100,7 @@ pub(super) fn pool_name(kind: PoolKind) -> &'static str {
         PoolKind::Pages => "Page",
         PoolKind::Sequences => "Sequence",
         PoolKind::Views => "View",
+        PoolKind::Actions => "Action",
     }
 }
 
@@ -194,6 +196,7 @@ impl Console {
             }),
             PoolKind::Views => self.show.views.get(&number).map(|v| Slot { links: v.fixtures.keys().copied().collect(), ..Slot::plain(v.name.clone(), self.current_view == Some(number)) }),
             PoolKind::Pages => self.pages.get(&number).map(|p| Slot::plain(p.name.clone(), number == self.page)),
+            PoolKind::Actions => self.show.actions.get(&number).map(|a| Slot::plain(a.name.clone(), false)),
             PoolKind::Sequences => self.show.sequences.get(&(number as u32)).map(|s| {
                 let mut links: Vec<u32> = s.cues.iter().flat_map(|c| c.values.keys().copied()).collect();
                 links.sort_unstable();
@@ -383,6 +386,7 @@ impl Console {
                 self.message = Ok(format!("{name} on the stage view"));
             }
             PoolKind::Pages if exists => self.go_page(number),
+            PoolKind::Actions if exists => self.run_action_macro(number),
             PoolKind::Sequences if exists => {
                 let sequence = &self.show.sequences[&(number as u32)];
                 self.message = Ok(format!("{} has {} cues. Use Assign to put it on an executor.", sequence.name, sequence.cues.len()));
@@ -594,7 +598,7 @@ impl Console {
                 }
                 stored
             }
-            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages) => {
+            (Function::Store | Function::Move | Function::Copy, PoolKind::Sequences) | (Function::Store, PoolKind::Pages | PoolKind::Actions) => {
                 self.message = Err(format!("{} does not work on {}s yet", function.name(), pool_name(kind)));
                 false
             }
@@ -618,6 +622,9 @@ impl Console {
                     }
                     PoolKind::Sequences => {
                         self.show.sequences.remove(&(number as u32));
+                    }
+                    PoolKind::Actions => {
+                        self.show.actions.remove(&number);
                     }
                     PoolKind::Groups => {
                         self.show.pool_groups.remove(&(number as u32));
@@ -643,6 +650,7 @@ impl Console {
                     PoolKind::Pages => Field::PageName(number),
                     PoolKind::Sequences => Field::SequenceName(number as u32),
                     PoolKind::Groups => Field::PoolGroupName(number as u32),
+                    PoolKind::Actions => Field::ActionName(number),
                 };
                 self.entry = Some(Entry::letters(field, format!("Name for {name}"), current));
                 true
@@ -681,6 +689,17 @@ impl Console {
                                 match previous {
                                     Some(previous) => self.show.pool_groups.insert(from, previous),
                                     None => self.show.pool_groups.remove(&from),
+                                };
+                            }
+                            true
+                        }
+                        PoolKind::Actions => {
+                            let action = self.show.actions[&from].clone();
+                            let previous = self.show.actions.insert(number, action);
+                            if moving {
+                                match previous {
+                                    Some(previous) => self.show.actions.insert(from, previous),
+                                    None => self.show.actions.remove(&from),
                                 };
                             }
                             true

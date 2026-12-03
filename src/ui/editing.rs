@@ -123,6 +123,13 @@ impl Console {
             }
             PoolKind::Pages => self.go_page(number),
             PoolKind::Sequences => {}
+            PoolKind::Actions => {
+                if !exists {
+                    self.checkpoint();
+                    self.show.actions.insert(number, crate::show::ActionMacro { name: format!("Action {number}"), lines: Vec::new() });
+                }
+                self.action_editor = Some(number);
+            }
         }
     }
 

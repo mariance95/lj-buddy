@@ -222,6 +222,17 @@ pub struct Fixture {
 pub struct Place {
     pub offset: [f32; 3],
     pub rotation: [f32; 3],
+    #[serde(default)]
+    pub absolute: bool,
+}
+
+impl Place {
+    pub const ORIGIN: Place = Place { offset: [0.0; 3], rotation: [0.0; 3], absolute: true };
+}
+
+pub fn stage_base(kind: Kind, stage: Pos2) -> [f32; 3] {
+    let height = if kind == Kind::Blinder { 4.5 } else { 6.0 };
+    [(stage.x - 0.5) * 12.0, height, (stage.y - 0.5) * 10.0]
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -814,6 +825,11 @@ impl Show {
         }
         self.pools.sort_by_key(|p| p.attribute.index());
         self.effects.retain(|e| e.id != DRAFT);
+        for fixture in self.fixtures.iter_mut().filter(|f| !f.place.absolute) {
+            let base = stage_base(fixture.kind, fixture.stage);
+            fixture.place.offset = [base[0] + fixture.place.offset[0], base[1] + fixture.place.offset[1], base[2] + fixture.place.offset[2]];
+            fixture.place.absolute = true;
+        }
         let kinds: BTreeMap<u32, Kind> = self.fixtures.iter().map(|f| (f.id, f.kind)).collect();
         for preset in self.pools.iter_mut().flat_map(|p| p.presets.values_mut()) {
             if preset.values.is_empty() {
@@ -950,7 +966,7 @@ impl Show {
                     gobo: 0.0,
                     extra: BTreeMap::new(),
                     typed: Some(typed),
-                    place: Place::default(),
+                    place: Place::ORIGIN,
                 });
             }
         }
@@ -1004,7 +1020,7 @@ impl Show {
                 gobo: 0.0,
                 extra: BTreeMap::new(),
                 typed: None,
-                place: Place::default(),
+                place: Place::ORIGIN,
             });
         }
         Ok(planned.into_iter().map(|(id, _)| id).collect())
@@ -1106,6 +1122,66 @@ impl Show {
 
     pub fn set_channel(&mut self, channel: Channel, level: f32) -> usize {
         self.change_channel(channel, |_| level)
+    }
+
+    pub fn set_fixture_channel(&mut self, id: u32, channel: Channel, level: f32) {
+        let saved = std::mem::replace(&mut self.selection, vec![id]);
+        let fresh = self.fresh;
+        self.change_channel(channel, |_| level);
+        self.selection = saved;
+        self.fresh = fresh;
+    }
+
+    pub fn dmx_owner(&self, universe: u16, address: u16) -> Option<(u32, Channel, bool)> {
+        for fixture in &self.fixtures {
+            let Some(patch) = fixture.patch.filter(|p| p.universe == universe && p.address <= address) else { continue };
+            let offset = address - patch.address;
+            if let Some(typed) = &fixture.typed {
+                let Some(mode) = self.types.iter().find(|t| t.key() == typed.fixture_type).and_then(|t| t.modes.iter().find(|m| m.name == typed.mode)) else { continue };
+                for channel in &mode.channels {
+                    if let Some(at) = channel.offsets.iter().position(|o| *o == offset + 1) {
+                        let id = if channel.cell == 0 { fixture.id } else { module_id(fixture.id, channel.cell) };
+                        return crate::library::channel_of(&channel.attribute).map(|c| (id, c, at > 0));
+                    }
+                }
+                continue;
+            }
+            let layout: &[(Channel, bool)] = match fixture.kind {
+                Kind::Spot => &[
+                    (Channel::Dimmer, false),
+                    (Channel::Pan, false),
+                    (Channel::Pan, true),
+                    (Channel::Tilt, false),
+                    (Channel::Tilt, true),
+                    (Channel::Red, false),
+                    (Channel::Green, false),
+                    (Channel::Blue, false),
+                    (Channel::Shutter, false),
+                    (Channel::Zoom, false),
+                    (Channel::Focus, false),
+                    (Channel::Gobo, false),
+                    (Channel::ColourWheel, false),
+                    (Channel::Prism, false),
+                    (Channel::PrismRotation, false),
+                    (Channel::Frost, false),
+                ],
+                Kind::Wash => &[
+                    (Channel::Dimmer, false),
+                    (Channel::Red, false),
+                    (Channel::Green, false),
+                    (Channel::Blue, false),
+                    (Channel::Shutter, false),
+                    (Channel::Zoom, false),
+                    (Channel::White, false),
+                    (Channel::Control, false),
+                ],
+                Kind::Blinder => &[(Channel::Dimmer, false)],
+            };
+            if let Some((channel, fine)) = layout.get(offset as usize) {
+                return Some((fixture.id, *channel, *fine));
+            }
+        }
+        None
     }
 
     pub fn nudge_channel(&mut self, channel: Channel, delta: f32) -> usize {
@@ -1370,12 +1446,17 @@ impl Show {
     pub fn effect_targets(&self, id: u32) -> Vec<u32> {
         let Some(effect) = self.effect(id) else { return Vec::new() };
         let fits = |id: &u32| self.fixture(*id).is_some_and(|f| effect.applies_to(f));
-        match effect.scope {
-            Scope::Universal => {
-                let picked: Vec<u32> = self.selection.iter().copied().filter(fits).collect();
-                if picked.is_empty() { self.fixtures.iter().map(|f| f.id).filter(fits).collect() } else { picked }
+        if effect.layers.iter().any(|l| effect.scope_of(l) == Scope::Universal) {
+            let picked: Vec<u32> = self.selection.iter().copied().filter(fits).collect();
+            if picked.is_empty() { self.fixtures.iter().map(|f| f.id).filter(fits).collect() } else { picked }
+        } else {
+            let mut union: Vec<u32> = Vec::new();
+            for id in effect.layers.iter().flat_map(|l| effect.fixtures_of(l).iter()).copied().filter(fits) {
+                if !union.contains(&id) {
+                    union.push(id);
+                }
             }
-            Scope::Selective => effect.fixtures.iter().copied().filter(fits).collect(),
+            union
         }
     }
 
@@ -1448,9 +1529,11 @@ impl Show {
 
         for effect in &self.effects {
             let Some(run) = &effect.run else { continue };
-            let count = run.fixtures.len();
             for layer in &effect.layers {
-                for (index, id) in run.fixtures.iter().enumerate() {
+                let fixtures: &[u32] = if effect.scope_of(layer) == Scope::Selective { effect.fixtures_of(layer) } else { &run.fixtures };
+                let count = fixtures.len();
+                let relative = effect.relative_of(layer);
+                for (index, id) in fixtures.iter().enumerate() {
                     let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
                     if !base.iter().find(|f| f.id == *id).is_some_and(|f| layer.target.applies_to(f)) {
                         continue;
@@ -1461,7 +1544,7 @@ impl Show {
                     match layer.target {
                         Target::Position => {
                             let (x, y) = layer.point(&params, degrees, &self.forms);
-                            if effect.relative {
+                            if relative {
                                 look.pan += x / 200.0 * level;
                                 look.tilt += y / 200.0 * level;
                             } else {
@@ -1478,7 +1561,7 @@ impl Show {
                         Target::Channel(channel) => {
                             let value = layer.value(&params, degrees, &self.forms);
                             let unit = (value + 100.0) / 200.0;
-                            if effect.relative && channel != Channel::Pan && channel != Channel::Tilt {
+                            if relative && channel != Channel::Pan && channel != Channel::Tilt {
                                 let shift = (unit - 0.5) * level;
                                 match channel {
                                     Channel::Dimmer => look.dimmer = (look.dimmer + shift).clamp(0.0, 1.0),
@@ -1499,7 +1582,7 @@ impl Show {
                                 }
                                 continue;
                             }
-                            if !effect.relative && matches!(channel, Channel::Pan | Channel::Tilt) {
+                            if !relative && matches!(channel, Channel::Pan | Channel::Tilt) {
                                 let slot = if channel == Channel::Pan { &mut look.pan } else { &mut look.tilt };
                                 *slot += (unit - *slot) * level;
                                 continue;
@@ -2012,6 +2095,23 @@ mod tests {
         show.effect_mut(DRAFT).unwrap().scope = Scope::Selective;
         show.select(&[2]);
         assert_eq!(show.effect_targets(DRAFT), vec![1, 11]);
+        {
+            let mut layered = Effect::new(40, Target::Channel(Channel::Dimmer), vec![1]);
+            layered.layers.push(crate::effects::Layer::new(Target::Channel(Channel::Shutter)));
+            layered.set_layer_mode(0, Some(Scope::Selective), None, Some(vec![3]));
+            layered.set_layer_mode(1, Some(Scope::Universal), Some(true), None);
+            assert_eq!((layered.scope, layered.relative), (Scope::Universal, false), "mixed layers make a universal effect");
+            assert_eq!(layered.fixtures_of(&layered.layers[0]), &[3]);
+            assert!(layered.relative_of(&layered.layers[1]) && !layered.relative_of(&layered.layers[0]));
+            let mut probe = Show::demo();
+            probe.effects.push(layered);
+            probe.select(&[2]);
+            probe.start_effect(40, 0.0).unwrap();
+            let live = probe.live(0.3);
+            let dimmer = |id: u32| live.iter().find(|l| l.id == id).unwrap().dimmer;
+            assert!(dimmer(3) > 0.0, "the selective dimmer layer runs on its own fixture");
+            assert_eq!(dimmer(2), probe.fixture(2).unwrap().dimmer, "the dimmer layer leaves the selection alone");
+        }
         assert!(show.copy_effect(5, 9));
         assert!(show.move_effect(9, 5));
         assert_eq!(show.effect(9).unwrap().layers[0].target, Target::Position);

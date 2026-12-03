@@ -526,23 +526,27 @@ impl Console {
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
             ui.label(RichText::new("SELECTION").monospace().color(DIM));
+            let current = &effect.layers[selected];
+            let (scope_now, relative_now, own) = (effect.scope_of(current), effect.relative_of(current), effect.fixtures_of(current).len());
+            ui.label(RichText::new(current.target.name()).size(14.0).strong().color(PINK));
             for scope in Scope::ALL {
-                if ui.add(egui::Button::selectable(effect.scope == scope, RichText::new(scope.name()).size(15.0)).min_size(vec2(110.0, 44.0))).clicked() {
-                    effect.scope = scope;
+                if ui.add(egui::Button::selectable(scope_now == scope, RichText::new(scope.name()).size(15.0)).min_size(vec2(110.0, 44.0))).clicked() && scope != scope_now {
+                    let take = (scope == Scope::Selective && own == 0).then(|| self.show.selection.clone());
+                    effect.set_layer_mode(selected, Some(scope), None, take);
                 }
             }
             ui.label(RichText::new("|").size(20.0).color(DIM));
             for (relative, name) in [(false, "Absolute"), (true, "Relative")] {
-                if ui.add(egui::Button::selectable(effect.relative == relative, RichText::new(name).size(15.0)).min_size(vec2(100.0, 44.0))).clicked() {
-                    effect.relative = relative;
+                if ui.add(egui::Button::selectable(relative_now == relative, RichText::new(name).size(15.0)).min_size(vec2(100.0, 44.0))).clicked() && relative != relative_now {
+                    effect.set_layer_mode(selected, None, Some(relative), None);
                 }
             }
-            if effect.scope == Scope::Selective && ui.add(egui::Button::new(RichText::new("Take selection").size(15.0)).min_size(vec2(140.0, 44.0))).clicked() {
-                effect.fixtures = self.show.selection.clone();
+            if scope_now == Scope::Selective && ui.add(egui::Button::new(RichText::new("Take selection").size(15.0)).min_size(vec2(140.0, 44.0))).clicked() {
+                effect.set_layer_mode(selected, None, None, Some(self.show.selection.clone()));
             }
-            let info = match effect.scope {
+            let info = match scope_now {
                 Scope::Universal => format!("Runs on the selection when it starts (or on every fixture that fits). Preview: {}", preview.len()),
-                Scope::Selective => format!("Only its own {} fixtures", effect.fixtures.len()),
+                Scope::Selective => format!("Only its own {own} fixtures"),
             };
             ui.label(RichText::new(info).color(DIM));
         });

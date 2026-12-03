@@ -244,11 +244,16 @@ pub struct Console {
     console_open: bool,
     console_button: Rect,
     tab_at: f64,
-    sheet_scroll: Option<(usize, bool)>,
+    sheet_link: Option<(usize, usize, View)>,
+    sheet_cursor: (usize, usize),
+    sheet_hold: bool,
+    sheet_reveal: bool,
+    sheet_backup: Option<sheets::SheetBackup>,
     world_edit: bool,
     world_tool: stage3d::WorldTool,
     world_axis: stage3d::Axis,
     align_amount: [f32; 4],
+    align_base: Option<Vec<(u32, crate::show::Place)>>,
     copy_source: Option<CopySource>,
     armed_line: bool,
     controls_anchor: Option<Rect>,
@@ -400,11 +405,16 @@ impl Console {
             console_open: false,
             console_button: Rect::NOTHING,
             tab_at: 0.0,
-            sheet_scroll: None,
+            sheet_link: None,
+            sheet_cursor: (0, 0),
+            sheet_hold: true,
+            sheet_reveal: false,
+            sheet_backup: None,
             world_edit: false,
             world_tool: stage3d::WorldTool::Move,
             world_axis: stage3d::Axis::Local,
             align_amount: [0.0; 4],
+            align_base: None,
             copy_source: None,
             armed_line: false,
             controls_anchor: None,
@@ -1266,13 +1276,6 @@ fn toggle_button(ui: &mut Ui, text: &str, on: bool, width: f32, accent: Color32)
     ui.add(egui::Button::new(RichText::new(text).strong().size(size).color(ink)).fill(fill).wrap_mode(egui::TextWrapMode::Extend).min_size(vec2(width, 60.0)))
 }
 
-fn level_bar(ui: &mut Ui, level: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(56.0, 6.0), Sense::hover());
-    ui.painter().rect(rect, 3.0, Color32::BLACK, Stroke::new(1.0, LINE), StrokeKind::Inside);
-    let filled = Rect::from_min_size(rect.min, vec2(rect.width() * level, rect.height()));
-    ui.painter().rect_filled(filled, 3.0, ACCENT);
-}
-
 impl eframe::App for Console {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let now = ui.input(|i| i.time);
@@ -1580,6 +1583,51 @@ mod screen_tests {
         harness.run();
         assert_eq!(harness.state().current, 1);
         assert!(harness.state().screens[1].panels.is_empty());
+    }
+
+    #[test]
+    fn sheets_link_the_encoders() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Sheets", "Fixture sheet");
+        harness.state_mut().screens[0].panels[0].area = Area { x: 0, y: 0, w: 16, h: 8 };
+        harness.run();
+        save(&mut harness, "sheet-fixtures");
+        tap(&mut harness, "Link Encoders");
+        assert_eq!(harness.state().wheel_pages().0, "SHEET");
+        let dimmer = harness.state().fixture_columns(0).iter().position(|c| *c == super::sheets::FixtureColumn::Channel(Channel::Dimmer)).unwrap();
+        let wheel = super::wheels::WheelTarget::Sheet;
+        harness.state_mut().turn_wheel(wheel(0), 5.0);
+        assert!(harness.state().message.is_err(), "the ID column is read only");
+        harness.state_mut().turn_wheel(wheel(1), dimmer as f32);
+        harness.state_mut().turn_wheel(wheel(2), 1.0);
+        let before = harness.state().show.fixture(2).unwrap().dimmer;
+        harness.state_mut().turn_wheel(wheel(0), 10.0);
+        let level = harness.state().show.fixture(2).unwrap().dimmer;
+        assert!((level - (before + 0.1).min(1.0)).abs() < 1e-4, "encoder 1 changes the cell: {before} -> {level}");
+        harness.state_mut().turn_wheel(wheel(3), 1.0);
+        assert!(!harness.state().sheet_hold, "encoder 4 switches to Release");
+        harness.state_mut().turn_wheel(wheel(0), 10.0);
+        harness.state_mut().turn_wheel(wheel(2), 1.0);
+        assert!((harness.state().show.fixture(2).unwrap().dimmer - level).abs() < 1e-4, "release puts the value back when the cell changes");
+        harness.state_mut().turn_wheel(wheel(2), 60.0);
+        harness.run();
+        save(&mut harness, "sheet-linked-bottom");
+        assert_eq!(harness.state().sheet_cursor.0, harness.state().show.fixtures.len() - 1);
+        tap(&mut harness, "DMX value");
+        assert!(harness.state().screens[0].panels[0].option & super::sheets::SHEET_DMX != 0);
+
+        harness.state_mut().screens[0].panels.clear();
+        open(&mut harness, (0, 0), "Sheets", "DMX sheet");
+        tap(&mut harness, "Link Encoders");
+        assert_eq!(harness.state().wheel_pages().0, "SHEET", "a new sheet window starts its own link");
+        harness.state_mut().show.set_fixture_channel(1, Channel::Dimmer, 0.0);
+        let address = harness.state().show.fixture(1).unwrap().patch.unwrap().address as usize;
+        harness.state_mut().sheet_move_to(((address - 1) / 10, (address - 1) % 10 + 1));
+        harness.state_mut().turn_wheel(wheel(0), 100.0);
+        let (_, values) = harness.state().dmx_values(0);
+        assert_eq!(values[address - 1], 100, "encoder 1 writes the DMX value of the patched channel");
+        harness.run();
+        save(&mut harness, "sheet-dmx-linked");
     }
 
     #[test]
@@ -2074,9 +2122,10 @@ mod screen_tests {
         assert_eq!(harness.state().window_options, Some(2), "a tap on the square opens the options window");
         assert!(harness.state().menu.is_none());
         save(&mut harness, "46-window-options");
-        tap(&mut harness, "Spots");
+        tap(&mut harness, "DMX value");
+        tap(&mut harness, "Show Patch Address");
         tap(&mut harness, "Close");
-        assert_eq!(harness.state().screens[0].panels[2].option, 1);
+        assert_eq!(harness.state().screens[0].panels[2].option, super::sheets::SHEET_DMX | super::sheets::SHEET_PATCH);
 
         tap(&mut harness, "Screen 2");
         open(&mut harness, (0, 0), "System", "System time");
@@ -3074,8 +3123,9 @@ mod screen_tests {
         tap(&mut harness, "3D edit");
         assert!(harness.state().world_edit && harness.state().wheels_open);
         save(&mut harness, "world-edit");
+        let start_y = harness.state().show.fixture(2).unwrap().place.offset[1];
         harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(1), 10.0);
-        assert!((harness.state().show.fixture(2).unwrap().place.offset[1] - 0.5).abs() < 1e-4, "Y moves half a metre");
+        assert!((harness.state().show.fixture(2).unwrap().place.offset[1] - start_y - 0.5).abs() < 1e-4, "Y moves half a metre");
         tap(&mut harness, "ROTATE");
         tap(&mut harness, "Axis");
         assert_eq!(harness.state().world_axis, super::stage3d::Axis::Group);
@@ -3083,11 +3133,16 @@ mod screen_tests {
         let first = harness.state().show.fixture(1).unwrap().place;
         assert_eq!(first.rotation[1], 90.0);
         assert!(first.offset[0].abs() > 0.1, "group rotation swings the fixtures around their centre");
+        let before: Vec<crate::show::Place> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place).collect();
         tap(&mut harness, "ALIGN >");
-        assert_eq!(harness.state().show.fixture(1).unwrap().place, crate::show::Place::default(), "a new align starts from zero");
+        assert_eq!(harness.state().show.fixture(1).unwrap().place, before[0], "align keeps the moved positions");
         harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(2), 20.0);
         let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
-        assert!((z[0]).abs() < 1e-4 && (z[1] - 0.5).abs() < 1e-4 && (z[2] - 1.0).abs() < 1e-4, "{z:?}");
+        let dz: Vec<f32> = (0..3).map(|i| z[i] - before[i].offset[2]).collect();
+        assert!((dz[0]).abs() < 1e-4 && (dz[1] - 0.5).abs() < 1e-4 && (dz[2] - 1.0).abs() < 1e-4, "{dz:?}");
+        tap(&mut harness, "ALIGN <");
+        let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
+        assert!((0..3).all(|i| (z[i] - before[i].offset[2]).abs() < 1e-4), "another align starts again from the same positions");
         harness.run();
         save(&mut harness, "world-align");
     }
@@ -3110,6 +3165,7 @@ mod screen_tests {
         save(&mut harness, "effect-editor-window");
         tap(&mut harness, "Relative");
         assert!(harness.state().show.effect(4).unwrap().relative);
+        assert_eq!(harness.state().show.effect(4).unwrap().layers[0].relative, Some(true), "the selector belongs to the attribute");
         let show = &mut harness.state_mut().show;
         let layer = &mut show.effect_mut(4).unwrap().layers[0];
         layer.high = crate::effects::Range::single(0.0);
@@ -3117,7 +3173,7 @@ mod screen_tests {
         show.start_effect_on(4, vec![1], 0.0).unwrap();
         let level = show.live(5.0).into_iter().find(|l| l.id == 1).unwrap().dimmer;
         assert!((level - 0.2).abs() < 0.01, "a relative effect in the middle leaves the programmer level: {level}");
-        show.effect_mut(4).unwrap().relative = false;
+        show.effect_mut(4).unwrap().set_layer_mode(0, None, Some(false), None);
         let level = show.live(5.0).into_iter().find(|l| l.id == 1).unwrap().dimmer;
         assert!((level - 0.5).abs() < 0.01, "an absolute effect goes to its own value: {level}");
         layer_phase_glides();

@@ -547,6 +547,12 @@ pub struct Layer {
     pub blocks: u16,
     #[serde(default)]
     pub direction: Direction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<bool>,
 }
 
 fn one_count() -> u16 {
@@ -621,6 +627,9 @@ impl Layer {
             groups: 1,
             blocks: 1,
             direction: Direction::Forward,
+            scope: None,
+            fixtures: Vec::new(),
+            relative: None,
         }
     }
 
@@ -708,6 +717,48 @@ fn fade(elapsed: f64, ms: f32) -> f32 {
 impl Effect {
     pub fn new(id: u32, target: Target, fixtures: Vec<u32>) -> Self {
         Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default(), relative: target == Target::Position }
+    }
+
+    pub fn scope_of(&self, layer: &Layer) -> Scope {
+        layer.scope.unwrap_or(self.scope)
+    }
+
+    pub fn relative_of(&self, layer: &Layer) -> bool {
+        layer.relative.unwrap_or(self.relative)
+    }
+
+    pub fn fixtures_of<'a>(&'a self, layer: &'a Layer) -> &'a [u32] {
+        if layer.scope.is_some() { &layer.fixtures } else { &self.fixtures }
+    }
+
+    pub fn set_layer_mode(&mut self, index: usize, scope: Option<Scope>, relative: Option<bool>, fixtures: Option<Vec<u32>>) {
+        let resolved: Vec<(Scope, bool, Vec<u32>)> = self.layers.iter().map(|l| (self.scope_of(l), self.relative_of(l), self.fixtures_of(l).to_vec())).collect();
+        for (layer, (s, r, f)) in self.layers.iter_mut().zip(resolved) {
+            layer.scope = Some(s);
+            layer.relative = Some(r);
+            layer.fixtures = f;
+        }
+        if let Some(layer) = self.layers.get_mut(index) {
+            if let Some(scope) = scope {
+                layer.scope = Some(scope);
+            }
+            if let Some(relative) = relative {
+                layer.relative = Some(relative);
+            }
+            if let Some(fixtures) = fixtures {
+                layer.fixtures = fixtures;
+            }
+        }
+        let selective = self.layers.iter().all(|l| l.scope == Some(Scope::Selective));
+        self.scope = if selective { Scope::Selective } else { Scope::Universal };
+        self.relative = self.layers.iter().all(|l| l.relative == Some(true));
+        let mut union: Vec<u32> = Vec::new();
+        for id in self.layers.iter().filter(|l| l.scope == Some(Scope::Selective)).flat_map(|l| l.fixtures.iter()) {
+            if !union.contains(id) {
+                union.push(*id);
+            }
+        }
+        self.fixtures = union;
     }
 
     pub fn applies_to(&self, fixture: &crate::show::Fixture) -> bool {

@@ -82,13 +82,8 @@ impl Camera {
     }
 }
 
-pub(super) fn base_position(look: &Look) -> V3 {
-    let height = if look.kind == Kind::Blinder { 4.5 } else { 6.0 };
-    [(look.stage.x - 0.5) * 12.0, height, (look.stage.y - 0.5) * 10.0]
-}
-
 pub(super) fn fixture_position(look: &Look) -> V3 {
-    add(base_position(look), look.place.offset)
+    if look.place.absolute { look.place.offset } else { add(crate::show::stage_base(look.kind, look.stage), look.place.offset) }
 }
 
 pub(super) fn rotate(v: V3, degrees: [f32; 3]) -> V3 {
@@ -246,11 +241,6 @@ fn glow(painter: &egui::Painter, at: Pos2, radius: f32, colour: Color32, strengt
     }
 }
 
-fn base_of(fixture: &crate::show::Fixture) -> V3 {
-    let height = if fixture.kind == Kind::Blinder { 4.5 } else { 6.0 };
-    [(fixture.stage.x - 0.5) * 12.0, height, (fixture.stage.y - 0.5) * 10.0]
-}
-
 fn unit(axis: usize) -> V3 {
     let mut v = [0.0; 3];
     v[axis] = 1.0;
@@ -267,7 +257,7 @@ impl Console {
         match (self.world_tool, axis) {
             (WorldTool::Align(_), 3) => ("Turn spread".into(), format!("{:.0}°", self.align_amount[3])),
             (_, 3) => ("—".into(), String::new()),
-            (WorldTool::Move, a) => (format!("{} move", names[a]), average(&|f| f.place.offset[a]).map_or("—".into(), |v| format!("{v:.2} m"))),
+            (WorldTool::Move, a) => (format!("{} position", names[a]), average(&|f| f.place.offset[a]).map_or("—".into(), |v| format!("{v:.2} m"))),
             (WorldTool::Rotate, a) => (format!("{} rotate", names[a]), average(&|f| f.place.rotation[a]).map_or("—".into(), |v| format!("{v:.0}°"))),
             (WorldTool::Align(_), a) => (format!("{} spread", names[a]), format!("{:.2} m", self.align_amount[a])),
         }
@@ -279,9 +269,17 @@ impl Console {
         {
             self.checkpoint();
             let ids = self.show.selection.clone();
-            for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
-                fixture.place = crate::show::Place::default();
+            if let Some(base) = &self.align_base
+                && base.iter().map(|(id, _)| *id).eq(ids.iter().copied())
+                && matches!(self.world_tool, WorldTool::Align(_))
+            {
+                for (id, place) in base.clone() {
+                    if let Some(fixture) = self.show.fixtures.iter_mut().find(|f| f.id == id) {
+                        fixture.place = place;
+                    }
+                }
             }
+            self.align_base = Some(ids.iter().filter_map(|id| self.show.fixture(*id).map(|f| (*id, f.place))).collect());
             self.align_amount = [0.0; 4];
         }
         self.world_tool = tool;
@@ -306,7 +304,7 @@ impl Console {
                 let degrees = steps;
                 let mut turn = [0.0; 3];
                 turn[axis] = degrees;
-                let picked: Vec<V3> = self.show.fixtures.iter().filter(|f| ids.contains(&f.id)).map(|f| add(base_of(f), f.place.offset)).collect();
+                let picked: Vec<V3> = self.show.fixtures.iter().filter(|f| ids.contains(&f.id)).map(|f| f.place.offset).collect();
                 let centre = match self.world_axis {
                     Axis::Local => None,
                     Axis::Group => Some(scale(picked.iter().fold([0.0; 3], |a, b| add(a, *b)), 1.0 / picked.len() as f32)),
@@ -314,9 +312,7 @@ impl Console {
                 };
                 for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
                     if let Some(centre) = centre {
-                        let base = base_of(fixture);
-                        let at = add(base, fixture.place.offset);
-                        fixture.place.offset = sub(add(centre, rotate(sub(at, centre), turn)), base);
+                        fixture.place.offset = add(centre, rotate(sub(fixture.place.offset, centre), turn));
                     }
                     fixture.place.rotation[axis] = (fixture.place.rotation[axis] + degrees).rem_euclid(360.0);
                 }
@@ -325,11 +321,14 @@ impl Console {
                 self.align_amount[axis] += steps * if axis == 3 { 1.0 } else { 0.05 };
                 let amount = self.align_amount;
                 let count = ids.len();
+                let base = self.align_base.clone().unwrap_or_default();
                 for (index, id) in ids.iter().enumerate() {
                     let t = align_factor(mode, index, count);
+                    let from = base.iter().find(|(b, _)| b == id).map(|(_, p)| *p);
                     if let Some(fixture) = self.show.fixtures.iter_mut().find(|f| f.id == *id) {
-                        fixture.place.offset = [amount[0] * t, amount[1] * t, amount[2] * t];
-                        fixture.place.rotation[1] = amount[3] * t;
+                        let from = from.unwrap_or(fixture.place);
+                        fixture.place.offset = [from.offset[0] + amount[0] * t, from.offset[1] + amount[1] * t, from.offset[2] + amount[2] * t];
+                        fixture.place.rotation[1] = (from.rotation[1] + amount[3] * t).rem_euclid(360.0);
                     }
                 }
             }

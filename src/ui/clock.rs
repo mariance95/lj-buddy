@@ -129,6 +129,20 @@ impl Console {
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(6.0);
+                if panel.view == View::Fixtures {
+                    let option = panel.option;
+                    for (bit, name) in [(0, "Real value"), (super::sheets::SHEET_DMX, "DMX value")] {
+                        let on = option & super::sheets::SHEET_DMX == bit;
+                        if ui.add(egui::Button::selectable(on, egui::RichText::new(name).size(15.0)).min_size(vec2(360.0, 46.0))).clicked() {
+                            chosen = Some(((option & !super::sheets::SHEET_DMX) | bit) as usize);
+                        }
+                    }
+                    let patch = option & super::sheets::SHEET_PATCH != 0;
+                    if ui.add(egui::Button::selectable(patch, egui::RichText::new("Show Patch Address").size(15.0)).min_size(vec2(360.0, 46.0))).clicked() {
+                        chosen = Some((option ^ super::sheets::SHEET_PATCH) as usize);
+                    }
+                    return;
+                }
                 if options.is_empty() && panel.view != View::Stage3d {
                     ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM));
                 }

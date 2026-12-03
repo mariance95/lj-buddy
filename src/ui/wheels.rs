@@ -24,6 +24,7 @@ pub(super) enum WheelTarget {
     ShapeHeight,
     ShapeLine,
     World(usize),
+    Sheet(usize),
 }
 
 impl Console {
@@ -57,6 +58,9 @@ impl Console {
     }
 
     pub(super) fn wheel_pages(&self) -> (String, Vec<Vec<WheelTarget>>) {
+        if self.sheet_link_view().is_some() {
+            return ("SHEET".into(), vec![(0..4).map(WheelTarget::Sheet).collect()]);
+        }
         if self.world_edit {
             return ("3D EDIT".into(), vec![(0..4).map(WheelTarget::World).collect()]);
         }
@@ -105,6 +109,7 @@ impl Console {
             WheelTarget::ShapeHeight => ("Height".into(), shape.map_or("—".into(), |s| format!("{:.2}", s.size.y))),
             WheelTarget::ShapeLine => ("Line".into(), shape.map_or("—".into(), |s| format!("{:.0}", s.width))),
             WheelTarget::World(axis) => self.world_text(axis),
+            WheelTarget::Sheet(slot) => self.sheet_text(slot),
         }
     }
 
@@ -147,6 +152,7 @@ impl Console {
                 self.show.nudge_channel(channel, steps / 100.0);
             }
             WheelTarget::World(axis) => self.world_turn(axis, steps),
+            WheelTarget::Sheet(slot) => self.sheet_turn(slot, steps),
             WheelTarget::ShapeWidth | WheelTarget::ShapeHeight | WheelTarget::ShapeLine => {
                 let (Some(StageItem::Shape(i)), Some(view)) = (self.stage_selected, self.current_view) else { return };
                 let Some(shape) = self.show.views.get_mut(&view).and_then(|v| v.shapes.get_mut(i)) else { return };

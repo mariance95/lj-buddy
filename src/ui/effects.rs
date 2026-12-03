@@ -234,7 +234,8 @@ impl Console {
         if open {
             self.controls_open = None;
         }
-        if !open && self.effect_edit.is_some_and(|id| id != DRAFT) {
+        let editing = self.editing.as_ref().is_some_and(|e| e.kind == crate::screens::PoolKind::Effects && Some(e.number as u32) == self.effect_edit);
+        if !open && !editing && self.effect_edit.is_some_and(|id| id != DRAFT) {
             self.effect_edit = None;
         }
         if open && self.effect_edit.is_none() && self.show.effect(DRAFT).is_some() {
@@ -454,7 +455,7 @@ impl Console {
 
 
     fn plugin_title(&self, ui: &mut Ui, inert: bool) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.max_rect().width().max(ui.available_width()), 36.0), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 2, se: 2 }, Color32::from_rgb(34, 18, 30));
         painter.rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), 0.0, PINK);
@@ -521,6 +522,7 @@ impl Console {
         if inert {
             ui.disable();
         }
+        ui.add_space(8.0);
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
             ui.label(RichText::new("SELECTION").monospace().color(DIM));
@@ -545,6 +547,7 @@ impl Console {
             ui.label(RichText::new(info).color(DIM));
         });
         section_back(ui, section, row.response.rect);
+        ui.add_space(10.0);
 
         let mut layer = effect.layers[selected].clone();
         let position = layer.target == EffectTarget::Position;
@@ -607,6 +610,33 @@ impl Console {
             }
         });
         section_back(ui, section, row.response.rect);
+        ui.add_space(10.0);
+        let section = ui.painter().add(Shape::Noop);
+        let row = ui.horizontal(|ui| {
+            for (name, groups) in [("GROUPS", true), ("BLOCKS", false)] {
+                ui.label(RichText::new(name).monospace().color(DIM));
+                let value = if groups { layer.groups } else { layer.blocks };
+                let field = super::setup::value_button(ui, value.max(1).to_string(), format!("Effect {}", name.to_lowercase()), vec2(64.0, 40.0));
+                let steps = super::setup::value_steps(ui, &field);
+                if steps != 0.0 {
+                    let next = (value as f32 + steps).clamp(1.0, 999.0) as u16;
+                    if groups { layer.groups = next } else { layer.blocks = next }
+                }
+                if field.clicked() {
+                    let what = if groups { Field::EffectGroups(id, selected) } else { Field::EffectBlocks(id, selected) };
+                    open_entry = Some(Entry::numbers(what, format!("{} (1 or more)", if groups { "Groups" } else { "Blocks" }), value.max(1).to_string()));
+                }
+                ui.add_space(14.0);
+            }
+            ui.label(RichText::new("DIRECTION").monospace().color(DIM));
+            for direction in crate::effects::Direction::ALL {
+                if ui.add(egui::Button::selectable(layer.direction == direction, RichText::new(direction.name()).size(14.0)).min_size(vec2(90.0, 40.0))).clicked() {
+                    layer.direction = direction;
+                }
+            }
+        });
+        section_back(ui, section, row.response.rect);
+        ui.add_space(10.0);
 
         if layer.target == EffectTarget::ColourMix {
             self.ramp_editor(ui, &effect, &mut layer, &preview, now);
@@ -616,6 +646,7 @@ impl Console {
             self.effect_graph(ui, &effect, &layer, form.as_mut(), &preview, now);
         }
 
+        ui.add_space(10.0);
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
             for (number, group) in groups_for(&layer).into_iter().enumerate() {
@@ -660,7 +691,9 @@ impl Console {
         let fill = if response.dragged() || response.hovered() { PANEL3 } else { PANEL2 };
         painter.rect(rect, 4.0, fill, Stroke::new(1.0, if response.dragged() { PINK } else { LINE }), StrokeKind::Inside);
         painter.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, param.name().to_uppercase(), FontId::monospace(10.0), DIM);
-        painter.text(rect.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, param.get(layer).label(param.unit()), FontId::monospace(15.0), TEXT);
+        let text = param.get(layer).label(param.unit());
+        let size = if text.chars().count() > 9 { 12.0 } else { 15.0 };
+        painter.with_clip_rect(rect.shrink(2.0)).text(rect.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, text, FontId::monospace(size), TEXT);
         if response.drag_started() {
             self.value_drag = 0.0;
         }

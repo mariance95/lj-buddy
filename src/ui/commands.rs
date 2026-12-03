@@ -145,6 +145,7 @@ impl Console {
         }
         let (kind, number) = reference.kind();
         self.show.styles.remove(&style_key(kind, number));
+        self.free_executors(kind, number);
     }
 
     fn copy_one(&mut self, from: Ref, to: Ref, merge: bool) -> bool {

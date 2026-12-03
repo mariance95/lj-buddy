@@ -256,6 +256,8 @@ pub struct Console {
     bank_names: BTreeMap<usize, String>,
     group_edit: Option<group_edit::GroupEdit>,
     band_start: Option<Pos2>,
+    edit_bar_rect: Rect,
+    controls_left: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -408,6 +410,8 @@ impl Console {
             bank_names: session.bank_names.clone(),
             group_edit: None,
             band_start: None,
+            edit_bar_rect: Rect::NOTHING,
+            controls_left: false,
         }
     }
 
@@ -1115,7 +1119,7 @@ impl Console {
         let narrow = ui.available_width() < 600.0;
         ui.horizontal_centered(|ui| {
             self.console_button(ui);
-            ui.label(RichText::new("[Fixture]>").monospace().color(DIM));
+            ui.label(RichText::new("[Console]>").monospace().color(DIM));
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
                 let mut job = egui::text::LayoutJob::default();
                 let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -1207,7 +1211,10 @@ impl Console {
     }
 
     fn drawer_bottom(&self, anchor: Rect) -> f32 {
-        let floor = if self.wheels_button.is_positive() { self.wheels_button.bottom() } else { anchor.bottom() };
+        let mut floor = if self.wheels_button.is_positive() { self.wheels_button.bottom() } else { anchor.bottom() };
+        if self.editing.is_some() && self.edit_bar_rect.is_positive() {
+            floor = floor.min(self.edit_bar_rect.top() - 6.0);
+        }
         if self.wheels_open && self.wheels_rect.is_positive() { self.wheels_rect.top() - 6.0 } else { floor }
     }
 }
@@ -2824,8 +2831,8 @@ mod screen_tests {
         harness.state_mut().show.select(&[5]);
         harness.run_steps(3);
         tap(&mut harness, "Effect 1");
-        assert!(!harness.state().show.effect(1).unwrap().running(), "a selection outside a selective effect does nothing");
-        assert_eq!(harness.state().show.selection, vec![5]);
+        assert!(!harness.state().show.effect(1).unwrap().running(), "another selection switches to the effect's own first");
+        assert_eq!(harness.state().show.selection, vec![1, 2]);
 
         harness.state_mut().show.select(&[3]);
         harness.state_mut().show.new_draft(crate::effects::Target::Position);

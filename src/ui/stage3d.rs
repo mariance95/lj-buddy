@@ -218,11 +218,22 @@ fn shade(base: u8, normal: V3) -> Color32 {
     Color32::from_gray((base as f32 * (0.45 + 0.75 * lambert)).min(255.0) as u8)
 }
 
+fn project_all(camera: &Camera, points: impl IntoIterator<Item = V3>) -> Vec<Pos2> {
+    let mut out = Vec::new();
+    for point in points {
+        match camera.project(point) {
+            Some(at) if (at - camera.center).length() < 20_000.0 => out.push(at),
+            _ => return Vec::new(),
+        }
+    }
+    out
+}
+
 fn soft_disc(painter: &egui::Painter, camera: &Camera, center: V3, normal: V3, radius: f32, colour: Color32, strength: f32) {
     for step in 0..8 {
         let factor = 1.0 - step as f32 * 0.1;
         let part = 0.14;
-        let points: Vec<Pos2> = ring(center, normal, radius * factor, 32).into_iter().filter_map(|p| camera.project(p)).collect();
+        let points: Vec<Pos2> = project_all(camera, ring(center, normal, radius * factor, 32));
         if points.len() >= 3 {
             painter.add(Shape::convex_polygon(hull(points), additive(colour, strength * part), Stroke::NONE));
         }
@@ -429,7 +440,7 @@ impl Console {
                     soft_disc(&painter, &camera, end, [0.0, 1.0, 0.0], floor_radius, look.colour, 0.9 * lit);
                     if view.gobos > 0.01 && look.kind == Kind::Spot {
                         for hole in ring(end, [0.0, 1.0, 0.0], floor_radius * 0.55, 6) {
-                            let points: Vec<Pos2> = ring(hole, [0.0, 1.0, 0.0], floor_radius * 0.2, 12).into_iter().filter_map(|p| camera.project(p)).collect();
+                            let points: Vec<Pos2> = project_all(&camera, ring(hole, [0.0, 1.0, 0.0], floor_radius * 0.2, 12));
                             if points.len() >= 3 {
                                 painter.add(Shape::convex_polygon(points, Color32::from_rgb(6, 7, 10).gamma_multiply(0.9 * view.gobos), Stroke::NONE));
                             }
@@ -446,8 +457,12 @@ impl Console {
                             let far = add(position, scale(direction, 0.3 + t1 * length));
                             let r0 = (0.3 + t0 * length) * angle.tan() * width + 0.06;
                             let r1 = (0.3 + t1 * length) * angle.tan() * width + 0.06;
-                            let mut outline: Vec<Pos2> = ring(near, direction, r0, 16).into_iter().filter_map(|p| camera.project(p)).collect();
-                            outline.extend(ring(far, direction, r1, 16).into_iter().filter_map(|p| camera.project(p)));
+                            let mut outline: Vec<Pos2> = project_all(&camera, ring(near, direction, r0, 16));
+                            let far_points = project_all(&camera, ring(far, direction, r1, 16));
+                            if outline.is_empty() || far_points.is_empty() {
+                                continue;
+                            }
+                            outline.extend(far_points);
                             let outline = hull(outline);
                             if outline.len() >= 3 {
                                 painter.add(Shape::convex_polygon(outline, additive(look.colour, haze * view.cones * lit * fade * part * 2.2), Stroke::NONE));
@@ -512,8 +527,12 @@ impl Console {
         };
         let cylinder = |from: V3, to: V3, back: f32, front: f32, base: u8| {
             let axis = normalize(sub(to, from));
-            let mut points: Vec<Pos2> = ring(from, axis, back, 18).into_iter().filter_map(|p| camera.project(p)).collect();
-            points.extend(ring(to, axis, front, 18).into_iter().filter_map(|p| camera.project(p)));
+            let mut points: Vec<Pos2> = project_all(camera, ring(from, axis, back, 18));
+            let front_points = project_all(camera, ring(to, axis, front, 18));
+            if points.is_empty() || front_points.is_empty() {
+                return false;
+            }
+            points.extend(front_points);
             let outline = hull(points);
             let body = mean(&[from, to]);
             if outline.len() >= 3 {
@@ -521,7 +540,7 @@ impl Console {
             }
             let facing = dot(axis, normalize(sub(camera.eye, to))) > 0.0;
             let cap = if facing { (to, front) } else { (from, back) };
-            let disc: Vec<Pos2> = ring(cap.0, axis, cap.1, 18).into_iter().filter_map(|p| camera.project(p)).collect();
+            let disc: Vec<Pos2> = project_all(camera, ring(cap.0, axis, cap.1, 18));
             if disc.len() >= 3 {
                 parts.borrow_mut().push((camera.depth(cap.0) - 0.01, Shape::convex_polygon(disc, shade(base.saturating_sub(10), axis), edge)));
             }
@@ -537,7 +556,7 @@ impl Console {
             if dot(normal, normalize(sub(camera.eye, at))) <= 0.0 {
                 return;
             }
-            let disc: Vec<Pos2> = ring(at, normal, radius, 20).into_iter().filter_map(|p| camera.project(p)).collect();
+            let disc: Vec<Pos2> = project_all(camera, ring(at, normal, radius, 20));
             if disc.len() >= 3 {
                 parts.borrow_mut().push((camera.depth(at) - 0.02, Shape::convex_polygon(disc, lens_colour(1.0), Stroke::new(1.0, Color32::from_gray(60)))));
             }

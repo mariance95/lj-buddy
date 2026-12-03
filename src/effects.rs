@@ -541,6 +541,36 @@ pub struct Layer {
     pub softness: Range,
     #[serde(default)]
     pub custom_softness: bool,
+    #[serde(default = "one_count")]
+    pub groups: u16,
+    #[serde(default = "one_count")]
+    pub blocks: u16,
+    #[serde(default)]
+    pub direction: Direction,
+}
+
+fn one_count() -> u16 {
+    1
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Direction {
+    #[default]
+    Forward,
+    Backward,
+    Bounce,
+}
+
+impl Direction {
+    pub const ALL: [Direction; 3] = [Direction::Forward, Direction::Backward, Direction::Bounce];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Direction::Forward => "Forward",
+            Direction::Backward => "Backward",
+            Direction::Bounce => "Bounce",
+        }
+    }
 }
 
 impl Layer {
@@ -588,10 +618,17 @@ impl Layer {
             palette: default_palette(),
             softness: full(),
             custom_softness: false,
+            groups: 1,
+            blocks: 1,
+            direction: Direction::Forward,
         }
     }
 
     pub fn params(&self, index: usize, count: usize) -> Params {
+        let blocks = self.blocks.max(1) as usize;
+        let (index, count) = (index / blocks, count.div_ceil(blocks).max(1));
+        let size = count.div_ceil(self.groups.max(1) as usize).max(1);
+        let (index, count) = (index % size, size);
         let linear = if count < 2 { 0.0 } else { index as f32 / (count - 1) as f32 };
         let turns = (self.phase.to - self.phase.from) / 360.0;
         let full_circle = turns != 0.0 && turns.fract() == 0.0;
@@ -690,7 +727,7 @@ impl Effect {
     }
 
     pub fn degrees(&self, layer: &Layer, params: &Params, index: usize, now: f64) -> f32 {
-        let slot = self.layers.iter().position(|l| std::ptr::eq(l, layer)).unwrap_or(0);
+        let slot = self.layers.iter().position(|l| std::ptr::eq(l, layer)).or_else(|| self.layers.iter().position(|l| l.target == layer.target)).unwrap_or(0);
         let origin = self.run.as_ref().map_or(0.0, |r| r.started);
         let elapsed = now - origin;
         let pace = params.speed * self.rate;
@@ -707,8 +744,13 @@ impl Effect {
         let reach = (pace.abs().max(1.0) * 6.0 * (now - entry.3).max(0.0) as f32).max(0.0);
         entry.2 = if gap.abs() <= reach { params.phase } else { entry.2 + reach * gap.signum() };
         entry.3 = now;
-        let turn = (elapsed * pace as f64 / 60.0 + entry.1).rem_euclid(1.0) as f32 * 360.0;
-        (turn - entry.2).rem_euclid(360.0)
+        let cycle = (elapsed * pace as f64 / 60.0 + entry.1).rem_euclid(1.0) as f32;
+        let cycle = match layer.direction {
+            Direction::Forward => cycle,
+            Direction::Backward => 1.0 - cycle,
+            Direction::Bounce => 1.0 - (2.0 * cycle - 1.0).abs(),
+        };
+        (cycle * 360.0 - entry.2).rem_euclid(360.0)
     }
 
     pub fn finished(&self, now: f64) -> bool {

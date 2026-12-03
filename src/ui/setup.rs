@@ -53,6 +53,8 @@ pub(super) enum Field {
     EffectName(u32),
     EffectValue(u32, usize, EffectParam),
     EffectAngle(u32, usize),
+    EffectGroups(u32, usize),
+    EffectBlocks(u32, usize),
     SequenceName(u32),
     CueName(u32, usize),
     CueValue(u32, usize, CueParam),
@@ -1031,6 +1033,20 @@ impl Console {
             Field::EffectName(id) => {
                 let name = non_empty(&text)?.to_string();
                 self.show.effect_mut(id).ok_or("Unknown effect")?.name = name;
+            }
+            Field::EffectGroups(id, layer) => {
+                let count: u16 = parse_number(&text)?;
+                if count == 0 {
+                    return Err("Use 1 or more".into());
+                }
+                self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer)).ok_or("Unknown effect")?.groups = count;
+            }
+            Field::EffectBlocks(id, layer) => {
+                let count: u16 = parse_number(&text)?;
+                if count == 0 {
+                    return Err("Use 1 or more".into());
+                }
+                self.show.effect_mut(id).and_then(|e| e.layers.get_mut(layer)).ok_or("Unknown effect")?.blocks = count;
             }
             Field::EffectAngle(id, layer) => {
                 let angle: f32 = parse_number(&text)?;

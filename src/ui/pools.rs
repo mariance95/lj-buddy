@@ -517,17 +517,12 @@ impl Console {
         }
         let targets = if effect.scope == crate::effects::Scope::Selective {
             let fixtures: Vec<u32> = effect.fixtures.iter().copied().filter(|f| self.show.fixture(*f).is_some()).collect();
-            if self.show.selection.is_empty() {
+            if self.show.selection.is_empty() || self.show.selection.iter().any(|f| !fixtures.contains(f)) {
                 let count = self.show.select(&fixtures);
                 self.message = Ok(format!("{name}: {count} fixtures selected. Tap again to run it"));
                 return;
             }
-            let mine: Vec<u32> = self.show.selection.iter().copied().filter(|f| fixtures.contains(f)).collect();
-            if mine.is_empty() {
-                self.message = Err(format!("The selection does not belong to {name}"));
-                return;
-            }
-            mine
+            self.show.selection.clone()
         } else {
             if self.show.selection.is_empty() {
                 self.message = Err(format!("Select fixtures to run {name}"));
@@ -635,6 +630,7 @@ impl Console {
                     }
                 }
                 self.show.styles.remove(&style_key(kind, number));
+                self.free_executors(kind, number);
                 self.message = Ok(format!("{name} deleted"));
                 true
             }

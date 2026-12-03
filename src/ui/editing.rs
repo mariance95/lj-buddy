@@ -1,4 +1,4 @@
-use egui::{Align2, Id, RichText, vec2};
+use egui::{Align2, Id, Rect, RichText, vec2};
 
 use super::Console;
 use super::controls::Feature;
@@ -164,11 +164,14 @@ impl Console {
     }
 
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context) {
-        let Some(editing) = self.editing.clone() else { return };
+        let Some(editing) = self.editing.clone() else {
+            self.edit_bar_rect = Rect::NOTHING;
+            return;
+        };
         let name = format!("{} {}", pool_name(editing.kind), editing.number);
         let mut update = false;
         let mut cancel = false;
-        egui::Area::new(Id::unique("edit-bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -50.0)).show(ctx, |ui| {
+        let bar = egui::Area::new(Id::unique("edit-bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -50.0)).show(ctx, |ui| {
             egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(2.0, RED)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("EDIT").strong().size(16.0).color(RED));
@@ -187,6 +190,7 @@ impl Console {
                 });
             });
         });
+        self.edit_bar_rect = bar.response.rect;
         if update && let Some(editing) = &mut self.editing {
             editing.confirm = true;
         }

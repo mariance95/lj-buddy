@@ -483,6 +483,26 @@ impl Console {
         true
     }
 
+    pub(super) fn free_executors(&mut self, kind: PoolKind, number: u16) {
+        let gone = |assignment: &Assignment| match (kind, assignment) {
+            (PoolKind::Effects, Assignment::Effect(id)) | (PoolKind::Groups, Assignment::Group(id)) | (PoolKind::Sequences, Assignment::Sequence(id)) => *id == number as u32,
+            (PoolKind::Preset(a), Assignment::Preset { attribute, number: n, .. }) => *attribute == a && *n == number,
+            _ => false,
+        };
+        let mut freed = Vec::new();
+        for (page, contents) in &mut self.pages {
+            for (index, executor) in &mut contents.executors {
+                if gone(&executor.assignment) {
+                    executor.assignment = Assignment::Empty;
+                    freed.push((*page, *index));
+                }
+            }
+        }
+        for key in freed {
+            self.playback.remove(&key);
+        }
+    }
+
     pub(super) fn open_exec_cues(&mut self, page: u16, index: u32) {
         self.checkpoint();
         self.exec_editor = Some(ExecEditor { page, index, tab: ExecTab::Cues, cue: None });

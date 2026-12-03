@@ -565,7 +565,7 @@ impl Console {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for feature in Feature::ALL {
                     if self.feature_button(ui, feature, vec2(110.0, 46.0), format!("Attribute {}", feature.name())) {
-                        self.controls_anchor = None;
+                        self.controls_left = true;
                         self.toggle_feature(feature);
                     }
                 }
@@ -581,6 +581,7 @@ impl Console {
         let left = if self.attributes_rect.is_positive() { self.attributes_rect.left() } else { anchor.left() };
         let pivot = pos2(left - 6.0, self.drawer_bottom(anchor));
         let area = match self.controls_anchor {
+            Some(button) if self.controls_left => egui::Area::new(egui::Id::unique(("controls-beside", feature.name()))).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(button.left_top() - vec2(16.0, 0.0)).constrain(true),
             Some(button) => egui::Area::new(egui::Id::unique(("controls-below", feature.name()))).order(egui::Order::Foreground).fixed_pos(button.left_bottom() + vec2(0.0, 4.0)).constrain(true),
             None => Self::drawer_area(ctx, &format!("controls-{}", feature.name()), pivot),
         };
@@ -630,6 +631,7 @@ impl Console {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             for feature in Feature::ALL {
                 if self.feature_button(ui, feature, size, format!("Window {}", feature.name())) {
+                    self.controls_left = false;
                     self.toggle_feature(feature);
                 }
             }

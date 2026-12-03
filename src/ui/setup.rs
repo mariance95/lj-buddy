@@ -35,6 +35,8 @@ impl SetupTab {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Field {
+    ScreenName(usize),
+    BankName(usize),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     WebPort,
     NewGroup,
@@ -76,11 +78,12 @@ pub(super) struct Entry {
     pub functions: bool,
     pub thru: bool,
     pub generic: Option<String>,
+    pub fresh: bool,
 }
 
 impl Entry {
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None }
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None, fresh: true }
     }
 
     pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
@@ -814,6 +817,14 @@ impl Console {
                     if !entry.focused {
                         field.request_focus();
                         entry.focused = true;
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
+                            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(entry.text.chars().count()));
+                            state.cursor.set_char_range(Some(all));
+                            state.store(ui.ctx(), field.id);
+                        }
+                    }
+                    if field.changed() {
+                        entry.fresh = false;
                     }
                     if enter && (field.has_focus() || field.lost_focus()) {
                         ok = true;
@@ -910,6 +921,12 @@ impl Console {
                         });
                     }
                 });
+            }
+            if entry.fresh && pressed.is_some_and(|key| !matches!(key, "Del" | "Clear" | "Thru")) {
+                entry.text.clear();
+            }
+            if pressed.is_some() {
+                entry.fresh = false;
             }
             match pressed {
                 Some("Del") => {
@@ -1074,6 +1091,16 @@ impl Console {
                     return Err("Use a port from 1024 to 65535".into());
                 }
                 self.settings.web.port = port;
+            }
+            Field::ScreenName(index) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(screen) = self.screens.get_mut(index) {
+                    screen.name = Some(name);
+                }
+            }
+            Field::BankName(index) => {
+                let name = non_empty(&text)?.to_string();
+                self.bank_names.insert(index, name);
             }
             Field::BackLevels => {
                 let levels: u32 = parse_number(&text)?;

@@ -218,6 +218,13 @@ fn wrap(text: &str, width: usize) -> String {
     lines.join("\n")
 }
 
+const PLACEHOLDER: u32 = u32::MAX;
+
+fn section_back(ui: &Ui, slot: egui::layers::ShapeIdx, rect: Rect) {
+    let shape = egui::epaint::RectShape::new(rect.expand2(vec2(8.0, 5.0)), 8.0, Color32::from_rgb(26, 21, 29), Stroke::new(1.0, PINK.gamma_multiply(0.3)), StrokeKind::Outside);
+    ui.painter().set(slot, shape);
+}
+
 fn wheel_steps(ui: &Ui) -> f32 {
     ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum())
 }
@@ -349,7 +356,7 @@ impl Console {
                 self.editor_bottom = pivot.y - 14.0;
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
                     Some(id) => self.effect_editor(ui, id),
-                    None => self.empty_editor(ui, None),
+                    None => self.effect_editor(ui, PLACEHOLDER),
                 }
             }));
         });
@@ -357,7 +364,6 @@ impl Console {
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("effects-tab"))).rect_filled(tab, 0.0, PINK);
         let fitted = Self::fit_drawer(ctx, &area.response, pivot);
         self.form_menu(ctx, fitted);
-        self.attribute_dialog(ctx);
         self.effect_store_dialog(ctx);
     }
 
@@ -387,7 +393,7 @@ impl Console {
         chosen
     }
 
-    fn attribute_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn attribute_dialog(&mut self, ctx: &egui::Context) {
         if !self.attribute_picker {
             return;
         }
@@ -439,32 +445,45 @@ impl Console {
             Some(id) => {
                 egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id));
             }
-            None => self.empty_editor(ui, None),
+            None => {
+                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, PLACEHOLDER));
+            }
         }
         self.editor_bottom = 0.0;
     }
 
-    fn empty_editor(&mut self, ui: &mut Ui, name: Option<&str>) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(name.unwrap_or("New effect")).size(16.0).strong().color(PINK));
-            let add = ui.add(egui::Button::new(RichText::new("+ Attribute").size(15.0).color(PINK)).min_size(vec2(120.0, 44.0)));
-            if add.clicked() {
-                self.attribute_picker = true;
-            }
-        });
-        let count = self.show.selection.len();
-        let slot = self.effect_slot.map(|slot| format!(" It will be stored in Effect {slot}.")).unwrap_or_default();
-        ui.label(RichText::new(format!("Add an attribute to build the effect ({count} fixtures selected).{slot}")).color(DIM));
+
+    fn plugin_title(&self, ui: &mut Ui, inert: bool) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 2, se: 2 }, Color32::from_rgb(34, 18, 30));
+        painter.rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), 0.0, PINK);
+        let mut x = rect.left() + 12.0;
+        for (text, colour, size) in [("FX", PINK, 20.0), ("Buddy", TEXT, 20.0), ("  Editor", DIM, 15.0)] {
+            let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), colour);
+            let width = galley.size().x;
+            painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, colour);
+            x += width;
+        }
+        let note = if inert { "add an attribute to start" } else { "LJ BUDDY" };
+        painter.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, note, FontId::monospace(11.0), if inert { PINK } else { DIM });
     }
 
     fn effect_editor(&mut self, ui: &mut Ui, id: u32) {
         let now = ui.input(|i| i.time);
-        let original = self.show.effect(id).unwrap().clone();
-        if original.layers.is_empty() {
-            self.empty_editor(ui, Some(&original.name));
-            return;
-        }
+        let stored = self.show.effect(id).cloned();
+        let original = stored.clone().unwrap_or_else(|| {
+            let mut blank = Effect::new(PLACEHOLDER, EffectTarget::Channel(crate::effects::Channel::Dimmer), Vec::new());
+            blank.name = "New effect".into();
+            blank.layers.clear();
+            blank
+        });
+        let inert = original.layers.is_empty();
+        self.plugin_title(ui, inert);
         let mut effect = original.clone();
+        if inert {
+            effect.layers.push(Layer::new(EffectTarget::Channel(crate::effects::Channel::Dimmer)));
+        }
         self.effect_layer = self.effect_layer.min(effect.layers.len() - 1);
         let selected = self.effect_layer;
         let mut open_entry = None;
@@ -476,10 +495,10 @@ impl Console {
         ui.horizontal(|ui| {
             let name = ui.add(egui::Button::new(RichText::new(&effect.name).size(16.0).strong().color(PINK)).min_size(vec2(200.0, 44.0)));
             labeled(&name, "Effect name".into());
-            if name.clicked() {
+            if name.clicked() && stored.is_some() {
                 open_entry = Some(Entry::letters(Field::EffectName(id), "Effect name", effect.name.clone()));
             }
-            for (index, layer) in effect.layers.iter().enumerate() {
+            for (index, layer) in effect.layers.iter().enumerate().filter(|_| !inert) {
                 let response = ui.add(egui::Button::selectable(index == selected, RichText::new(layer.target.name()).size(15.0)).min_size(vec2(96.0, 44.0)));
                 labeled(&response, format!("Layer {}", layer.target.name()));
                 if self.long_press(ui, &response, Target::Layer(index)) || response.secondary_clicked() {
@@ -499,7 +518,11 @@ impl Console {
             }
         });
 
-        ui.horizontal(|ui| {
+        if inert {
+            ui.disable();
+        }
+        let section = ui.painter().add(Shape::Noop);
+        let row = ui.horizontal(|ui| {
             ui.label(RichText::new("SELECTION").monospace().color(DIM));
             for scope in Scope::ALL {
                 if ui.add(egui::Button::selectable(effect.scope == scope, RichText::new(scope.name()).size(15.0)).min_size(vec2(110.0, 44.0))).clicked() {
@@ -521,6 +544,7 @@ impl Console {
             };
             ui.label(RichText::new(info).color(DIM));
         });
+        section_back(ui, section, row.response.rect);
 
         let mut layer = effect.layers[selected].clone();
         let position = layer.target == EffectTarget::Position;
@@ -530,7 +554,8 @@ impl Console {
         };
         let mut form = custom.clone();
 
-        ui.horizontal(|ui| {
+        let section = ui.painter().add(Shape::Noop);
+        let row = ui.horizontal(|ui| {
             ui.label(RichText::new("FORM").monospace().color(DIM));
             let (rect, response) = ui.allocate_exact_size(vec2(220.0, 44.0), Sense::click());
             labeled(&response, "Form".into());
@@ -581,6 +606,7 @@ impl Console {
                 }
             }
         });
+        section_back(ui, section, row.response.rect);
 
         if layer.target == EffectTarget::ColourMix {
             self.ramp_editor(ui, &effect, &mut layer, &preview, now);
@@ -590,7 +616,8 @@ impl Console {
             self.effect_graph(ui, &effect, &layer, form.as_mut(), &preview, now);
         }
 
-        ui.horizontal(|ui| {
+        let section = ui.painter().add(Shape::Noop);
+        let row = ui.horizontal(|ui| {
             for (number, group) in groups_for(&layer).into_iter().enumerate() {
                 if number > 0 {
                     ui.separator();
@@ -602,8 +629,10 @@ impl Console {
                 }
             }
         });
+        section_back(ui, section, row.response.rect);
         effect.layers[selected] = layer;
         if self.effect_edit == Some(id)
+            && !inert
             && effect != original
             && let Some(stored) = self.show.effect_mut(id)
         {

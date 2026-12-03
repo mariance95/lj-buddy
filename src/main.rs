@@ -28,9 +28,24 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation| {
             theme::apply(&creation.egui_ctx);
+            #[cfg(windows)]
+            touch_holds_stay_pressed(creation);
             Ok(Box::new(ui::Console::new(creation.storage)))
         }),
     )
+}
+
+#[cfg(windows)]
+fn touch_holds_stay_pressed(creation: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = creation.window_handle() else { return };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else { return };
+    let name: Vec<u16> = "MicrosoftTabletPenServiceProperty\0".encode_utf16().collect();
+    unsafe {
+        let atom = windows_sys::Win32::System::DataExchange::GlobalAddAtomW(name.as_ptr());
+        windows_sys::Win32::UI::WindowsAndMessaging::SetPropW(window.hwnd.get() as _, name.as_ptr(), 1usize as _);
+        windows_sys::Win32::System::DataExchange::GlobalDeleteAtom(atom);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

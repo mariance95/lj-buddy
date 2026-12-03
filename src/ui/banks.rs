@@ -10,6 +10,15 @@ const BANK_BUTTON: egui::Vec2 = vec2(84.0, super::SCREEN_BUTTON);
 const GAP: f32 = 10.0;
 
 impl Console {
+    pub(super) fn bank_name(&self, screen: usize) -> String {
+        if let Some(name) = self.bank_names.get(&screen) {
+            return name.clone();
+        }
+        let faders = matches!(self.fader_screens.get(screen), Some(FaderScreen::Faders { .. }));
+        let count = self.fader_screens[..=screen.min(self.fader_screens.len().saturating_sub(1))].iter().filter(|s| matches!(s, FaderScreen::Faders { .. }) == faders).count();
+        format!("{} {count}", if faders { "Fader" } else { "Buttons" })
+    }
+
     fn bank_label(&self, index: u32) -> String {
         format!("{}.{index}", self.page)
     }
@@ -40,7 +49,9 @@ impl Console {
                 break;
             }
             let bank = self.fader_screens[screen];
-            let (rect, response) = ui.allocate_exact_size(BANK_BUTTON, Sense::click());
+            let (whole, response) = ui.allocate_exact_size(BANK_BUTTON + vec2(0.0, 18.0), Sense::click());
+            let rect = Rect::from_min_size(whole.min, BANK_BUTTON);
+            let label = Rect::from_min_max(pos2(whole.left(), rect.bottom() + 2.0), whole.max);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Fader screen {}", screen + 1)));
             if self.long_press(ui, &response, Target::Bank(screen)) || response.secondary_clicked() {
                 self.menu = Some(Menu { target: Target::Bank(screen), anchor: rect });
@@ -48,6 +59,9 @@ impl Console {
             if response.clicked() {
                 if self.long_pressed {
                     self.long_pressed = false;
+                } else if self.function == Some(super::programmer::Function::Label) {
+                    self.function = None;
+                    self.entry = Some(super::setup::Entry::letters(super::setup::Field::BankName(screen), format!("Name for fader screen {}", screen + 1), self.bank_name(screen)));
                 } else if self.function == Some(super::programmer::Function::Delete) {
                     self.checkpoint();
                     self.fader_screens.remove(screen);
@@ -79,6 +93,8 @@ impl Console {
             let first = first_index(&self.fader_screens, screen);
             let range = format!("{first}-{}", first + bank.count() - 1);
             painter.text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, range, FontId::monospace(12.0), ink);
+            painter.rect(label, 3.0, if active { PANEL3 } else { PANEL }, Stroke::new(1.0, if active { ACCENT.gamma_multiply(0.6) } else { LINE }), StrokeKind::Inside);
+            painter.with_clip_rect(label).text(label.center(), Align2::CENTER_CENTER, self.bank_name(screen), FontId::proportional(10.0), if active { ACCENT } else { DIM });
         }
         let (rect, response) = ui.allocate_exact_size(vec2(44.0, BANK_BUTTON.y), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add fader screen"));
@@ -228,12 +244,11 @@ impl Console {
         let track = Rect::from_min_max(pos2(lane.left(), y + 16.0), pos2(lane.right(), bottom - 40.0));
         let response = ui.interact(track, Id::unique(("fader", index)), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::slider(true, 0.0, format!("Fader {label}")));
-        if response.secondary_clicked() || self.long_press(ui, &response, Target::Exec(index, 9)) {
-            self.open_exec_editor(page, index, None);
-        }
         let level = self.fader_level(page, index).unwrap_or(0.0);
-        let consumed = response.clicked() && (std::mem::take(&mut self.long_pressed) || self.exec_function(index));
+        let consumed = response.clicked() && self.exec_function(index);
+        let empty = self.executor(page, index).assignment == Assignment::Empty;
         if !consumed
+            && !empty
             && (response.dragged() || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {
@@ -279,9 +294,6 @@ impl Console {
             } else if !down && self.pressed_keys.remove(&key) {
                 self.exec_release(page, index);
             }
-        }
-        if response.secondary_clicked() {
-            self.open_exec_editor(page, index, None);
         }
         if response.clicked() {
             if self.long_pressed {
@@ -342,7 +354,7 @@ impl Console {
         if go_response.clicked() && !self.exec_function(index) && !action.held() {
             self.exec_action(page, index, action, now);
         }
-        if go_response.secondary_clicked() || whole.secondary_clicked() || self.long_press(ui, &whole, Target::Exec(index, 0)) {
+        if go_response.secondary_clicked() || whole.secondary_clicked() {
             self.open_exec_cues(page, index);
         }
         if whole.clicked() {

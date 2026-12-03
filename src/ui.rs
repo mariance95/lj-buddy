@@ -19,6 +19,7 @@ mod editing;
 mod effects;
 mod executors;
 mod files;
+mod group_edit;
 mod history;
 mod library;
 mod pages;
@@ -73,11 +74,12 @@ struct Session {
     fader_screens: Vec<FaderScreen>,
     backups: BackupSettings,
     path: Option<PathBuf>,
+    bank_names: BTreeMap<usize, String>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { page: 1, pages: BTreeMap::new(), fader_screens: vec![FaderScreen::faders()], backups: BackupSettings::default(), path: None }
+        Self { page: 1, pages: BTreeMap::new(), fader_screens: vec![FaderScreen::faders()], backups: BackupSettings::default(), path: None, bank_names: BTreeMap::new() }
     }
 }
 
@@ -251,6 +253,9 @@ pub struct Console {
     controls_anchor: Option<Rect>,
     editor_bottom: f32,
     screen_options: Option<usize>,
+    bank_names: BTreeMap<usize, String>,
+    group_edit: Option<group_edit::GroupEdit>,
+    band_start: Option<Pos2>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -400,6 +405,9 @@ impl Console {
             controls_anchor: None,
             editor_bottom: 0.0,
             screen_options: None,
+            bank_names: session.bank_names.clone(),
+            group_edit: None,
+            band_start: None,
         }
     }
 
@@ -555,13 +563,13 @@ impl Console {
             ui.separator();
             let room = (ui.available_width() - files::SAVE_WIDTH - files::SETUP_WIDTH - 32.0).max(60.0);
             let top = ui.min_rect().top();
-            let strip = Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(room, SCREEN_BUTTON));
+            let strip = Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(room, SCREEN_BUTTON + 18.0));
             ui.allocate_rect(strip, Sense::hover());
             ui.scope_builder(UiBuilder::new().max_rect(strip).layout(Layout::left_to_right(Align::Min)), |ui| {
                 egui::ScrollArea::horizontal()
                     .id_salt("fader-screens")
                     .max_width(room)
-                    .max_height(SCREEN_BUTTON)
+                    .max_height(SCREEN_BUTTON + 18.0)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         ui.horizontal_top(|ui| self.bank_buttons(ui));
@@ -580,8 +588,14 @@ impl Console {
         });
     }
 
+    fn screen_name(&self, index: usize) -> String {
+        self.screens.get(index).and_then(|s| s.name.clone()).unwrap_or_else(|| format!("Screen {}", index + 1))
+    }
+
     fn screen_button(&mut self, ui: &mut Ui, index: usize) {
-        let (rect, response) = ui.allocate_exact_size(vec2(SCREEN_BUTTON, SCREEN_BUTTON), Sense::click());
+        let (whole, response) = ui.allocate_exact_size(vec2(SCREEN_BUTTON, SCREEN_BUTTON + 18.0), Sense::click());
+        let rect = Rect::from_min_size(whole.min, vec2(SCREEN_BUTTON, SCREEN_BUTTON));
+        let label = Rect::from_min_max(pos2(whole.left(), rect.bottom() + 2.0), whole.max);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Screen {}", index + 1)));
 
         if self.long_press(ui, &response, Target::Screen(index)) || response.secondary_clicked() {
@@ -590,6 +604,9 @@ impl Console {
         if response.clicked() {
             if self.long_pressed {
                 self.long_pressed = false;
+            } else if self.function == Some(Function::Label) {
+                self.function = None;
+                self.entry = Some(setup::Entry::letters(setup::Field::ScreenName(index), format!("Name for Screen {}.{}", self.page, index + 1), self.screen_name(index)));
             } else if self.function == Some(Function::Delete) {
                 self.checkpoint();
                 self.screens[index].panels.clear();
@@ -630,9 +647,23 @@ impl Console {
         painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
         painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, format!("{}.{}", self.page, index + 1), FontId::monospace(11.0), if active { ACCENT } else { DIM });
 
+        painter.rect(label, 3.0, if active { PANEL3 } else { PANEL }, Stroke::new(1.0, if active { ACCENT.gamma_multiply(0.6) } else { LINE }), StrokeKind::Inside);
+        painter.with_clip_rect(label).text(label.center(), Align2::CENTER_CENTER, self.screen_name(index), FontId::proportional(10.0), if active { ACCENT } else { DIM });
         let preview = Rect::from_center_size(rect.center() + vec2(0.0, 7.0), vec2(SCREEN_BUTTON - 10.0, (SCREEN_BUTTON - 10.0) / 2.0));
         painter.rect_filled(preview, 2.0, BG);
         let grid = self.screens[index].grid.unwrap_or(self.device_grid());
+        let mut sizes = self.device.grid_options();
+        sizes.sort_by_key(|g| g.rows as u16 * g.columns as u16);
+        let rank = sizes.iter().position(|g| *g == grid).unwrap_or(1).min(3);
+        let lines = [4, 6, 8, 10][rank];
+        for step in 1..lines {
+            let x = preview.left() + preview.width() * step as f32 / lines as f32;
+            painter.line_segment([pos2(x, preview.top()), pos2(x, preview.bottom())], Stroke::new(1.0, Color32::from_gray(34)));
+        }
+        for step in 1..lines / 2 {
+            let y = preview.top() + preview.height() * step as f32 / (lines / 2) as f32;
+            painter.line_segment([pos2(preview.left(), y), pos2(preview.right(), y)], Stroke::new(1.0, Color32::from_gray(34)));
+        }
         let cell = vec2(preview.width() / grid.columns as f32, preview.height() / grid.rows as f32);
         for panel in &self.screens[index].panels {
             let a = panel.area;
@@ -787,7 +818,7 @@ impl Console {
         let available = ui.available_rect_before_wrap();
         ui.allocate_rect(available, Sense::hover());
         let area = self.device_area(ui, available);
-        let background = ui.interact(area, Id::unique("screen-background"), Sense::click());
+        let background = ui.interact(area, Id::unique("screen-background"), Sense::click_and_drag());
         self.grid_rect = area;
         let cell = vec2(area.width() / grid.columns as f32, area.height() / grid.rows as f32);
         let cell_rect = |x: u8, y: u8, w: u8, h: u8| {
@@ -939,6 +970,7 @@ impl Console {
             }
         }
 
+        self.group_layer(ui, area, cell, grid, &background);
         for action in actions {
             match action {
                 Action::Open(x, y) => self.picker = Some(Picker { cell: (x, y), category: 0 }),
@@ -1250,7 +1282,7 @@ impl eframe::App for Console {
             ui.ctx().request_repaint();
         }
         let gap = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(6));
-        egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 16.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("bar").exact_size(SCREEN_BUTTON + 34.0).frame(gap.inner_margin(egui::Margin::symmetric(12, 7))).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("command")
             .exact_size(42.0)
             .frame(egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::symmetric(12, 4)))
@@ -1272,6 +1304,7 @@ impl eframe::App for Console {
         self.attributes_list(&ctx);
         self.controls_drawer(&ctx);
         self.effects_drawer(&ctx);
+        self.attribute_dialog(&ctx);
         self.pages_drawer(&ctx);
         self.save_menu(&ctx);
         self.bank_editor(&ctx);
@@ -1305,7 +1338,7 @@ impl eframe::App for Console {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.sync_page();
-        let session = Session { page: self.page, pages: self.pages.clone(), fader_screens: self.fader_screens.clone(), backups: self.backups, path: self.path.clone() };
+        let session = Session { page: self.page, pages: self.pages.clone(), fader_screens: self.fader_screens.clone(), backups: self.backups, path: self.path.clone(), bank_names: self.bank_names.clone() };
         eframe::set_value(storage, SESSION_KEY, &session);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
         eframe::set_value(storage, SHOW_KEY, &self.show);
@@ -2407,6 +2440,10 @@ mod screen_tests {
         assert!(harness.query_by_label("Fader 1.12").is_some());
         assert!(harness.query_by_label("Fader 1.12 key 5").is_some());
         save(&mut harness, "26-faders");
+        let empty = harness.get_by_label("Fader 1.3").rect();
+        click(&mut harness, empty.center());
+        assert!(!harness.state().pages[&1].levels.contains_key(&3), "an empty executor's fader stays put");
+        harness.state_mut().executor_mut_for_test(1, 2);
         let fader = harness.get_by_label("Fader 1.2").rect();
         click(&mut harness, fader.center());
         let level = harness.state().pages[&1].levels[&2];
@@ -3151,5 +3188,34 @@ mod screen_tests {
         assert!(harness.state().exec_state(1, 4).active);
         type_line(&mut harness, "Off Exec 1.4");
         assert!(!harness.state().exec_state(1, 4).active);
+    }
+
+    #[test]
+    fn pools_move_together_and_screens_have_names() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Presets", "Dimmer");
+        open(&mut harness, (0, 2), "Presets", "Colour");
+        let before: Vec<Area> = harness.state().screens[0].panels.iter().map(|p| p.area).collect();
+        let from = cell(&harness, 9, 5);
+        let to = cell(&harness, 0, 0);
+        drag_between(&mut harness, from, to);
+        assert!(harness.state().group_edit.is_some(), "dragging on empty space selects the pools it touches");
+        let inside = harness.get_by_label("Selection").rect().center();
+        let step = cell(&harness, 1, 1) - cell(&harness, 0, 0);
+        drag_between(&mut harness, inside, inside + egui::vec2(step.x * 2.0, step.y * 2.0));
+        save(&mut harness, "group-edit");
+        tap(&mut harness, "OK");
+        let after: Vec<Area> = harness.state().screens[0].panels.iter().map(|p| p.area).collect();
+        assert_eq!(after[0], Area { x: before[0].x + 2, y: before[0].y + 2, ..before[0] });
+        assert!(harness.state().group_edit.is_none());
+
+        assert!(harness.query_by_label("Screen 1").is_some());
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Label");
+        tap(&mut harness, "Screen 2");
+        type_in(&mut harness, "warm");
+        assert_eq!(harness.state().screens[1].name.as_deref(), Some("Warm"));
+        assert_eq!(harness.state().bank_name(0), "Fader 1");
+        save(&mut harness, "screen-names");
     }
 }

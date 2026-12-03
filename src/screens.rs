@@ -194,6 +194,8 @@ pub struct Screen {
     pub panels: Vec<Panel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid: Option<Grid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 pub const SCREENS_PER_PAGE: usize = 9;

@@ -297,6 +297,9 @@ impl Console {
                     painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                 }
             }
+            if self.show.locks.contains_key(&format!("{}/{number}", super::locks::pool_key(kind))) {
+                super::locks::lock_icon(&painter, slot.right_bottom() + vec2(-9.0, -9.0), 11.0, super::locks::LOCK);
+            }
             let target = Target::Slot(kind, number);
             if self.long_press(ui, &response, target) {
                 self.slot_hold = Some(target);
@@ -540,6 +543,15 @@ impl Console {
     pub(super) fn pool_function(&mut self, kind: PoolKind, number: u16) {
         let Some(function) = self.function else { return };
         let name = format!("{} {number}", pool_name(kind));
+        if self.lock_function().is_some() {
+            self.lock_tap(vec![format!("{}/{number}", super::locks::pool_key(kind))]);
+            return;
+        }
+        if matches!(function, Function::Store | Function::Delete | Function::Label | Function::Style | Function::DeleteStyle | Function::Move | Function::Copy) && self.refuse(self.slot_locked(kind, number), name.clone()) {
+            self.function = None;
+            self.function_source = None;
+            return;
+        }
         let exists = self.slot(kind, number).is_some();
         if matches!(function, Function::Store | Function::Delete | Function::Label | Function::Style | Function::DeleteStyle)
             || (matches!(function, Function::Move | Function::Copy) && self.function_source.is_some())
@@ -547,6 +559,7 @@ impl Console {
             self.checkpoint();
         }
         let done = match (function, kind) {
+            (Function::Lock | Function::Unlock | Function::LockPass, _) => false,
             (Function::On | Function::Off, PoolKind::Effects) if exists => {
                 let id = number as u32;
                 let now = self.now;

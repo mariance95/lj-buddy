@@ -113,13 +113,21 @@ impl Console {
         let mut close = false;
         let mut remove_window = false;
         let mut chosen = None;
+        let mut defaults = None;
+        let mut open_entry = None;
         let modal = egui::Modal::new(egui::Id::unique("window-options")).show(ctx, |ui| {
             super::steady(ui, "window-options", |ui| {
-                ui.set_width(380.0);
+                ui.set_width(680.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(panel.view.name()).size(18.0).strong());
+                    ui.label(egui::RichText::new(format!("{} Options", panel.view.name())).size(18.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = super::close_x(ui);
+                        if ui.add(egui::Button::new(egui::RichText::new("Load from Default").size(14.0)).min_size(vec2(140.0, 44.0))).clicked() {
+                            defaults = Some(false);
+                        }
+                        if ui.add(egui::Button::new(egui::RichText::new("Save to Default").size(14.0)).min_size(vec2(130.0, 44.0))).clicked() {
+                            defaults = Some(true);
+                        }
                         let remove = ui.add(egui::Button::new(egui::RichText::new("Close window").size(14.0).color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(120.0, 44.0)));
                         if remove.clicked() {
                             remove_window = true;
@@ -143,6 +151,16 @@ impl Console {
                     }
                     return;
                 }
+                if panel.view == View::DmxSheet {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Columns").size(15.0));
+                        let columns = super::sheets::dmx_columns(panel.columns);
+                        if super::setup::value_button(ui, columns.to_string(), "Columns".into(), vec2(100.0, 44.0)).clicked() {
+                            open_entry = Some(super::setup::Entry::numbers(super::setup::Field::PanelColumns(index), "Columns (1 to 64)", columns.to_string()));
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 if options.is_empty() && panel.view != View::Stage3d {
                     ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM));
                 }
@@ -162,6 +180,26 @@ impl Console {
         });
         if let Some(position) = chosen {
             self.screens[self.current].panels[index].option = position as u16;
+        }
+        if let Some(entry) = open_entry {
+            self.entry = Some(entry);
+        }
+        match defaults {
+            Some(true) => {
+                self.show.window_defaults.insert(panel.view.name().to_string(), (panel.option, panel.columns));
+                self.message = Ok(format!("These options are the default for new {} windows", panel.view.name()));
+            }
+            Some(false) => {
+                let (option, columns) = self.show.window_defaults.get(panel.view.name()).copied().unwrap_or_default();
+                let target = &mut self.screens[self.current].panels[index];
+                target.option = option;
+                target.columns = columns;
+                self.message = Ok(format!("Default options loaded for {}", panel.view.name()));
+            }
+            None => {}
+        }
+        if remove_window && self.refuse(self.screen_locked(self.current), format!("Screen {}.{}", self.page, self.current + 1)) {
+            return;
         }
         if remove_window {
             self.checkpoint();

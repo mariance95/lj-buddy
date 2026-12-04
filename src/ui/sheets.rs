@@ -9,7 +9,9 @@ use crate::theme::{ACCENT, DIM, GREEN, LINE, PANEL, PANEL2, PANEL3, TEXT};
 
 pub(super) const SHEET_DMX: u16 = 1;
 pub(super) const SHEET_PATCH: u16 = 2;
-const DMX_COLUMNS: usize = 10;
+pub(super) fn dmx_columns(columns: u16) -> usize {
+    if columns == 0 { 20 } else { columns as usize }
+}
 const PROGRAMMER: Color32 = Color32::from_rgb(255, 72, 72);
 const HEADER: f32 = 22.0;
 const ROW: f32 = 28.0;
@@ -102,7 +104,7 @@ fn grid(
         let cell_rect = |row: usize, col: usize| Rect::from_min_size(pos2(rect.left() + lefts[col], rect.top() + HEADER + row as f32 * ROW), vec2(heads[col].1, ROW));
         let first = ((viewport.top() - HEADER) / ROW).floor().max(0.0) as usize;
         let last = (((viewport.bottom() - HEADER) / ROW).ceil().max(0.0) as usize + 1).min(rows);
-        let font = FontId::monospace(13.0);
+        let font = FontId::monospace(if heads.iter().any(|(_, w)| *w < 40.0) { 11.0 } else { 13.0 });
         for row in first..last {
             let line = Rect::from_min_size(pos2(rect.left(), rect.top() + HEADER + row as f32 * ROW), vec2(width, ROW));
             let fill = if selected(row) { ACCENT.gamma_multiply(0.22) } else if row % 2 == 1 { PANEL2 } else { PANEL };
@@ -181,10 +183,10 @@ fn x_inside(col: usize, count: usize) -> bool {
     col < count
 }
 
-fn view_cells(console: &Console, view: View, option: u16) -> (usize, usize) {
+fn view_cells(console: &Console, view: View, option: u16, columns: usize) -> (usize, usize) {
     match view {
         View::Fixtures => (console.show.fixtures.len(), console.fixture_columns(option).len()),
-        _ => ((crate::show::UNIVERSE_SIZE as usize).div_ceil(DMX_COLUMNS), DMX_COLUMNS + 1),
+        _ => ((crate::show::UNIVERSE_SIZE as usize).div_ceil(columns), columns + 1),
     }
 }
 
@@ -193,7 +195,7 @@ fn heading(ui: &mut Ui, title: &str) {
 }
 
 fn percent(value: f32) -> String {
-    format!("{:.0}%", value * 100.0)
+    crate::show::value_text(value)
 }
 
 impl Console {
@@ -286,7 +288,7 @@ impl Console {
             FixtureColumn::Type => fixture.type_label(),
             FixtureColumn::Channel(channel) if fixture.has(channel) => {
                 let value = fixture.channel(channel);
-                if option & SHEET_DMX != 0 { format!("{:.0}", value * 255.0) } else { format!("{:.0}%", value * 100.0) }
+                if option & SHEET_DMX != 0 { format!("{:.0}", value * 255.0) } else { crate::show::value_text(value) }
             }
             FixtureColumn::Channel(_) => String::new(),
             FixtureColumn::Axis(axis) => format!("{:.2}", fixture.place.offset[axis]),
@@ -496,8 +498,10 @@ impl Console {
 
     fn dmx_sheet(&mut self, ui: &mut Ui, panel: usize, option: usize) {
         let (universe, values) = self.dmx_values(option);
-        let mut heads = vec![("CHANNEL".to_string(), 70.0)];
-        heads.extend((0..DMX_COLUMNS).map(|c| (format!("+{c}"), 48.0)));
+        let columns = dmx_columns(self.screens[self.current].panels.get(panel).map_or(0, |p| p.columns));
+        let width = ((ui.available_width() - 70.0 - 10.0) / columns as f32).floor().max(26.0);
+        let mut heads = vec![("ADDR".to_string(), 70.0)];
+        heads.extend((1..=columns).map(|c| (c.to_string(), width)));
         let starts_range = vec![false; heads.len()];
         let linked = self.sheet_linked(panel);
         let cursor = linked.then_some(self.sheet_cursor);
@@ -507,15 +511,15 @@ impl Console {
             ui,
             egui::Id::unique(("dmx-grid", panel)),
             &heads,
-            values.len().div_ceil(DMX_COLUMNS),
+            values.len().div_ceil(columns),
             GridLook { cursor, reveal, starts_range: &starts_range, labels: &[0] },
             &mut anchor,
             &|_| false,
             &mut |row, col| {
                 if col == 0 {
-                    return (format!("{universe}.{:03}", row * DMX_COLUMNS + 1), DIM);
+                    return (format!("{universe}.{:03}", row * columns + 1), DIM);
                 }
-                match values.get(row * DMX_COLUMNS + col - 1) {
+                match values.get(row * columns + col - 1) {
                     Some(value) => (value.to_string(), if *value > 0 { GREEN } else { DIM.gamma_multiply(0.6) }),
                     None => (String::new(), DIM),
                 }
@@ -624,13 +628,13 @@ impl Console {
         }
     }
 
-    pub(super) fn sheet_link_view(&self) -> Option<(View, u16)> {
+    pub(super) fn sheet_link_view(&self) -> Option<(View, u16, usize)> {
         let (screen, panel, view) = self.sheet_link?;
         if screen != self.current {
             return None;
         }
         let p = self.screens.get(screen)?.panels.get(panel)?;
-        (p.view == view && matches!(view, View::Fixtures | View::DmxSheet)).then_some((p.view, p.option))
+        (p.view == view && matches!(view, View::Fixtures | View::DmxSheet)).then_some((p.view, p.option, dmx_columns(p.columns)))
     }
 
     fn sheet_linked(&self, panel: usize) -> bool {
@@ -638,8 +642,8 @@ impl Console {
     }
 
     pub(super) fn sheet_move_to(&mut self, cell: (usize, usize)) {
-        let Some((view, option)) = self.sheet_link_view() else { return };
-        let (rows, cols) = view_cells(self, view, option);
+        let Some((view, option, columns)) = self.sheet_link_view() else { return };
+        let (rows, cols) = view_cells(self, view, option, columns);
         let cell = (cell.0.min(rows.saturating_sub(1)), cell.1.min(cols.saturating_sub(1)));
         if cell != self.sheet_cursor {
             self.sheet_release();
@@ -686,14 +690,14 @@ impl Console {
         self.sheet_backup = Some(SheetBackup { cell, fixture, programmer: self.show.programmer.get(&id).cloned(), applied: self.show.applied.get(&id).cloned() });
     }
 
-    fn dmx_cell(&self, option: u16, cell: (usize, usize)) -> Option<(u16, u16)> {
+    fn dmx_cell(&self, option: u16, columns: usize, cell: (usize, usize)) -> Option<(u16, u16)> {
         let universe = self.show.universes().get(option as usize).copied().unwrap_or(1);
-        let address = cell.0 * DMX_COLUMNS + cell.1;
+        let address = cell.0 * columns + cell.1;
         (cell.1 > 0 && address <= crate::show::UNIVERSE_SIZE as usize).then_some((universe, address as u16))
     }
 
     pub(super) fn sheet_text(&self, slot: usize) -> (String, String) {
-        let Some((view, option)) = self.sheet_link_view() else { return Default::default() };
+        let Some((view, option, columns)) = self.sheet_link_view() else { return Default::default() };
         let (row, col) = self.sheet_cursor;
         match (slot, view) {
             (0, View::Fixtures) => {
@@ -703,23 +707,23 @@ impl Console {
                 (format!("{}{lock}", column.map(FixtureColumn::title).unwrap_or_default()), if text.is_empty() { "—".into() } else { text })
             }
             (0, _) => {
-                let value = self.dmx_cell(option, (row, col)).and_then(|(_, address)| self.dmx_values(option as usize).1.get(address as usize - 1).copied());
+                let value = self.dmx_cell(option, columns, (row, col)).and_then(|(_, address)| self.dmx_values(option as usize).1.get(address as usize - 1).copied());
                 ("DMX value".into(), value.map_or("—".into(), |v| v.to_string()))
             }
             (1, View::Fixtures) => ("Column".into(), self.fixture_columns(option).get(col).map(|c| c.title()).unwrap_or_default()),
-            (1, _) => ("Column".into(), if col == 0 { "CHANNEL".into() } else { format!("+{}", col - 1) }),
+            (1, _) => ("Column".into(), if col == 0 { "ADDR".into() } else { col.to_string() }),
             (2, View::Fixtures) => ("Row".into(), self.show.fixtures.get(row).map(|f| f.label()).unwrap_or_default()),
-            (2, _) => ("Row".into(), format!("{:03}", row * DMX_COLUMNS + 1)),
+            (2, _) => ("Row".into(), format!("{:03}", row * columns + 1)),
             _ => ("Mode".into(), if self.sheet_hold { "Hold".into() } else { "Release".into() }),
         }
     }
 
     pub(super) fn sheet_turn(&mut self, slot: usize, steps: f32) {
-        let Some((view, option)) = self.sheet_link_view() else { return };
+        let Some((view, option, columns)) = self.sheet_link_view() else { return };
         let step = steps.signum() as i64 * (steps.abs().max(1.0) as i64);
         let (row, col) = self.sheet_cursor;
         match slot {
-            0 => self.sheet_change(view, option, steps),
+            0 => self.sheet_change(view, option, columns, steps),
             1 => self.sheet_move_to((row, (col as i64 + step).max(0) as usize)),
             2 => self.sheet_move_to(((row as i64 + step).max(0) as usize, col)),
             _ => {
@@ -730,8 +734,11 @@ impl Console {
         }
     }
 
-    fn sheet_change(&mut self, view: View, option: u16, steps: f32) {
+    fn sheet_change(&mut self, view: View, option: u16, columns: usize, steps: f32) {
         let (row, col) = self.sheet_cursor;
+        if self.refuse(self.sheets_locked(), "The sheets") {
+            return;
+        }
         if view == View::Fixtures {
             let Some(column) = self.fixture_columns(option).get(col).copied() else { return };
             let Some(fixture) = self.show.fixtures.get(row) else { return };
@@ -753,7 +760,7 @@ impl Console {
             }
             return;
         }
-        let Some((universe, address)) = self.dmx_cell(option, (row, col)) else { return };
+        let Some((universe, address)) = self.dmx_cell(option, columns, (row, col)) else { return };
         match self.show.dmx_owner(universe, address) {
             Some((id, channel, false)) => {
                 let now = self.dmx_values(option as usize).1.get(address as usize - 1).copied().unwrap_or(0) as f32;

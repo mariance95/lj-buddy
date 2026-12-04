@@ -323,7 +323,13 @@ impl Console {
         if master < 1.0 {
             masters.push((self.show.fixtures.iter().map(|f| f.id).collect(), master));
         }
-        self.show.live_with(now, &layers, &masters)
+        let mut looks = self.show.live_with(now, &layers, &masters);
+        for look in &mut looks {
+            if let Some(parked) = self.show.parked.get(&look.id) {
+                *look = parked.clone();
+            }
+        }
+        looks
     }
 
     pub(super) fn exec_running(&self) -> bool {
@@ -361,6 +367,13 @@ impl Console {
     pub(super) fn exec_function(&mut self, index: u32) -> bool {
         let Some(function) = self.function else { return false };
         let page = self.page;
+        if self.lock_function().is_some() {
+            return self.lock_tap(vec![format!("exec/{page}.{index}")]);
+        }
+        if matches!(function, Function::Store | Function::Assign | Function::Delete | Function::Copy | Function::Move | Function::Edit | Function::Label) && self.refuse(self.exec_locked(page, index), format!("Exec {page}.{index}")) {
+            self.function = None;
+            return true;
+        }
         if matches!(function, Function::Store | Function::Assign | Function::Delete) {
             self.checkpoint();
         }
@@ -613,18 +626,15 @@ impl Console {
                     let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     close = response.clicked();
-                    if executor.assignment != Assignment::Empty && big_button(ui, "Clear assignment", vec2(170.0, 44.0)).clicked() {
-                        executor.assignment = Assignment::Empty;
-                    }
                     if matches!(editor.tab, ExecTab::Actions | ExecTab::Priority) {
-                        if big_button(ui, "Load default", vec2(130.0, 44.0)).clicked() {
+                        if big_button(ui, "Load from Default", vec2(150.0, 44.0)).clicked() {
                             let default = self.default_executor(fader);
                             executor.actions = default.actions;
                             executor.mode = default.mode;
                             executor.priority = default.priority;
                             self.message = Ok("Default options loaded".into());
                         }
-                        if big_button(ui, "Save default", vec2(130.0, 44.0)).clicked() {
+                        if big_button(ui, "Save to Default", vec2(140.0, 44.0)).clicked() {
                             let template = Executor { assignment: Assignment::Empty, ..executor.clone() };
                             if fader {
                                 self.show.exec_defaults.fader = Some(template);
@@ -633,6 +643,9 @@ impl Console {
                             }
                             self.message = Ok(format!("These options are the default for new {} executors", if fader { "fader" } else { "button" }));
                         }
+                    }
+                    if executor.assignment != Assignment::Empty && big_button(ui, "Clear assignment", vec2(170.0, 44.0)).clicked() {
+                        executor.assignment = Assignment::Empty;
                     }
                 });
             });
@@ -734,7 +747,7 @@ fn cue_list(ui: &mut Ui, sequence: &mut crate::playback::Sequence, editor: &mut 
                 if value_button(ui, &cue.name, format!("Cue {} name", cue.number), vec2(150.0, 44.0)).clicked() {
                     *open_entry = Some(Entry::letters(Field::CueName(id, position), format!("Name for cue {}", cue.number), cue.name.clone()));
                 }
-                if value_button(ui, cue.trigger.name(), format!("Cue {} run", cue.number), vec2(90.0, 44.0)).clicked() {
+                if super::setup::choice_button(ui, cue.trigger.name(), format!("Cue {} run", cue.number), vec2(90.0, 44.0)).clicked() {
                     cue.trigger = cue.trigger.next();
                 }
                 for param in [CueParam::Time, CueParam::Fade, CueParam::Delay] {

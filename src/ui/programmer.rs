@@ -19,6 +19,9 @@ pub(super) enum Function {
     DeleteStyle,
     On,
     Off,
+    Lock,
+    Unlock,
+    LockPass,
 }
 
 impl Function {
@@ -35,6 +38,9 @@ impl Function {
             Function::DeleteStyle => "Delete Style",
             Function::On => "On",
             Function::Off => "Off",
+            Function::Lock => "Lock",
+            Function::Unlock => "Unlock",
+            Function::LockPass => "LockPass",
         }
     }
 
@@ -51,13 +57,16 @@ impl Function {
             Function::DeleteStyle => "Delete Style: tap a pool item to remove its picture",
             Function::On => "On: tap an effect or an executor",
             Function::Off => "Off: tap an effect or an executor",
+            Function::Lock => "Lock: tap a pool item, window, screen or executor, or type what to lock (press again for Unlock)",
+            Function::Unlock => "Unlock: tap or type what to unlock (press again for LockPass)",
+            Function::LockPass => "LockPass: tap or type what to lock with a password",
         }
     }
 }
 
 const EDITING: [&str; 5] = ["Delete", "Move", "Copy", "On", "Off"];
 const OBJECTS: [&str; 5] = ["Group", "Fixture", "Attribute", "Preset", "Effect"];
-const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit"], &["Highlight"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
+const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit"], &["Highlight", "Park", "Lock"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
 const ROWS: usize = 5;
 const MASTER_WIDTH: f32 = 64.0;
 
@@ -67,6 +76,20 @@ fn function_key(key: &str) -> bool {
 
 const KEYS: [[&str; 5]; 4] = [["7", "8", "9", "Thru", "+"], ["4", "5", "6", "At", "-"], ["1", "2", "3", "Full", "Clear"], ["0", ".", "Preset", "Out", "Enter"]];
 
+fn last_word(line: &str) -> Option<&str> {
+    line.split_whitespace().last()
+}
+
+fn replace_last_word(line: &mut String, word: Option<&str>) {
+    let trimmed = line.trim_end();
+    let keep = trimmed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    line.truncate(keep);
+    match word {
+        Some(word) => line.push_str(word),
+        None => *line = line.trim_end().to_string(),
+    }
+}
+
 const KEY_HEIGHT: f32 = 44.0;
 const GAP: f32 = 5.0;
 pub(super) const DRAWER_WIDTH: f32 = 500.0;
@@ -75,7 +98,7 @@ impl Console {
     pub(super) fn run(&mut self) {
         let mut input = std::mem::take(&mut self.line);
         if let Some(function) = self.function
-            && matches!(function, Function::Delete | Function::Copy | Function::Move | Function::Label | Function::Style | Function::Assign | Function::Edit | Function::On | Function::Off)
+            && matches!(function, Function::Delete | Function::Copy | Function::Move | Function::Label | Function::Style | Function::Assign | Function::Edit | Function::On | Function::Off | Function::Lock | Function::Unlock | Function::LockPass)
             && !input.trim().to_ascii_lowercase().starts_with(&function.name().to_ascii_lowercase())
             && !input.trim().is_empty()
         {
@@ -83,9 +106,13 @@ impl Console {
         }
         let typed = input.clone();
         self.log_line(format!("> {input}"), false);
+        if self.global_locked() && !input.split_whitespace().map(str::to_ascii_lowercase).eq(["unlock", "global"]) {
+            self.message = Err("Everything is locked: only Unlock Global works".into());
+            return;
+        }
         let show = &self.show;
         let fixtures: Vec<u32> = show.fixtures.iter().filter(|f| f.typed.as_ref().is_none_or(|t| t.parent.is_none())).map(|f| f.id).collect();
-        let parsed = command::parse_with(&input, &|group| show.group_members(group), &fixtures);
+        let parsed = command::parse_full(&input, &|group| show.group_members(group), &fixtures, &show.selection);
         self.message = match parsed {
             Ok(parsed) => {
                 let mut parts = Vec::new();
@@ -106,7 +133,7 @@ impl Console {
                 match parsed.level {
                     Some(Level::Value(level)) => {
                         let changed = self.show.set_channel(self.channel, level);
-                        parts.push(format!("{changed} {} at {:.0}%", self.channel.name(), level * 100.0));
+                        parts.push(format!("{changed} {} at {}", self.channel.name(), crate::show::value_text(level)));
                     }
                     Some(Level::Preset(kind, number)) => {
                         let Some(attribute) = Attribute::from_index(kind) else {
@@ -297,6 +324,27 @@ impl Console {
                 self.message = Ok(if on { "Blind on: changes stay off stage until Blind is off" } else { "Blind off: changes are live" }.into());
             }
             "Attribute" => self.attribute_bank = !self.attribute_bank,
+            "Fixture" if last_word(&self.line) == Some("Fixture") => replace_last_word(&mut self.line, Some("Selection")),
+            "Park" => match last_word(&self.line) {
+                Some("Park") => replace_last_word(&mut self.line, Some("Unpark")),
+                Some("Unpark") => replace_last_word(&mut self.line, None),
+                _ => command::append(&mut self.line, "Park"),
+            },
+            "Lock" => {
+                let next = match self.function {
+                    Some(Function::Lock) => Some(Function::Unlock),
+                    Some(Function::Unlock) => Some(Function::LockPass),
+                    Some(Function::LockPass) => None,
+                    _ => {
+                        self.arm(Function::Lock);
+                        return;
+                    }
+                };
+                let word = next.map(Function::name);
+                replace_last_word(&mut self.line, word);
+                self.function = next;
+                self.message = Ok(next.map_or("Lock cancelled", |f| f.hint()).into());
+            }
             "Fixture" | "Group" | "Page" | "Preset" => command::append(&mut self.line, key),
             "Effect" => command::append(&mut self.line, "Fx"),
             _ => self.message = Ok(format!("{key} is not defined yet")),
@@ -304,8 +352,18 @@ impl Console {
         self.focus_line = true;
     }
 
+    fn key_label(&self, key: &'static str) -> &'static str {
+        match key {
+            "Lock" => self.function.filter(|f| matches!(f, Function::Unlock | Function::LockPass)).map_or("Lock", Function::name),
+            "Park" if last_word(&self.line) == Some("Unpark") => "Unpark",
+            _ => key,
+        }
+    }
+
     fn key_lit(&self, key: &str) -> bool {
         match key {
+            "Lock" => matches!(self.function, Some(Function::Lock | Function::Unlock | Function::LockPass)),
+            "Park" => matches!(last_word(&self.line), Some("Park" | "Unpark")),
             "Highlight" => self.show.highlight,
             "Blind" => self.show.blind.is_some(),
             "Attribute" => self.attribute_bank,
@@ -330,7 +388,9 @@ impl Console {
             } else {
                 (PANEL3, TEXT)
             };
-            ui.add_sized([width, KEY_HEIGHT], egui::Button::new(RichText::new(key).size(14.0).color(ink)).fill(fill)).clicked()
+            let response = ui.add_sized([width, KEY_HEIGHT], egui::Button::new(RichText::new(this.key_label(key)).size(14.0).color(ink)).fill(fill));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, key));
+            response.clicked()
         };
         let fifth = ((full - 4.0 * GAP) / 5.0).max(20.0);
         ui.horizontal(|ui| {

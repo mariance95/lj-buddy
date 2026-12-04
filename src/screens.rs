@@ -191,6 +191,8 @@ pub struct Panel {
     pub scroll: u16,
     #[serde(default)]
     pub option: u16,
+    #[serde(default)]
+    pub columns: u16,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -353,7 +355,7 @@ impl Screen {
         }
         match best {
             Some(area) => {
-                self.panels.push(Panel { view, area, scroll: 0, option: 0 });
+                self.panels.push(Panel { view, area, scroll: 0, option: 0, columns: 0 });
                 true
             }
             None => false,

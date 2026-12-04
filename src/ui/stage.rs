@@ -188,7 +188,10 @@ impl Console {
                 if setup.clicked() {
                     self.stage_setup = true;
                 }
-                if number.is_some() && ui.add(egui::Button::selectable(self.stage_edit, RichText::new("Edit").size(14.0)).min_size(vec2(64.0, 32.0))).clicked() {
+                if number.is_some()
+                    && ui.add(egui::Button::selectable(self.stage_edit, RichText::new("Edit").size(14.0)).min_size(vec2(64.0, 32.0))).clicked()
+                    && (self.stage_edit || !self.refuse(self.view_locked(number), "The layout view"))
+                {
                     self.stage_edit = !self.stage_edit;
                     self.stage_tool = StageTool::Select;
                     if self.stage_edit {

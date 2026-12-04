@@ -101,7 +101,7 @@ impl Console {
                     Some(Some((attribute, number))) if presets.iter().all(|p| *p == presets[0]) => {
                         self.show.pool(*attribute).presets.get(number).map_or_else(|| format!("Preset {}.{number}", attribute.index()), |p| p.name.clone())
                     }
-                    _ => self.show.selected_value(channel).map_or("—".into(), |v| format!("{:.0}%", v * 100.0)),
+                    _ => self.show.selected_value(channel).map_or("—".into(), crate::show::value_text),
                 };
                 (channel.name().into(), value)
             }
@@ -193,7 +193,7 @@ impl Console {
     fn open_wheel_value(&mut self, target: WheelTarget) {
         match target {
             WheelTarget::Channel(channel) => {
-                let value = self.show.selected_value(channel).map_or(String::new(), |v| format!("{:.0}", v * 100.0));
+                let value = self.show.selected_value(channel).map_or(String::new(), crate::show::value_text);
                 let mut entry = Entry::numbers(Field::ChannelValue(channel), format!("{} (0 to 100)", channel.name()), value);
                 entry.keyboard = true;
                 entry.functions = true;

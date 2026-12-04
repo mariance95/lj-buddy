@@ -21,6 +21,7 @@ mod effects;
 mod executors;
 mod files;
 mod group_edit;
+mod locks;
 mod history;
 mod library;
 mod pages;
@@ -255,6 +256,7 @@ pub struct Console {
     align_amount: [f32; 4],
     align_base: Option<Vec<(u32, crate::show::Place)>>,
     align_touched: [bool; 4],
+    lock_pending: Vec<String>,
     copy_source: Option<CopySource>,
     armed_line: bool,
     controls_anchor: Option<Rect>,
@@ -417,6 +419,7 @@ impl Console {
             align_amount: [0.0; 4],
             align_base: None,
             align_touched: [false; 4],
+            lock_pending: Vec::new(),
             copy_source: None,
             armed_line: false,
             controls_anchor: None,
@@ -526,6 +529,9 @@ impl Console {
     }
 
     fn screen_menu_action(&mut self, screen: usize, action: &str) {
+        if matches!(action, "Clear" | "Paste" | "Move") && self.refuse(self.screen_locked(screen), format!("Screen {}.{}", self.page, screen + 1)) {
+            return;
+        }
         match action {
             "Copy" => {
                 self.clipboard = Some(self.screens[screen].clone());
@@ -626,6 +632,10 @@ impl Console {
         if response.clicked() {
             if self.long_pressed {
                 self.long_pressed = false;
+            } else if self.lock_function().is_some() {
+                self.lock_tap(vec![format!("screen/{}.{}", self.page, index + 1)]);
+            } else if matches!(self.function, Some(Function::Delete | Function::Copy | Function::Move)) && self.refuse(self.screen_locked(index), format!("Screen {}.{}", self.page, index + 1)) {
+                self.function = None;
             } else if self.function == Some(Function::Label) {
                 self.function = None;
                 self.entry = Some(setup::Entry::letters(setup::Field::ScreenName(index), format!("Name for Screen {}.{}", self.page, index + 1), self.screen_name(index)));
@@ -668,6 +678,9 @@ impl Console {
         };
         painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
         painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, format!("{}.{}", self.page, index + 1), FontId::monospace(11.0), if active { ACCENT } else { DIM });
+        if self.screen_locked(index) {
+            locks::lock_icon(painter, rect.right_top() + vec2(-9.0, 9.0), 12.0, locks::LOCK);
+        }
 
         painter.rect(label, 3.0, if active { PANEL3 } else { PANEL }, Stroke::new(1.0, if active { ACCENT.gamma_multiply(0.6) } else { LINE }), StrokeKind::Inside);
         painter.with_clip_rect(label).text(label.center(), Align2::CENTER_CENTER, self.screen_name(index), FontId::proportional(10.0), if active { ACCENT } else { DIM });
@@ -748,6 +761,9 @@ impl Console {
         if let Some(action) = chosen {
             match target {
                 Target::Screen(screen) => self.screen_menu_action(screen, &action),
+                Target::Panel(_) if self.screen_locked(self.current) => {
+                    self.message = Err(format!("Screen {}.{} is locked", self.page, self.current + 1));
+                }
                 Target::Panel(panel) => {
                     self.screens[self.current].panels.remove(panel);
                     self.drag = None;
@@ -928,6 +944,7 @@ impl Console {
             }
             if grab.drag_started()
                 && self.menu.is_none()
+                && !self.screen_locked(self.current)
                 && let Some(pos) = pointer
             {
                 let (cx, cy) = cell_at(pos);
@@ -949,7 +966,7 @@ impl Console {
             if resize.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
             }
-            if resize.drag_started() {
+            if resize.drag_started() && !self.screen_locked(self.current) {
                 self.drag = Some(Drag::Resize { panel: index });
             }
 
@@ -995,6 +1012,9 @@ impl Console {
         self.group_layer(ui, area, cell, grid, &background);
         for action in actions {
             match action {
+                Action::Open(_, _) if self.screen_locked(self.current) => {
+                    self.message = Err(format!("Screen {}.{} is locked", self.page, self.current + 1));
+                }
                 Action::Open(x, y) => self.picker = Some(Picker { cell: (x, y), category: 0 }),
                 Action::PoolTap(kind, number) => self.pool_tap(kind, number, now),
                 Action::SlotHold(kind, number) => self.slot_hold(kind, number),
@@ -1027,9 +1047,27 @@ impl Console {
         if options.clicked() {
             if self.long_pressed {
                 self.long_pressed = false;
+            } else if self.lock_function().is_some() {
+                let key = match view {
+                    _ if view.pool().is_some() => locks::pool_key(view.pool().unwrap()),
+                    View::Stage | View::Stage3d => "views".into(),
+                    View::Fixtures | View::DmxSheet | View::CueSheet | View::SequenceSheet | View::EffectSheet | View::PresetSheet => "sheets".into(),
+                    _ => format!("screen/{}.{}", self.page, self.current + 1),
+                };
+                self.lock_tap(vec![key]);
             } else {
                 self.window_options(index, view, square);
             }
+        }
+        let window_locked = match view {
+            _ if view.pool().is_some() => self.pool_locked(view.pool().unwrap()),
+            View::Stage | View::Stage3d => self.pool_locked(PoolKind::Views),
+            View::Fixtures | View::DmxSheet | View::CueSheet | View::SequenceSheet | View::EffectSheet | View::PresetSheet => self.sheets_locked(),
+            _ => false,
+        };
+        if window_locked {
+            let at = header.left_center() + vec2(SQUARE_ZONE + 8.0 + view.name().len() as f32 * 7.0, 0.0);
+            locks::lock_icon(ui.painter(), at, 13.0, locks::LOCK);
         }
         let painter = ui.painter();
         let info = match view {
@@ -1046,7 +1084,8 @@ impl Console {
             let on = self.world_edit;
             ui.painter().rect(button, 4.0, if on { ACCENT } else { PANEL3 }, Stroke::new(1.0, if on { ACCENT } else { LINE }), StrokeKind::Inside);
             ui.painter().text(button.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(13.0), if on { BG } else { TEXT });
-            if edit.clicked() {
+            if edit.clicked() && !on && self.refuse(self.view_locked(self.current_view), "The 3D layout") {
+            } else if edit.clicked() {
                 self.world_edit = !on;
                 if self.world_edit {
                     self.wheels_open = true;
@@ -1079,8 +1118,9 @@ impl Console {
         let categories = screens::categories();
         let mut chosen = None;
         let mut cancel = false;
+        let mut clear = false;
         let modal = egui::Modal::new(Id::unique("picker")).show(ctx, |ui| {
-            ui.set_width(780.0);
+            ui.set_width(930.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (index, category) in categories.iter().enumerate() {
@@ -1097,11 +1137,16 @@ impl Console {
                         picker.category = index;
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| cancel = close_x(ui));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    cancel = close_x(ui);
+                    if ui.add(egui::Button::new(RichText::new("Clear Screen").size(14.0).color(TEXT)).fill(crate::theme::RED).min_size(vec2(120.0, 44.0))).clicked() {
+                        clear = true;
+                    }
+                });
             });
             let frame = egui::Frame::new().fill(PANEL3).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::same(10));
             frame.show(ui, |ui| {
-                ui.set_min_size(vec2(756.0, 280.0));
+                ui.set_min_size(vec2(906.0, 280.0));
                 if categories[picker.category].views.is_empty() {
                     ui.label(RichText::new("Nothing here yet").color(DIM));
                 }
@@ -1118,10 +1163,23 @@ impl Console {
                 });
             });
         });
+        if clear {
+            self.picker = None;
+            let screen = (self.page as u32, Some(self.current as u32 + 1));
+            self.message = self.clear_screens(Some(screen), None, false);
+            return;
+        }
         if let Some(view) = chosen {
             let (x, y) = picker.cell;
             let grid = self.grid();
             let placed = self.screens[self.current].place(view, x, y, grid);
+            if placed
+                && let Some((option, columns)) = self.show.window_defaults.get(view.name()).copied()
+                && let Some(panel) = self.screens[self.current].panels.last_mut()
+            {
+                panel.option = option;
+                panel.columns = columns;
+            }
             self.message = if placed {
                 Ok(format!("{} opened on Screen {}", view.name(), self.current + 1))
             } else {
@@ -1346,6 +1404,7 @@ impl eframe::App for Console {
         self.usb_dialog(&ctx);
         self.entry_dialog(&ctx);
         self.confirm_dialogs(&ctx);
+        self.global_lock_overlay(&ctx);
         if !cfg!(target_arch = "wasm32") {
             self.auto_backup(&ctx, now);
         }
@@ -1624,7 +1683,7 @@ mod screen_tests {
         assert_eq!(harness.state().wheel_pages().0, "SHEET", "a new sheet window starts its own link");
         harness.state_mut().show.set_fixture_channel(1, Channel::Dimmer, 0.0);
         let address = harness.state().show.fixture(1).unwrap().patch.unwrap().address as usize;
-        harness.state_mut().sheet_move_to(((address - 1) / 10, (address - 1) % 10 + 1));
+        harness.state_mut().sheet_move_to(((address - 1) / 20, (address - 1) % 20 + 1));
         harness.state_mut().turn_wheel(wheel(0), 100.0);
         let (_, values) = harness.state().dmx_values(0);
         assert_eq!(values[address - 1], 100, "encoder 1 writes the DMX value of the patched channel");
@@ -3038,6 +3097,110 @@ mod screen_tests {
     }
 
     #[test]
+    fn locks_park_and_selection() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Presets", "Dimmer");
+        type_line(&mut harness, "Lock Preset 1.1");
+        assert!(harness.state().show.locks.contains_key("preset1/1"));
+        type_line(&mut harness, "Delete Preset 1.1");
+        assert!(harness.state().message.is_err() && harness.state().show.pool(crate::show::Attribute::Dimmer).presets.contains_key(&1), "a locked preset stays");
+        harness.run();
+        save(&mut harness, "lock-slot");
+        type_line(&mut harness, "Unlock Preset 1.1");
+        assert!(harness.state().show.locks.is_empty());
+
+        tap(&mut harness, "Command");
+        tap(&mut harness, "Lock");
+        assert_eq!(harness.state().function, Some(super::programmer::Function::Lock));
+        tap(&mut harness, "Lock");
+        assert_eq!(harness.state().function, Some(super::programmer::Function::Unlock), "twice is Unlock");
+        assert_eq!(harness.state().line.trim(), "Unlock");
+        tap(&mut harness, "Lock");
+        assert_eq!(harness.state().function, Some(super::programmer::Function::LockPass), "three times is LockPass");
+        tap(&mut harness, "Lock");
+        assert_eq!(harness.state().function, None);
+        tap(&mut harness, "Lock");
+        tap(&mut harness, "Screen 2");
+        assert!(harness.state().show.locks.contains_key("screen/1.2"), "Lock then a tap locks what was tapped");
+        type_line(&mut harness, "Delete Screen 2");
+        assert!(harness.state().message.is_err());
+        type_line(&mut harness, "Unlock Screen 2");
+
+        type_line(&mut harness, "LockPass Fx Thru");
+        assert!(harness.state().entry.as_ref().is_some_and(|e| e.secret));
+        harness.state_mut().entry.as_mut().unwrap().text = "abc".into();
+        tap(&mut harness, "OK");
+        assert_eq!(harness.state().show.locks.get("effects"), Some(&Some("abc".to_string())));
+        type_line(&mut harness, "Unlock Fx");
+        harness.state_mut().entry.as_mut().unwrap().text = "nope".into();
+        tap(&mut harness, "OK");
+        assert!(harness.state().show.locks.contains_key("effects"), "a wrong password keeps the lock");
+        harness.state_mut().entry.as_mut().unwrap().text = "unlockmybuddy".into();
+        tap(&mut harness, "OK");
+        assert!(!harness.state().show.locks.contains_key("effects"), "the show password opens any lock");
+
+        type_line(&mut harness, "Lock Global");
+        harness.run();
+        save(&mut harness, "lock-global");
+        type_line(&mut harness, "Fixture 1 At 50");
+        assert!(harness.state().message.is_err(), "only Unlock Global works");
+        type_line(&mut harness, "Unlock Global");
+        assert!(harness.state().show.locks.is_empty());
+
+        harness.state_mut().show.clear_programmer();
+        type_line(&mut harness, "Fixture 1 At 50");
+        type_line(&mut harness, "Park Selection");
+        type_line(&mut harness, "Fixture 1 At 100");
+        let dimmer = |harness: &Harness<'_, Console>| harness.state().live(0.0).into_iter().find(|l| l.id == 1).unwrap().dimmer;
+        assert!((dimmer(&harness) - 0.5).abs() < 1e-4, "a parked fixture keeps its output");
+        harness.state_mut().master = 0.0;
+        assert!((dimmer(&harness) - 0.5).abs() < 1e-4, "the master does not move it");
+        harness.state_mut().master = 1.0;
+        type_line(&mut harness, "Unpark 1");
+        assert!((dimmer(&harness) - 1.0).abs() < 1e-4);
+
+        harness.state_mut().line.clear();
+        tap(&mut harness, "Fixture");
+        tap(&mut harness, "Fixture");
+        assert_eq!(harness.state().line.trim(), "Selection", "Fixture twice is Selection");
+        harness.state_mut().show.select(&[2, 3]);
+        type_line(&mut harness, "Selection At 30");
+        assert!((harness.state().show.fixture(3).unwrap().dimmer - 0.3).abs() < 1e-4);
+        harness.state_mut().store_view(1);
+        type_line(&mut harness, "Delete Selection");
+        let view = &harness.state().show.views[&1];
+        assert!(!view.fixtures.contains_key(&2) && view.hidden.contains(&3));
+    }
+
+    #[test]
+    fn dmx_columns_defaults_and_clear_screen() {
+        let mut harness = harness();
+        open(&mut harness, (0, 0), "Sheets", "DMX sheet");
+        harness.state_mut().screens[0].panels[0].area = Area { x: 0, y: 0, w: 16, h: 8 };
+        harness.run();
+        save(&mut harness, "dmx-20-columns");
+        tap(&mut harness, "DMX sheet options");
+        tap(&mut harness, "Columns");
+        type_in(&mut harness, "16");
+        assert_eq!(harness.state().screens[0].panels[0].columns, 16);
+        tap(&mut harness, "Save to Default");
+        save(&mut harness, "window-options-defaults");
+        tap(&mut harness, "Close");
+        assert_eq!(harness.state().show.window_defaults.get("DMX sheet"), Some(&(0, 16)));
+        harness.state_mut().screens[0].panels.clear();
+        open(&mut harness, (0, 0), "Sheets", "DMX sheet");
+        assert_eq!(harness.state().screens[0].panels[0].columns, 16, "new windows take the saved default");
+        let empty = cell(&harness, 12, 6);
+        click(&mut harness, empty);
+        save(&mut harness, "picker-clear-screen");
+        tap(&mut harness, "Clear Screen");
+        assert!(harness.state().screens[0].panels.is_empty());
+        layout(&mut harness);
+        type_line(&mut harness, "Delete Screen 1.1");
+        assert!(harness.state().screens[0].panels.is_empty());
+    }
+
+    #[test]
     fn typed_object_commands_and_console() {
         let mut harness = harness();
         open(&mut harness, (0, 0), "Presets", "Colour");
@@ -3250,7 +3413,7 @@ mod screen_tests {
         right_click(&mut harness, "Exec 1.2 header");
         tap(&mut harness, "Tab Priority");
         tap(&mut harness, "OTP");
-        tap(&mut harness, "Save default");
+        tap(&mut harness, "Save to Default");
         save(&mut harness, "exec-defaults");
         tap(&mut harness, "Close");
         assert_eq!(harness.state().show.exec_defaults.fader.as_ref().map(|e| e.priority), Some(crate::playback::Priority::Otp));

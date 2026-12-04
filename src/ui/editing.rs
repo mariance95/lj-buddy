@@ -70,6 +70,9 @@ impl Console {
     pub(super) fn slot_edit(&mut self, kind: PoolKind, number: u16) {
         let exists = self.slot(kind, number).is_some();
         let name = format!("{} {number}", pool_name(kind));
+        if !matches!(kind, PoolKind::Pages | PoolKind::Sequences) && self.refuse(self.slot_locked(kind, number), name.clone()) {
+            return;
+        }
         match kind {
             PoolKind::Preset(attribute) => {
                 let draft = match self.show.pool(attribute).presets.get(&number) {

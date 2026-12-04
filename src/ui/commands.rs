@@ -301,8 +301,41 @@ impl Console {
         Ok(format!("Fx {id}.{layer}: {}", changed.join(", ")))
     }
 
+    fn action_locked(&self, action: &Action) -> Option<String> {
+        let refs: Vec<Ref> = match action {
+            Action::Delete(o) | Action::Label(o, _) | Action::Style(o) => self.existing(*o),
+            Action::Store(o) | Action::Edit(o) => self.single(*o).into_iter().collect(),
+            Action::Copy(from, to) | Action::CopyStyle(from, to) => self.destinations(*to, self.existing(*from).len().max(1)).unwrap_or_default(),
+            Action::Move(from, to) => {
+                let mut all = self.existing(*from);
+                all.extend(self.destinations(*to, all.len().max(1)).unwrap_or_default());
+                all
+            }
+            Action::EditEffect { effect, .. } => vec![Ref::Effect(*effect)],
+            Action::Assign(_, page, exec) => {
+                let page = page.unwrap_or(self.page);
+                return self.exec_locked(page, *exec).then(|| format!("Exec {page}.{exec} is locked"));
+            }
+            _ => Vec::new(),
+        };
+        refs.into_iter().find(|r| {
+            let (kind, number) = r.kind();
+            self.slot_locked(kind, number)
+        }).map(|r| format!("{} is locked", r.label()))
+    }
+
     pub(super) fn run_action(&mut self, action: Action) -> Result<String, String> {
+        if let Some(reason) = self.action_locked(&action) {
+            return Err(reason);
+        }
         match action {
+            Action::ClearScreens { from, to, thru } => self.clear_screens(from, to, thru),
+            Action::DeleteSelection => self.delete_selection(),
+            Action::Lock(verb, target) => {
+                let keys = self.lock_keys(&target)?;
+                self.run_lock(verb, keys)
+            }
+            Action::Park(on, ids) => self.park(on, ids),
             Action::Delete(objects) => {
                 let found = self.existing(objects);
                 if found.is_empty() {
@@ -434,7 +467,7 @@ impl Console {
                     let value = values.get(position).or(values.last()).copied().unwrap_or(0.0);
                     changed = changed.max(self.show.set_channel(*channel, value));
                 }
-                let shown: Vec<String> = values.iter().map(|v| format!("{:.0}", v * 100.0)).collect();
+                let shown: Vec<String> = values.iter().map(|v| crate::show::value_text(*v)).collect();
                 Ok(format!("Att {feature}.{index} at {} on {changed} fixtures", shown.join("/")))
             }
         }

@@ -269,7 +269,7 @@ fn fader(ui: &mut Ui, size: Vec2, vertical: bool, label: &str, value: Option<f32
     let painter = ui.painter();
     painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, LINE), StrokeKind::Inside);
     let level = value.unwrap_or(0.0);
-    let text = value.map_or("--".to_string(), |v| format!("{:.0}", v * 255.0));
+    let text = value.map_or("--".to_string(), crate::show::value_text);
     let mut job = egui::text::LayoutJob::simple(label.to_string(), FontId::proportional(12.0), TEXT, rect.width() - 6.0);
     job.halign = egui::Align::Center;
     let title = painter.layout_job(job);

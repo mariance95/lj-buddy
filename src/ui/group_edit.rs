@@ -65,7 +65,7 @@ impl Console {
             self.group_edit = None;
         }
         let Some(mut group) = self.group_edit.clone() else {
-            if background.drag_started() {
+            if background.drag_started() && !self.screen_locked(self.current) {
                 self.band_start = ui.input(|i| i.pointer.press_origin());
             }
             let Some(start) = self.band_start else { return };

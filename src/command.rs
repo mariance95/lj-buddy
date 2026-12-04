@@ -29,8 +29,39 @@ pub enum Param {
     Range(String, f32, f32),
 }
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum LockVerb {
+    Lock,
+    Unlock,
+    LockPass,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum PoolWord {
+    Preset,
+    Effect,
+    Group,
+    View,
+    Action,
+}
+
+pub type Number = (u32, Option<u32>);
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum LockTarget {
+    Global,
+    Screens { from: Option<Number>, to: Option<Number>, thru: bool },
+    Pool { kind: PoolWord, from: Option<Number>, to: Option<Number>, thru: bool },
+    Execs(Option<Number>),
+    Sheets,
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Action {
+    ClearScreens { from: Option<Number>, to: Option<Number>, thru: bool },
+    DeleteSelection,
+    Lock(LockVerb, LockTarget),
+    Park(bool, Vec<u32>),
     Delete(Objects),
     Copy(Objects, Objects),
     Move(Objects, Objects),
@@ -107,6 +138,17 @@ enum Word<'a> {
     Out,
     Plus,
     Minus,
+    Screen,
+    Selection,
+    Park,
+    Unpark,
+    Lock,
+    Unlock,
+    LockPass,
+    Global,
+    View,
+    Macro,
+    Sheet,
     Number(&'a str),
     Other(&'a str),
 }
@@ -135,6 +177,17 @@ fn word(text: &str) -> Word<'_> {
         "at" | "@" => Word::At,
         "full" => Word::Full,
         "out" => Word::Out,
+        "screen" => Word::Screen,
+        "selection" | "sel" => Word::Selection,
+        "park" => Word::Park,
+        "unpark" => Word::Unpark,
+        "lock" => Word::Lock,
+        "unlock" => Word::Unlock,
+        "lockpass" => Word::LockPass,
+        "global" => Word::Global,
+        "view" | "views" => Word::View,
+        "action" | "actions" | "macro" => Word::Macro,
+        "sheet" | "sheets" => Word::Sheet,
         "+" => Word::Plus,
         "-" => Word::Minus,
         _ if text.parse::<f32>().is_ok() => Word::Number(text),
@@ -147,6 +200,7 @@ struct Parser<'a, 'g> {
     index: usize,
     groups: &'g dyn Fn(u32) -> Vec<u32>,
     fixtures: &'g [u32],
+    selected: &'g [u32],
 }
 
 fn split_number(text: &str) -> Result<(u32, Option<u32>), Error> {
@@ -256,7 +310,42 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
+    fn numbers(&mut self) -> Result<(Option<Number>, Option<Number>, bool), Error> {
+        let from = self.open_number().map(split_number).transpose()?;
+        let thru = self.peek() == Some(Word::Thru);
+        if thru {
+            self.next();
+        }
+        let to = if thru { self.open_number().map(split_number).transpose()? } else { None };
+        Ok((from, to, thru))
+    }
+
+    fn lock_target(&mut self) -> Result<LockTarget, Error> {
+        let kind = match self.next() {
+            Some(Word::Global) => return Ok(LockTarget::Global),
+            Some(Word::Sheet) => return Ok(LockTarget::Sheets),
+            Some(Word::Screen) => {
+                let (from, to, thru) = self.numbers()?;
+                return Ok(LockTarget::Screens { from, to, thru: thru || from.is_none() });
+            }
+            Some(Word::Exec) => return Ok(LockTarget::Execs(self.open_number().map(split_number).transpose()?)),
+            Some(Word::Preset) => PoolWord::Preset,
+            Some(Word::Effect) => PoolWord::Effect,
+            Some(Word::Group) => PoolWord::Group,
+            Some(Word::View) => PoolWord::View,
+            Some(Word::Macro) => PoolWord::Action,
+            Some(other) => return Err(unexpected(other)),
+            None => return Err(Error::ExpectedNumber("Lock".into())),
+        };
+        let (from, to, thru) = self.numbers()?;
+        Ok(LockTarget::Pool { kind, from, to, thru })
+    }
+
     fn range(&mut self) -> Result<Vec<u32>, Error> {
+        if self.peek() == Some(Word::Selection) {
+            self.next();
+            return Ok(self.selected.to_vec());
+        }
         let group = self.peek() == Some(Word::Group);
         if matches!(self.peek(), Some(Word::Group | Word::Fixture)) {
             self.next();
@@ -375,6 +464,17 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::Out => "Out",
         Word::Plus => "+",
         Word::Minus => "-",
+        Word::Screen => "Screen",
+        Word::Selection => "Selection",
+        Word::Park => "Park",
+        Word::Unpark => "Unpark",
+        Word::Lock => "Lock",
+        Word::Unlock => "Unlock",
+        Word::LockPass => "LockPass",
+        Word::Global => "Global",
+        Word::View => "View",
+        Word::Macro => "Action",
+        Word::Sheet => "Sheet",
     };
     Error::Unexpected(text.into())
 }
@@ -486,6 +586,34 @@ fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Act
             }
         }
         Some(Word::Effect) => Action::Run(parser.objects()?),
+        Some(Word::Delete) if parser.words.get(1) == Some(&Word::Screen) => {
+            parser.next();
+            parser.next();
+            let (from, to, thru) = parser.numbers()?;
+            if from.is_none() && !thru {
+                return Err(Error::ExpectedNumber("Screen".into()));
+            }
+            Action::ClearScreens { from, to, thru }
+        }
+        Some(Word::Delete) if parser.words.get(1) == Some(&Word::Selection) => {
+            parser.next();
+            parser.next();
+            Action::DeleteSelection
+        }
+        Some(Word::Lock | Word::Unlock | Word::LockPass) => {
+            parser.next();
+            let verb = match verb {
+                Some(Word::Lock) => LockVerb::Lock,
+                Some(Word::Unlock) => LockVerb::Unlock,
+                _ => LockVerb::LockPass,
+            };
+            Action::Lock(verb, parser.lock_target()?)
+        }
+        Some(Word::Park | Word::Unpark) => {
+            parser.next();
+            let fixtures = if parser.peek().is_none() { parser.selected.to_vec() } else { parser.selection()? };
+            Action::Park(verb == Some(Word::Park), fixtures)
+        }
         _ => return Ok(None),
     };
     if let Some(extra) = parser.next() {
@@ -499,8 +627,13 @@ pub fn parse(input: &str, groups: &dyn Fn(u32) -> Vec<u32>) -> Result<Command, E
     parse_with(input, groups, &[])
 }
 
+#[cfg(test)]
 pub fn parse_with(input: &str, groups: &dyn Fn(u32) -> Vec<u32>, fixtures: &[u32]) -> Result<Command, Error> {
-    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups, fixtures };
+    parse_full(input, groups, fixtures, &[])
+}
+
+pub fn parse_full(input: &str, groups: &dyn Fn(u32) -> Vec<u32>, fixtures: &[u32], selected: &[u32]) -> Result<Command, Error> {
+    let mut parser = Parser { words: input.split_whitespace().map(word).collect(), index: 0, groups, fixtures, selected };
     if let Some(action) = object_command(&mut parser, input)? {
         return Ok(Command { action: Some(action), ..Default::default() });
     }
@@ -562,7 +695,7 @@ pub fn parse_with(input: &str, groups: &dyn Fn(u32) -> Vec<u32>, fixtures: &[u32
     }
     let selection = match parser.peek() {
         None => return Err(Error::Empty),
-        Some(Word::Fixture | Word::Group | Word::Number(_)) => Some(parser.selection()?),
+        Some(Word::Fixture | Word::Group | Word::Number(_) | Word::Selection) => Some(parser.selection()?),
         _ => None,
     };
     if parser.peek() == Some(Word::Effect) {
@@ -616,6 +749,26 @@ pub fn append(line: &mut String, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_park_screen_and_selection_commands() {
+        let action = |input: &str| parse_full(input, &groups, &[1, 2, 3], &[2, 3]).unwrap_or_else(|e| panic!("{input}: {e}")).action;
+        assert_eq!(action("Lock Preset 1.1"), Some(Action::Lock(LockVerb::Lock, LockTarget::Pool { kind: PoolWord::Preset, from: Some((1, Some(1))), to: None, thru: false })));
+        assert_eq!(action("LockPass Preset Thru"), Some(Action::Lock(LockVerb::LockPass, LockTarget::Pool { kind: PoolWord::Preset, from: None, to: None, thru: true })));
+        assert_eq!(action("Unlock Global"), Some(Action::Lock(LockVerb::Unlock, LockTarget::Global)));
+        assert_eq!(action("Lock Exec 1.3"), Some(Action::Lock(LockVerb::Lock, LockTarget::Execs(Some((1, Some(3)))))));
+        assert_eq!(action("Delete Screen 1.2 Thru"), Some(Action::ClearScreens { from: Some((1, Some(2))), to: None, thru: true }));
+        assert_eq!(action("Delete Screen Thru"), Some(Action::ClearScreens { from: None, to: None, thru: true }));
+        assert_eq!(action("Delete Selection"), Some(Action::DeleteSelection));
+        assert_eq!(action("Park Selection"), Some(Action::Park(true, vec![2, 3])));
+        assert_eq!(action("Unpark 1 Thru 3"), Some(Action::Park(false, vec![1, 2, 3])));
+        let command = parse_full("Selection Preset 4.1", &groups, &[1, 2, 3], &[2, 3]).unwrap();
+        assert_eq!((command.selection, command.level), (Some(vec![2, 3]), Some(Level::Preset(4, 1))));
+        assert_eq!(crate::show::value_text(0.505), "50.5");
+        assert_eq!(crate::show::value_text(1.0), "100");
+        assert_eq!(crate::show::value_text(0.3333), "33.33");
+        assert_eq!(crate::show::value_text(0.0), "0");
+    }
 
     fn groups(group: u32) -> Vec<u32> {
         match group {

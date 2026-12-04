@@ -230,6 +230,16 @@ impl Place {
     pub const ORIGIN: Place = Place { offset: [0.0; 3], rotation: [0.0; 3], absolute: true };
 }
 
+pub fn master_password() -> String {
+    "unlockmybuddy".into()
+}
+
+pub fn value_text(unit: f32) -> String {
+    let text = format!("{:.2}", unit * 100.0);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".into() } else { text.to_string() }
+}
+
 pub fn stage_base(kind: Kind, stage: Pos2) -> [f32; 3] {
     let height = if kind == Kind::Blinder { 4.5 } else { 6.0 };
     [(stage.x - 0.5) * 12.0, height, (stage.y - 0.5) * 10.0]
@@ -424,6 +434,14 @@ pub struct Show {
     pub exec_defaults: ExecDefaults,
     #[serde(default)]
     pub actions: BTreeMap<u16, ActionMacro>,
+    #[serde(default)]
+    pub window_defaults: BTreeMap<String, (u16, u16)>,
+    #[serde(default)]
+    pub locks: BTreeMap<String, Option<String>>,
+    #[serde(default = "master_password")]
+    pub master_password: String,
+    #[serde(skip)]
+    pub parked: BTreeMap<u32, Look>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
     #[serde(skip)]
@@ -664,11 +682,13 @@ pub struct StageView {
     pub shapes: Vec<StageShape>,
     #[serde(default)]
     pub labels: ViewLabels,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden: std::collections::BTreeSet<u32>,
 }
 
 impl StageView {
     pub fn empty(name: String) -> Self {
-        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default() }
+        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default(), hidden: Default::default() }
     }
 }
 
@@ -789,6 +809,10 @@ impl Show {
             types: Vec::new(),
             exec_defaults: ExecDefaults::default(),
             actions: BTreeMap::new(),
+            window_defaults: BTreeMap::new(),
+            locks: BTreeMap::new(),
+            master_password: master_password(),
+            parked: BTreeMap::new(),
             programmer: BTreeMap::new(),
             applied: BTreeMap::new(),
             highlight: false,
@@ -1732,6 +1756,7 @@ impl Show {
         view.camera = camera;
         for (id, stage) in positions {
             view.fixtures.entry(id).or_insert(stage);
+            view.hidden.remove(&id);
         }
     }
 

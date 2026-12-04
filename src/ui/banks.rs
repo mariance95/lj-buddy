@@ -200,9 +200,12 @@ impl Console {
         if response.clicked() {
             if self.long_pressed {
                 self.long_pressed = false;
-            } else if !self.exec_function(index) {
+            } else if !self.exec_function(index) && !self.refuse(self.exec_locked(page, index), format!("Exec {page}.{index}")) {
                 self.open_exec_editor(page, index, None);
             }
+        }
+        if self.exec_locked(page, index) {
+            super::locks::lock_icon(ui.painter(), rect.left_bottom() + vec2(9.0, -9.0), 11.0, super::locks::LOCK);
         }
         let (empty, priority, number, name, cue) = self.exec_summary(index);
         let shown = self.exec_state(page, index).shown();

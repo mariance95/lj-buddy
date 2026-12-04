@@ -171,10 +171,10 @@ impl Values {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(d) = self.dimmer {
-            parts.push(format!("Dim {:.0}%", d * 100.0));
+            parts.push(format!("Dim {}", crate::show::value_text(d)));
         }
         if let (Some(p), Some(t)) = (self.pan, self.tilt) {
-            parts.push(format!("Pan {:.0}% Tilt {:.0}%", p * 100.0, t * 100.0));
+            parts.push(format!("Pan {} Tilt {}", crate::show::value_text(p), crate::show::value_text(t)));
         }
         if let Some(c) = &self.colour {
             parts.push(c.name.clone());

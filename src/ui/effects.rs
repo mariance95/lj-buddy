@@ -493,6 +493,10 @@ impl Console {
         });
         let inert = original.layers.is_empty();
         let title = self.plugin_title(ui);
+        if stored.is_some() && self.slot_locked(crate::screens::PoolKind::Effects, id as u16) {
+            super::locks::lock_icon(ui.painter(), title.1.right_center() - vec2(110.0, 0.0), 14.0, super::locks::LOCK);
+            ui.disable();
+        }
         let mut effect = original.clone();
         if inert {
             effect.layers.push(Layer::new(EffectTarget::Channel(crate::effects::Channel::Dimmer)));
@@ -614,8 +618,7 @@ impl Console {
             if position {
                 ui.add_space(20.0);
                 ui.label(RichText::new("ANGLE").monospace().color(DIM));
-                let angle = ui.add(egui::Button::new(RichText::new(format!("{:.0}°", layer.rotation.rem_euclid(360.0))).monospace().size(15.0)).min_size(vec2(80.0, 44.0)).sense(Sense::click_and_drag()));
-                labeled(&angle, "Angle".into());
+                let angle = super::setup::value_button(ui, format!("{:.0}°", layer.rotation.rem_euclid(360.0)), "Angle".into(), vec2(80.0, 44.0));
                 let steps = super::setup::value_steps(ui, &angle);
                 if steps != 0.0 {
                     layer.rotation = (layer.rotation + steps).rem_euclid(360.0);

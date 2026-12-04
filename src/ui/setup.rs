@@ -36,6 +36,10 @@ impl SetupTab {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Field {
     ScreenName(usize),
+    PanelColumns(usize),
+    LockPassword,
+    UnlockPassword,
+    MasterPassword,
     ActionName(u16),
     BankName(usize),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -82,6 +86,7 @@ pub(super) struct Entry {
     pub thru: bool,
     pub generic: Option<String>,
     pub fresh: bool,
+    pub secret: bool,
 }
 
 impl Entry {
@@ -91,7 +96,7 @@ impl Entry {
     }
 
     pub(super) fn numbers(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None, fresh: true }.with_keyboard()
+        Self { field, title: title.into(), text: text.into(), letters: false, caps: false, error: None, keyboard: false, focused: false, functions: false, thru: false, generic: None, fresh: true, secret: false }.with_keyboard()
     }
 
     pub(super) fn range(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
@@ -100,6 +105,10 @@ impl Entry {
 
     pub(super) fn letters(field: Field, title: impl Into<String>, text: impl Into<String>) -> Self {
         Self { letters: true, ..Self::numbers(field, title, text) }
+    }
+
+    pub(super) fn password(field: Field, title: impl Into<String>) -> Self {
+        Self { secret: true, fresh: false, ..Self::letters(field, title, "") }
     }
 
     fn add_thru(&mut self) {
@@ -112,7 +121,7 @@ impl Entry {
         if !self.letters && self.thru && c.eq_ignore_ascii_case(&'t') {
             self.add_thru();
         } else if self.letters {
-            let upper = self.caps || self.text.is_empty() || self.text.ends_with(' ');
+            let upper = self.caps || (!self.secret && (self.text.is_empty() || self.text.ends_with(' ')));
             self.text.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
         } else if c.is_ascii_digit() || c == '.' || c == '-' {
             self.text.push(c);
@@ -185,7 +194,24 @@ pub(super) fn value_steps(ui: &Ui, response: &Response) -> f32 {
     steps
 }
 
+pub(super) const ENTRY_FILL: egui::Color32 = egui::Color32::from_rgb(22, 74, 40);
+pub(super) const ENTRY_LINE: egui::Color32 = egui::Color32::from_rgb(64, 204, 112);
+
 pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
+    let button = egui::Button::new(RichText::new(text.into()).monospace().size(15.0).color(crate::theme::TEXT)).fill(ENTRY_FILL).stroke(egui::Stroke::new(1.0, ENTRY_LINE));
+    let response = ui.add(button.min_size(size).sense(Sense::click_and_drag()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    response
+}
+
+pub(super) fn entry_text_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
+    let button = egui::Button::new(RichText::new(text.into()).size(15.0).color(crate::theme::TEXT)).fill(ENTRY_FILL).stroke(egui::Stroke::new(1.0, ENTRY_LINE));
+    let response = ui.add(button.min_size(size));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    response
+}
+
+pub(super) fn choice_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
     let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size).sense(Sense::click_and_drag()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     response
@@ -193,6 +219,10 @@ pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, 
 
 pub(super) fn accent_button(ui: &mut Ui, text: &str, size: Vec2) -> Response {
     ui.add(egui::Button::new(RichText::new(text).size(15.0).strong().color(BG)).fill(ACCENT).min_size(size))
+}
+
+fn entry_text(entry: &Option<Entry>) -> String {
+    entry.as_ref().map(|e| e.text.trim().to_string()).unwrap_or_default()
 }
 
 fn parse_number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
@@ -258,6 +288,15 @@ impl Console {
             }
         });
         ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Show password").size(15.0));
+            let hidden = "•".repeat(self.show.master_password.chars().count().min(16));
+            if value_button(ui, hidden, "Show password".into(), vec2(220.0, 48.0)).clicked() {
+                self.entry = Some(Entry::password(Field::MasterPassword, "New show password (unlocks any lock)"));
+            }
+        });
+        ui.label(RichText::new("LockPass uses it when no password is typed, and it opens every lock if a password is forgotten.").color(DIM));
     }
 
     pub(super) fn screen_options_dialog(&mut self, ctx: &egui::Context) {
@@ -446,9 +485,7 @@ impl Console {
                     if value_button(ui, id.to_string(), format!("Fixture {id} ID"), vec2(80.0, 44.0)).clicked() {
                         self.entry = Some(Entry::numbers(Field::FixtureId(id), format!("ID for {name}"), id.to_string()));
                     }
-                    let response = ui.add(egui::Button::new(RichText::new(&name).size(15.0)).min_size(vec2(180.0, 44.0)));
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Fixture {id} name")));
-                    if response.clicked() {
+                    if entry_text_button(ui, &name, format!("Fixture {id} name"), vec2(180.0, 44.0)).clicked() {
                         self.entry = Some(Entry::letters(Field::FixtureName(id), format!("Name for fixture {id}"), name.clone()));
                     }
                     ui.label(RichText::new(type_label).color(DIM));
@@ -636,7 +673,7 @@ impl Console {
                     if field.clicked() {
                         self.entry = Some(Entry::numbers(Field::Universe(index), "Universe", route.universe.to_string()));
                     }
-                    let protocol = value_button(ui, route.protocol.name(), format!("Universe {} protocol", route.universe), vec2(110.0, 48.0));
+                    let protocol = choice_button(ui, route.protocol.name(), format!("Universe {} protocol", route.universe), vec2(110.0, 48.0));
                     if protocol.clicked() {
                         let next = route.protocol.next();
                         let usb = route.usb.clone().or_else(|| self.usb_devices.iter().find(|d| d.dmx).cloned());
@@ -816,7 +853,7 @@ impl Console {
             ui.horizontal(|ui| {
                 egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(if entry.letters { 560.0 } else { 360.0 });
-                    let mut edit = egui::TextEdit::singleline(&mut entry.text).id_salt("entry-text").font(FontId::monospace(24.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY);
+                    let mut edit = egui::TextEdit::singleline(&mut entry.text).id_salt("entry-text").font(FontId::monospace(24.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY).password(entry.secret);
                     if let Some(generic) = &entry.generic {
                         edit = edit.hint_text(RichText::new(generic).monospace().size(24.0).color(DIM));
                     }
@@ -1114,6 +1151,28 @@ impl Console {
                 if let Some(action) = self.show.actions.get_mut(&number) {
                     action.name = name;
                 }
+            }
+            Field::PanelColumns(index) => {
+                let columns: u16 = parse_number(&text)?;
+                if !(1..=64).contains(&columns) {
+                    return Err("Use 1 to 64 columns".into());
+                }
+                if let Some(panel) = self.screens[self.current].panels.get_mut(index) {
+                    panel.columns = columns;
+                }
+            }
+            Field::LockPassword => {
+                let keys = std::mem::take(&mut self.lock_pending);
+                self.lock_with_password(&keys, entry_text(&self.entry));
+            }
+            Field::UnlockPassword => {
+                let keys = self.lock_pending.clone();
+                self.unlock_with_password(&keys, entry_text(&self.entry))?;
+                self.lock_pending.clear();
+            }
+            Field::MasterPassword => {
+                let password = non_empty(&text)?.to_string();
+                self.show.master_password = password;
             }
             Field::ScreenName(index) => {
                 let name = non_empty(&text)?.to_string();

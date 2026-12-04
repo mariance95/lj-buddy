@@ -421,6 +421,9 @@ impl Console {
         }
         let now = ui.input(|i| i.time);
         let mut looks = self.live(now);
+        if let Some(view) = self.current_view.and_then(|n| self.show.views.get(&n)) {
+            looks.retain(|l| !view.hidden.contains(&l.id));
+        }
         looks.sort_by(|a, b| camera.depth(fixture_position(b)).total_cmp(&camera.depth(fixture_position(a))));
         let haze = view.haze;
         let mut nearest: Option<(u32, f32)> = None;

@@ -6,7 +6,9 @@ use crate::theme::{RED, TEXT};
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct GroupEdit {
+    screen: usize,
     panels: Vec<usize>,
+    originals: Vec<Area>,
     bbox: Area,
     shift: (i16, i16),
     size: (i16, i16),
@@ -22,6 +24,23 @@ fn bounds(areas: &[Area]) -> Area {
 }
 
 impl GroupEdit {
+    fn restore(&self, panels: &mut [crate::screens::Panel]) {
+        for (index, area) in self.panels.iter().zip(&self.originals) {
+            if let Some(panel) = panels.get_mut(*index) {
+                panel.area = *area;
+            }
+        }
+    }
+
+    fn apply(&self, panels: &mut [crate::screens::Panel], grid: Grid) {
+        for (index, area) in self.panels.iter().zip(&self.originals) {
+            if let (Some(panel), Some(target)) = (panels.get_mut(*index), self.target(*area)) {
+                let (x, y) = (target.x.min(grid.columns.saturating_sub(1)), target.y.min(grid.rows.saturating_sub(1)));
+                panel.area = Area { x, y, w: target.w.min(grid.columns - x).max(1), h: target.h.min(grid.rows - y).max(1) };
+            }
+        }
+    }
+
     fn target(&self, area: Area) -> Option<Area> {
         let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
         let (sx, sy) = (w / self.bbox.w as f32, h / self.bbox.h as f32);
@@ -39,6 +58,12 @@ impl Console {
     pub(super) fn group_layer(&mut self, ui: &mut Ui, area: Rect, cell: Vec2, grid: Grid, background: &Response) {
         let cell_at = |pos: Pos2| -> (i16, i16) { (((pos.x - area.left()) / cell.x).floor() as i16, ((pos.y - area.top()) / cell.y).floor() as i16) };
         let to_rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(area.min + vec2(x * cell.x, y * cell.y), vec2(w * cell.x, h * cell.y));
+        if let Some(group) = self.group_edit.clone()
+            && group.screen != self.current
+        {
+            group.restore(&mut self.screens[group.screen].panels);
+            self.group_edit = None;
+        }
         let Some(mut group) = self.group_edit.clone() else {
             if background.drag_started() {
                 self.band_start = ui.input(|i| i.pointer.press_origin());
@@ -64,7 +89,7 @@ impl Console {
                 if !picked.is_empty() {
                     let areas: Vec<Area> = picked.iter().map(|i| self.screens[self.current].panels[*i].area).collect();
                     let bbox = bounds(&areas);
-                    self.group_edit = Some(GroupEdit { panels: picked, bbox, shift: (0, 0), size: (bbox.w as i16, bbox.h as i16), drag: None });
+                    self.group_edit = Some(GroupEdit { screen: self.current, panels: picked, originals: areas, bbox, shift: (0, 0), size: (bbox.w as i16, bbox.h as i16), drag: None });
                     self.message = Ok("Drag the selection to move it, the corner to resize it, then OK".into());
                 }
             }
@@ -74,10 +99,10 @@ impl Console {
         let frame = to_rect((group.bbox.x as i16 + group.shift.0) as f32, (group.bbox.y as i16 + group.shift.1) as f32, group.size.0 as f32, group.size.1 as f32);
         let painter = ui.painter_at(area);
         painter.rect(frame, 4.0, Color32::from_black_alpha(150), Stroke::new(2.0, RED), StrokeKind::Inside);
-        for index in &group.panels {
-            if let Some(target) = self.screens[self.current].panels.get(*index).and_then(|p| group.target(p.area)) {
+        for area in &group.originals {
+            if let Some(target) = group.target(*area) {
                 let r = to_rect(target.x as f32, target.y as f32, target.w as f32, target.h as f32).shrink(3.0);
-                painter.rect(r, 3.0, RED.gamma_multiply(0.18), Stroke::new(1.0, RED.gamma_multiply(0.8)), StrokeKind::Inside);
+                painter.rect_stroke(r, 3.0, Stroke::new(1.0, RED.gamma_multiply(0.8)), StrokeKind::Inside);
             }
         }
         let scale = (group.size.0 as f32 / group.bbox.w as f32 * 100.0, group.size.1 as f32 / group.bbox.h as f32 * 100.0);
@@ -109,6 +134,7 @@ impl Console {
         if !ui.input(|i| i.pointer.any_down()) {
             group.drag = None;
         }
+        group.apply(&mut self.screens[self.current].panels, grid);
 
         let mut decision = None;
         let bar = Rect::from_min_size(pos2(frame.right() - 150.0, frame.top() - 40.0).max(area.min), vec2(150.0, 36.0));
@@ -124,8 +150,9 @@ impl Console {
         });
         match decision {
             Some(true) => {
+                group.restore(&mut self.screens[self.current].panels);
                 let screen = &self.screens[self.current];
-                let targets: Option<Vec<Area>> = group.panels.iter().map(|i| group.target(screen.panels[*i].area)).collect();
+                let targets: Option<Vec<Area>> = group.originals.iter().map(|area| group.target(*area)).collect();
                 let fits = targets.as_ref().is_some_and(|targets| {
                     let others: Vec<Area> = screen.panels.iter().enumerate().filter(|(i, _)| !group.panels.contains(i)).map(|(_, p)| p.area).collect();
                     targets.iter().enumerate().all(|(n, t)| {
@@ -145,12 +172,14 @@ impl Console {
                         self.message = Ok("Pools moved".into());
                     }
                     _ => {
+                        group.apply(&mut self.screens[self.current].panels, grid);
                         self.group_edit = Some(group);
                         self.message = Err("The selection does not fit there: it leaves the grid or covers another window".into());
                     }
                 }
             }
             Some(false) => {
+                group.restore(&mut self.screens[self.current].panels);
                 self.group_edit = None;
                 self.message = Ok("Selection cancelled".into());
             }

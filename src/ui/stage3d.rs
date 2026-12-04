@@ -281,6 +281,7 @@ impl Console {
             }
             self.align_base = Some(ids.iter().filter_map(|id| self.show.fixture(*id).map(|f| (*id, f.place))).collect());
             self.align_amount = [0.0; 4];
+            self.align_touched = [false; 4];
         }
         self.world_tool = tool;
     }
@@ -319,16 +320,21 @@ impl Console {
             }
             WorldTool::Align(mode) => {
                 self.align_amount[axis] += steps * if axis == 3 { 1.0 } else { 0.05 };
-                let amount = self.align_amount;
+                self.align_touched[axis] = true;
+                let (amount, touched) = (self.align_amount, self.align_touched);
                 let count = ids.len();
                 let base = self.align_base.clone().unwrap_or_default();
+                let place_of = |id: &u32, show: &crate::show::Show| base.iter().find(|(b, _)| b == id).map(|(_, p)| *p).or_else(|| show.fixture(*id).map(|f| f.place));
+                let Some(origin) = ids.first().and_then(|id| place_of(id, &self.show)) else { return };
+                let start = align_factor(mode, 0, count);
                 for (index, id) in ids.iter().enumerate() {
-                    let t = align_factor(mode, index, count);
-                    let from = base.iter().find(|(b, _)| b == id).map(|(_, p)| *p);
-                    if let Some(fixture) = self.show.fixtures.iter_mut().find(|f| f.id == *id) {
-                        let from = from.unwrap_or(fixture.place);
-                        fixture.place.offset = [from.offset[0] + amount[0] * t, from.offset[1] + amount[1] * t, from.offset[2] + amount[2] * t];
-                        fixture.place.rotation[1] = (from.rotation[1] + amount[3] * t).rem_euclid(360.0);
+                    let t = align_factor(mode, index, count) - start;
+                    let from = place_of(id, &self.show);
+                    if let (Some(from), Some(fixture)) = (from, self.show.fixtures.iter_mut().find(|f| f.id == *id)) {
+                        for a in 0..3 {
+                            fixture.place.offset[a] = if touched[a] { origin.offset[a] + amount[a] * t } else { from.offset[a] };
+                        }
+                        fixture.place.rotation[1] = if touched[3] { (origin.rotation[1] + amount[3] * t).rem_euclid(360.0) } else { from.rotation[1] };
                     }
                 }
             }

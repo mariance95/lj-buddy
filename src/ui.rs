@@ -254,6 +254,7 @@ pub struct Console {
     world_axis: stage3d::Axis,
     align_amount: [f32; 4],
     align_base: Option<Vec<(u32, crate::show::Place)>>,
+    align_touched: [bool; 4],
     copy_source: Option<CopySource>,
     armed_line: bool,
     controls_anchor: Option<Rect>,
@@ -415,6 +416,7 @@ impl Console {
             world_axis: stage3d::Axis::Local,
             align_amount: [0.0; 4],
             align_base: None,
+            align_touched: [false; 4],
             copy_source: None,
             armed_line: false,
             controls_anchor: None,
@@ -3138,8 +3140,13 @@ mod screen_tests {
         assert_eq!(harness.state().show.fixture(1).unwrap().place, before[0], "align keeps the moved positions");
         harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(2), 20.0);
         let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
-        let dz: Vec<f32> = (0..3).map(|i| z[i] - before[i].offset[2]).collect();
-        assert!((dz[0]).abs() < 1e-4 && (dz[1] - 0.5).abs() < 1e-4 && (dz[2] - 1.0).abs() < 1e-4, "{dz:?}");
+        let dz: Vec<f32> = (0..3).map(|i| z[i] - before[0].offset[2]).collect();
+        assert!((dz[0]).abs() < 1e-4 && (dz[1] - 0.5).abs() < 1e-4 && (dz[2] - 1.0).abs() < 1e-4, "the spread grows from the first fixture: {dz:?}");
+        let x: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[0]).collect();
+        assert!((0..3).all(|i| (x[i] - before[i].offset[0]).abs() < 1e-4), "other axes stay where they were");
+        harness.state_mut().turn_wheel(super::wheels::WheelTarget::World(2), -20.0);
+        let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
+        assert!(z.iter().all(|v| (v - before[0].offset[2]).abs() < 1e-4), "a spread of 0 stacks them on that axis: {z:?}");
         tap(&mut harness, "ALIGN <");
         let z: Vec<f32> = [1, 2, 3].iter().map(|id| harness.state().show.fixture(*id).unwrap().place.offset[2]).collect();
         assert!((0..3).all(|i| (z[i] - before[i].offset[2]).abs() < 1e-4), "another align starts again from the same positions");
@@ -3274,10 +3281,19 @@ mod screen_tests {
         let step = cell(&harness, 1, 1) - cell(&harness, 0, 0);
         drag_between(&mut harness, inside, inside + egui::vec2(step.x * 2.0, step.y * 2.0));
         save(&mut harness, "group-edit");
+        assert_eq!(harness.state().screens[0].panels[0].area, Area { x: before[0].x + 2, y: before[0].y + 2, ..before[0] }, "the pools move while dragging");
         tap(&mut harness, "OK");
         let after: Vec<Area> = harness.state().screens[0].panels.iter().map(|p| p.area).collect();
         assert_eq!(after[0], Area { x: before[0].x + 2, y: before[0].y + 2, ..before[0] });
         assert!(harness.state().group_edit.is_none());
+        let (from, to) = (cell(&harness, 9, 7), cell(&harness, 2, 2));
+        drag_between(&mut harness, from, to);
+        let corner = harness.get_by_label("Selection size").rect().center();
+        drag_between(&mut harness, corner, corner + egui::vec2(step.x * 2.0, 0.0));
+        assert!(harness.state().screens[0].panels[0].area.w > after[0].w, "the pools grow while resizing");
+        tap(&mut harness, "Cancel");
+        let cancelled: Vec<Area> = harness.state().screens[0].panels.iter().map(|p| p.area).collect();
+        assert_eq!(cancelled, after, "cancel puts them back");
 
         assert!(harness.query_by_label("Screen 1").is_some());
         tap(&mut harness, "Command");

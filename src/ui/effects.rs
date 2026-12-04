@@ -356,8 +356,8 @@ impl Console {
                 ui.set_min_height((pivot.y - 104.0).max(200.0));
                 self.editor_bottom = pivot.y - 14.0;
                 match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
-                    Some(id) => self.effect_editor(ui, id),
-                    None => self.effect_editor(ui, PLACEHOLDER),
+                    Some(id) => self.effect_editor(ui, id, 11.0),
+                    None => self.effect_editor(ui, PLACEHOLDER, 11.0),
                 }
             }));
         });
@@ -444,33 +444,45 @@ impl Console {
         self.editor_bottom = ui.max_rect().bottom();
         match self.effect_edit.filter(|id| self.show.effect(*id).is_some()) {
             Some(id) => {
-                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id));
+                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, id, 0.0));
             }
             None => {
-                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, PLACEHOLDER));
+                egui::ScrollArea::horizontal().id_salt("effect-editor-window").auto_shrink([false, false]).show(ui, |ui| self.effect_editor(ui, PLACEHOLDER, 0.0));
             }
         }
         self.editor_bottom = 0.0;
     }
 
 
-    fn plugin_title(&self, ui: &mut Ui, inert: bool) {
+    fn plugin_title(&self, ui: &mut Ui) -> (egui::layers::ShapeIdx, Rect) {
+        let slot = ui.painter().add(Shape::Noop);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.max_rect().width().max(ui.available_width()), 36.0), Sense::hover());
+        (slot, rect)
+    }
+
+    fn finish_title(ui: &Ui, (slot, rect): (egui::layers::ShapeIdx, Rect), inert: bool, bleed: f32) {
+        let rect = Rect::from_min_max(rect.min - vec2(bleed, bleed), pos2(rect.right().max(ui.min_rect().right()) + bleed, rect.bottom()));
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 2, se: 2 }, Color32::from_rgb(34, 18, 30));
-        painter.rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), 0.0, PINK);
+        let mut shapes = vec![
+            Shape::rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 2, se: 2 }, Color32::from_rgb(34, 18, 30)),
+            Shape::rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), 0.0, PINK),
+        ];
         let mut x = rect.left() + 12.0;
         for (text, colour, size) in [("FX", PINK, 20.0), ("Buddy", TEXT, 20.0), ("  Editor", DIM, 15.0)] {
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), colour);
-            let width = galley.size().x;
-            painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, colour);
+            let (width, height) = (galley.size().x, galley.size().y);
+            shapes.push(Shape::galley(pos2(x, rect.center().y - height / 2.0), galley, colour));
             x += width;
         }
         let note = if inert { "add an attribute to start" } else { "LJ BUDDY" };
-        painter.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, note, FontId::monospace(11.0), if inert { PINK } else { DIM });
+        let colour = if inert { PINK } else { DIM };
+        let galley = painter.layout_no_wrap(note.to_string(), FontId::monospace(11.0), colour);
+        let at = rect.right_center() - vec2(12.0 + galley.size().x, galley.size().y / 2.0);
+        shapes.push(Shape::galley(at, galley, colour));
+        painter.set(slot, Shape::Vec(shapes));
     }
 
-    fn effect_editor(&mut self, ui: &mut Ui, id: u32) {
+    fn effect_editor(&mut self, ui: &mut Ui, id: u32, bleed: f32) {
         let now = ui.input(|i| i.time);
         let stored = self.show.effect(id).cloned();
         let original = stored.clone().unwrap_or_else(|| {
@@ -480,7 +492,7 @@ impl Console {
             blank
         });
         let inert = original.layers.is_empty();
-        self.plugin_title(ui, inert);
+        let title = self.plugin_title(ui);
         let mut effect = original.clone();
         if inert {
             effect.layers.push(Layer::new(EffectTarget::Channel(crate::effects::Channel::Dimmer)));
@@ -686,6 +698,7 @@ impl Console {
         if let Some(entry) = open_entry {
             self.entry = Some(entry);
         }
+        Self::finish_title(ui, title, inert, bleed);
     }
 
     fn param_button(&mut self, ui: &mut Ui, id: u32, layer_index: usize, param: EffectParam, layer: &mut Layer) -> Option<Entry> {

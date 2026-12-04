@@ -240,15 +240,9 @@ impl Console {
             let painter = ui.painter();
             painter.rect_filled(rect, 0.0, Color32::from_black_alpha(215));
             lock_icon(painter, rect.center() - vec2(0.0, 30.0), 120.0, LOCK);
-            let guarded = self.show.locks.get("global").is_some_and(Option::is_some);
-            let note = if guarded { "LOCKED · tap to type the password, or type Unlock Global" } else { "LOCKED · type Unlock Global in the console" };
-            painter.text(rect.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, note, FontId::monospace(18.0), LOCK);
-            if response.clicked() {
-                if guarded {
-                    self.ask_unlock(vec!["global".into()]);
-                } else {
-                    self.message = Err("Everything is locked: type Unlock Global".into());
-                }
+            painter.text(rect.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "LOCKED", FontId::monospace(22.0), LOCK);
+            if response.clicked() && self.show.locks.get("global").is_some_and(Option::is_some) {
+                self.ask_unlock(vec!["global".into()]);
             }
         });
         ctx.move_to_top(layer.response.layer_id);
@@ -285,7 +279,6 @@ impl Console {
         let view = self.show.views.get_mut(&number).unwrap();
         for id in &ids {
             view.fixtures.remove(id);
-            view.hidden.insert(*id);
         }
         Ok(format!("{} fixtures taken out of View {number}", ids.len()))
     }

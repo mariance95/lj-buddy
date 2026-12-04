@@ -440,7 +440,7 @@ pub struct Show {
     pub locks: BTreeMap<String, Option<String>>,
     #[serde(default = "master_password")]
     pub master_password: String,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parked: BTreeMap<u32, Look>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
@@ -682,17 +682,15 @@ pub struct StageView {
     pub shapes: Vec<StageShape>,
     #[serde(default)]
     pub labels: ViewLabels,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub hidden: std::collections::BTreeSet<u32>,
 }
 
 impl StageView {
     pub fn empty(name: String) -> Self {
-        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default(), hidden: Default::default() }
+        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default() }
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Look {
     pub id: u32,
     pub kind: Kind,
@@ -917,8 +915,12 @@ impl Show {
     }
 
     pub fn next_free_patch(&self, footprint: u16) -> Patch {
+        self.next_free_patch_for(footprint, None)
+    }
+
+    pub fn next_free_patch_for(&self, footprint: u16, ignore: Option<u32>) -> Patch {
         let mut patch = Patch::new(1, 1);
-        while let Some(id) = self.patch_conflict(patch, footprint, None) {
+        while let Some(id) = self.patch_conflict(patch, footprint, ignore) {
             let blocker = self.fixture(id).unwrap();
             let end = blocker.patch.unwrap().last(blocker.footprint());
             patch = Patch::new(patch.universe, end).next(1, footprint);
@@ -1751,13 +1753,18 @@ impl Show {
     }
 
     pub fn store_view(&mut self, number: u16, camera: Camera) {
-        let positions: Vec<(u32, Pos2)> = self.fixtures.iter().filter(|f| self.selection.contains(&f.id)).map(|f| (f.id, f.stage)).collect();
-        let view = self.views.entry(number).or_insert_with(|| StageView::empty(format!("View {number}")));
-        view.camera = camera;
-        for (id, stage) in positions {
-            view.fixtures.entry(id).or_insert(stage);
-            view.hidden.remove(&id);
+        let new = !self.views.contains_key(&number);
+        self.views.entry(number).or_insert_with(|| StageView::empty(format!("View {number}"))).camera = camera;
+        if new {
+            let selection = self.selection.clone();
+            self.assign_view(&selection, number);
         }
+    }
+
+    pub fn assign_view(&mut self, ids: &[u32], number: u16) -> usize {
+        let positions: Vec<(u32, Pos2)> = self.fixtures.iter().filter(|f| ids.contains(&f.id)).map(|f| (f.id, f.stage)).collect();
+        let Some(view) = self.views.get_mut(&number) else { return 0 };
+        positions.into_iter().filter(|(id, stage)| view.fixtures.insert(*id, *stage).is_none()).count()
     }
 
     pub fn rename_preset(&mut self, attribute: Attribute, number: u16, name: &str) {

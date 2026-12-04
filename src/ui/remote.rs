@@ -350,7 +350,7 @@ impl Console {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn setup_webserver(&mut self, ui: &mut egui::Ui) {
-        use super::setup::{Entry, Field, value_button};
+        use super::setup::{Entry, Field, choice_button};
         use egui::{RichText, vec2};
         use crate::theme::{ACCENT, DIM, ERROR, GREEN};
         ui.label(RichText::new("Webserver").size(20.0).strong());
@@ -385,7 +385,7 @@ impl Console {
             ui.label(RichText::new("Port").size(15.0));
             ui.add_space(52.0);
             let port = self.settings.web.port;
-            let field = value_button(ui, port.to_string(), "Web port".into(), vec2(120.0, 44.0));
+            let field = choice_button(ui, port.to_string(), "Web port".into(), vec2(120.0, 44.0));
             let steps = super::setup::value_steps(ui, &field);
             if steps != 0.0 {
                 self.settings.web.port = (port as f32 + steps).clamp(1024.0, 65535.0) as u16;

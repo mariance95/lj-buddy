@@ -68,6 +68,7 @@ pub(super) enum Field {
     PoolGroupName(u32),
     ShapeText(u16, usize),
     ChannelValue(crate::effects::Channel),
+    WheelValue(super::wheels::WheelTarget),
     BackupMinutes,
     BackLevels,
     BackupLimit,
@@ -204,13 +205,6 @@ pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, 
     response
 }
 
-pub(super) fn entry_text_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
-    let button = egui::Button::new(RichText::new(text.into()).size(15.0).color(crate::theme::TEXT)).fill(ENTRY_FILL).stroke(egui::Stroke::new(1.0, ENTRY_LINE));
-    let response = ui.add(button.min_size(size));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    response
-}
-
 pub(super) fn choice_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
     let response = ui.add(egui::Button::new(RichText::new(text.into()).monospace().size(15.0)).min_size(size).sense(Sense::click_and_drag()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
@@ -278,7 +272,7 @@ impl Console {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Back! steps").size(15.0));
             let back = self.settings.back;
-            let field = value_button(ui, back.to_string(), "Back steps".into(), vec2(120.0, 48.0));
+            let field = choice_button(ui, back.to_string(), "Back steps".into(), vec2(120.0, 48.0));
             let steps = value_steps(ui, &field);
             if steps != 0.0 {
                 self.settings.back = (back as f32 + steps).clamp(1.0, 100.0) as u32;
@@ -290,9 +284,9 @@ impl Console {
         ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Show password").size(15.0));
+            ui.label(RichText::new("Show Lock password").size(15.0));
             let hidden = "•".repeat(self.show.master_password.chars().count().min(16));
-            if value_button(ui, hidden, "Show password".into(), vec2(220.0, 48.0)).clicked() {
+            if choice_button(ui, hidden, "Show Lock password".into(), vec2(220.0, 48.0)).clicked() {
                 self.entry = Some(Entry::password(Field::MasterPassword, "New show password (unlocks any lock)"));
             }
         });
@@ -482,15 +476,15 @@ impl Console {
                 }
                 ui.end_row();
                 for (id, name, type_label, footprint, patch) in fixtures {
-                    if value_button(ui, id.to_string(), format!("Fixture {id} ID"), vec2(80.0, 44.0)).clicked() {
+                    if choice_button(ui, id.to_string(), format!("Fixture {id} ID"), vec2(80.0, 44.0)).clicked() {
                         self.entry = Some(Entry::numbers(Field::FixtureId(id), format!("ID for {name}"), id.to_string()));
                     }
-                    if entry_text_button(ui, &name, format!("Fixture {id} name"), vec2(180.0, 44.0)).clicked() {
+                    if choice_button(ui, &name, format!("Fixture {id} name"), vec2(180.0, 44.0)).clicked() {
                         self.entry = Some(Entry::letters(Field::FixtureName(id), format!("Name for fixture {id}"), name.clone()));
                     }
                     ui.label(RichText::new(type_label).color(DIM));
                     let shown = patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
-                    if value_button(ui, shown, format!("Fixture {id} address"), vec2(120.0, 44.0)).clicked() {
+                    if choice_button(ui, shown, format!("Fixture {id} address"), vec2(120.0, 44.0)).clicked() {
                         let text = patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
                         self.entry = Some(Entry::numbers(Field::FixturePatch(id), format!("Address for {name} (empty = unpatched)"), text));
                     }
@@ -560,7 +554,7 @@ impl Console {
             ui.add_space(8.0);
             egui::Grid::new("add-fields").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
                 ui.label(RichText::new("Quantity").size(15.0));
-                let field = value_button(ui, adding.count.to_string(), "Quantity".into(), vec2(180.0, 48.0));
+                let field = choice_button(ui, adding.count.to_string(), "Quantity".into(), vec2(180.0, 48.0));
                 let steps = value_steps(ui, &field);
                 if steps != 0.0 {
                     adding.count = (adding.count as f32 + steps).clamp(1.0, 512.0) as u32;
@@ -570,7 +564,7 @@ impl Console {
                 }
                 ui.end_row();
                 ui.label(RichText::new("First ID").size(15.0));
-                let field = value_button(ui, adding.first_id.to_string(), "First ID".into(), vec2(180.0, 48.0));
+                let field = choice_button(ui, adding.first_id.to_string(), "First ID".into(), vec2(180.0, 48.0));
                 let steps = value_steps(ui, &field);
                 if steps != 0.0 {
                     adding.first_id = (adding.first_id as f32 + steps).max(1.0) as u32;
@@ -582,7 +576,7 @@ impl Console {
                 ui.end_row();
                 ui.label(RichText::new("First address").size(15.0));
                 let shown = adding.patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
-                if value_button(ui, shown, "First address".into(), vec2(180.0, 48.0)).clicked() {
+                if choice_button(ui, shown, "First address".into(), vec2(180.0, 48.0)).clicked() {
                     let text = adding.patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
                     open_entry = Some(Entry::numbers(Field::AddPatch, "First address (empty = unpatched)", text));
                 }
@@ -665,7 +659,7 @@ impl Console {
                 }
                 ui.end_row();
                 for (index, route) in routes.iter().enumerate() {
-                    let field = value_button(ui, route.universe.to_string(), format!("Universe {}", route.universe), vec2(100.0, 48.0));
+                    let field = choice_button(ui, route.universe.to_string(), format!("Universe {}", route.universe), vec2(100.0, 48.0));
                     let steps = value_steps(ui, &field);
                     if steps != 0.0 {
                         let _ = self.settings.output.set_universe(index, (route.universe as f32 + steps).max(1.0) as u16);
@@ -708,7 +702,7 @@ impl Console {
                     }
                     if route.protocol == Protocol::UsbDmx {
                         ui.add_sized(vec2(240.0, 48.0), egui::Label::new(RichText::new(route.destination_label()).color(DIM)));
-                    } else if value_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
+                    } else if choice_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
                         let text = route.destination.map(|ip| ip.to_string()).unwrap_or_default();
                         self.entry = Some(Entry::numbers(Field::Destination(index), "Destination IP (empty = broadcast / multicast)", text));
                     }
@@ -840,7 +834,26 @@ impl Console {
         }
     }
 
+    fn next_fit(&self) -> Option<String> {
+        let (footprint, ignore) = match self.entry.as_ref()?.field {
+            Field::FixturePatch(id) => (self.show.fixture(id)?.footprint(), Some(id)),
+            Field::AddPatch => {
+                let adding = self.adding.as_ref()?;
+                let one = adding.footprint(&self.show);
+                let all = one as u32 * adding.count;
+                (if all <= crate::show::UNIVERSE_SIZE as u32 { all as u16 } else { one }, None)
+            }
+            _ => return None,
+        };
+        (1..=crate::show::UNIVERSE_SIZE).contains(&footprint).then(|| {
+            let patch = self.show.next_free_patch_for(footprint, ignore);
+            format!("{}.{}", patch.universe, patch.address)
+        })
+    }
+
     pub(super) fn entry_dialog(&mut self, ctx: &egui::Context) {
+        let next_fit = self.next_fit();
+        let mut fit = false;
         let Some(entry) = &mut self.entry else { return };
         let mut ok = false;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -948,6 +961,13 @@ impl Console {
                             }
                         }
                     });
+                    if next_fit.is_some() {
+                        let response = ui.add(egui::Button::new(RichText::new("Next Fit").size(16.0).strong().color(BG)).fill(ACCENT).min_size(vec2(130.0, 56.0)));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Next Fit"));
+                        if response.clicked() {
+                            fit = true;
+                        }
+                    }
                     if entry.functions {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("FUNCTION SETS").monospace().size(11.0).color(DIM));
@@ -966,6 +986,10 @@ impl Console {
                 entry.text.clear();
             }
             if pressed.is_some() {
+                entry.fresh = false;
+            }
+            if fit && let Some(text) = &next_fit {
+                entry.text = text.clone();
                 entry.fresh = false;
             }
             match pressed {
@@ -1121,6 +1145,7 @@ impl Console {
                 }
                 self.show.set_channel(channel, value / 100.0);
             }
+            Field::WheelValue(target) => self.set_wheel_number(target, &text)?,
             Field::ShapeText(view, index) => {
                 let text = non_empty(&text)?.to_string();
                 if let Some(shape) = self.show.views.get_mut(&view).and_then(|v| v.shapes.get_mut(index)) {

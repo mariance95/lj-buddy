@@ -204,7 +204,7 @@ impl Console {
                 self.open_exec_editor(page, index, None);
             }
         }
-        if self.exec_locked(page, index) {
+        if self.exec_locked(page, index) && !self.global_locked() {
             super::locks::lock_icon(ui.painter(), rect.left_bottom() + vec2(9.0, -9.0), 11.0, super::locks::LOCK);
         }
         let (empty, priority, number, name, cue) = self.exec_summary(index);

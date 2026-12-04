@@ -212,6 +212,48 @@ impl Console {
         }
     }
 
+    fn wheel_number(&self, target: WheelTarget) -> Option<(f32, f32, f32, f32)> {
+        let shape = match (self.stage_selected, self.current_view) {
+            (Some(StageItem::Shape(i)), Some(view)) => self.show.views.get(&view).and_then(|v| v.shapes.get(i)),
+            _ => None,
+        };
+        let low = |s: &crate::show::StageShape, floor: f32| if s.kind == ShapeKind::Line { -1.0 } else { floor };
+        match target {
+            WheelTarget::ShapeWidth => shape.map(|s| (s.size.x, low(s, 0.0), 2.0, 0.005)),
+            WheelTarget::ShapeHeight => shape.map(|s| (s.size.y, low(s, 0.005), 2.0, 0.005)),
+            WheelTarget::ShapeLine => shape.map(|s| (s.width, 1.0, 20.0, 1.0)),
+            WheelTarget::World(axis) => self.world_number(axis),
+            WheelTarget::Sheet(slot) => self.sheet_number(slot),
+            _ => None,
+        }
+    }
+
+    fn open_wheel_number(&mut self, target: WheelTarget) {
+        if matches!(target, WheelTarget::Channel(_) | WheelTarget::Param(_)) {
+            self.open_wheel_value(target);
+            return;
+        }
+        let Some((value, min, max, _)) = self.wheel_number(target) else {
+            self.message = Err(format!("{} has no value to type", self.wheel_text(target).0));
+            return;
+        };
+        let name = self.wheel_text(target).0;
+        let number = |v: f32| crate::show::value_text(v / 100.0);
+        self.entry = Some(Entry::numbers(Field::WheelValue(target), format!("{name} ({} to {})", number(min), number(max)), number(value)));
+    }
+
+    pub(super) fn set_wheel_number(&mut self, target: WheelTarget, text: &str) -> Result<(), String> {
+        let Some((value, min, max, unit)) = self.wheel_number(target) else { return Err("That value is gone".into()) };
+        let range = format!("Type a value from {} to {}", crate::show::value_text(min / 100.0), crate::show::value_text(max / 100.0));
+        let wanted: f32 = text.parse().map_err(|_| range.clone())?;
+        if !(min..=max).contains(&wanted) {
+            return Err(range);
+        }
+        self.checkpoint();
+        self.turn_wheel(target, (wanted - value) / unit);
+        Ok(())
+    }
+
     fn wheel(&mut self, ui: &mut Ui, slot: usize, target: Option<WheelTarget>) {
         ui.vertical(|ui| {
             ui.set_width(WHEEL);
@@ -235,6 +277,11 @@ impl Console {
                 && let Some(target) = target
             {
                 self.open_wheel_value(target);
+            }
+            if response.secondary_clicked()
+                && let Some(target) = target
+            {
+                self.open_wheel_number(target);
             }
 
             let (rect, response) = ui.allocate_exact_size(vec2(WHEEL, WHEEL - 10.0), Sense::click_and_drag());

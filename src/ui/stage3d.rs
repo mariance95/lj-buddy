@@ -286,6 +286,18 @@ impl Console {
         self.world_tool = tool;
     }
 
+    pub(super) fn world_number(&self, axis: usize) -> Option<(f32, f32, f32, f32)> {
+        let picked: Vec<&crate::show::Fixture> = self.show.fixtures.iter().filter(|f| self.show.is_selected(f.id)).collect();
+        let average = |value: &dyn Fn(&crate::show::Fixture) -> f32| (!picked.is_empty()).then(|| picked.iter().map(|f| value(f)).sum::<f32>() / picked.len() as f32);
+        match (self.world_tool, axis) {
+            (WorldTool::Align(_), 3) => Some((self.align_amount[3], -360.0, 360.0, 1.0)),
+            (_, 3) => None,
+            (WorldTool::Move, a) => average(&|f| f.place.offset[a]).map(|v| (v, -100.0, 100.0, 0.05)),
+            (WorldTool::Rotate, a) => average(&|f| f.place.rotation[a]).map(|v| (v, 0.0, 360.0, 1.0)),
+            (WorldTool::Align(_), a) => Some((self.align_amount[a], -100.0, 100.0, 0.05)),
+        }
+    }
+
     pub(super) fn world_turn(&mut self, axis: usize, steps: f32) {
         let ids = self.show.selection.clone();
         if ids.is_empty() {
@@ -422,7 +434,7 @@ impl Console {
         let now = ui.input(|i| i.time);
         let mut looks = self.live(now);
         if let Some(view) = self.current_view.and_then(|n| self.show.views.get(&n)) {
-            looks.retain(|l| !view.hidden.contains(&l.id));
+            looks.retain(|l| view.fixtures.contains_key(&l.id));
         }
         looks.sort_by(|a, b| camera.depth(fixture_position(b)).total_cmp(&camera.depth(fixture_position(a))));
         let haze = view.haze;

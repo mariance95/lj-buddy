@@ -336,6 +336,17 @@ impl Console {
                 self.run_lock(verb, keys)
             }
             Action::Park(on, ids) => self.park(on, ids),
+            Action::AssignView(ids, number) => {
+                if !self.show.views.contains_key(&number) {
+                    return Err(format!("View {number} is empty: store it first"));
+                }
+                if self.view_locked(Some(number)) {
+                    return Err(format!("View {number} is locked"));
+                }
+                self.checkpoint();
+                let added = self.show.assign_view(&ids, number);
+                Ok(format!("{added} fixtures assigned to View {number}"))
+            }
             Action::Delete(objects) => {
                 let found = self.existing(objects);
                 if found.is_empty() {

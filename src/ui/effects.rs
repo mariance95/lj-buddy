@@ -493,7 +493,7 @@ impl Console {
         });
         let inert = original.layers.is_empty();
         let title = self.plugin_title(ui);
-        if stored.is_some() && self.slot_locked(crate::screens::PoolKind::Effects, id as u16) {
+        if stored.is_some() && self.slot_locked(crate::screens::PoolKind::Effects, id as u16) && !self.global_locked() {
             super::locks::lock_icon(ui.painter(), title.1.right_center() - vec2(110.0, 0.0), 14.0, super::locks::LOCK);
             ui.disable();
         }

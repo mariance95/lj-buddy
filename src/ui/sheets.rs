@@ -718,6 +718,26 @@ impl Console {
         }
     }
 
+    pub(super) fn sheet_number(&self, slot: usize) -> Option<(f32, f32, f32, f32)> {
+        let (view, option, columns) = self.sheet_link_view()?;
+        let (row, col) = self.sheet_cursor;
+        if slot != 0 {
+            return None;
+        }
+        if view == View::Fixtures {
+            let fixture = self.show.fixtures.get(row)?;
+            return match self.fixture_columns(option).get(col).copied()? {
+                FixtureColumn::Channel(channel) if fixture.has(channel) && option & SHEET_DMX != 0 => Some((fixture.channel(channel) * 255.0, 0.0, 255.0, 1.0)),
+                FixtureColumn::Channel(channel) if fixture.has(channel) => Some((fixture.channel(channel) * 100.0, 0.0, 100.0, 1.0)),
+                FixtureColumn::Axis(axis) => Some((fixture.place.offset[axis], -100.0, 100.0, 0.05)),
+                _ => None,
+            };
+        }
+        let (_, address) = self.dmx_cell(option, columns, (row, col))?;
+        let now = self.dmx_values(option as usize).1.get(address as usize - 1).copied()?;
+        Some((now as f32, 0.0, 255.0, 1.0))
+    }
+
     pub(super) fn sheet_turn(&mut self, slot: usize, steps: f32) {
         let Some((view, option, columns)) = self.sheet_link_view() else { return };
         let step = steps.signum() as i64 * (steps.abs().max(1.0) as i64);

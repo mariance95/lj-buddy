@@ -297,7 +297,7 @@ impl Console {
                     painter.text(slot.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(9.0), DIM.gamma_multiply(0.6));
                 }
             }
-            if self.show.locks.contains_key(&format!("{}/{number}", super::locks::pool_key(kind))) {
+            if !self.global_locked() && self.show.locks.contains_key(&format!("{}/{number}", super::locks::pool_key(kind))) {
                 super::locks::lock_icon(&painter, slot.right_bottom() + vec2(-9.0, -9.0), 11.0, super::locks::LOCK);
             }
             let target = Target::Slot(kind, number);
@@ -445,11 +445,8 @@ impl Console {
         let new = !self.show.views.contains_key(&number);
         self.show.store_view(number, self.camera);
         self.current_view = Some(number);
-        if !new {
-            self.message = Ok(format!("{} fixtures added to View {number}", self.show.selection.len()));
-            return;
-        }
-        self.message = Ok(format!("Stored View {number}"));
+        let count = self.show.views[&number].fixtures.len();
+        self.message = Ok(if new { format!("Stored View {number} with {count} fixtures") } else { format!("View {number} camera updated: use Assign Fixture … View {number} to add fixtures") });
     }
 
     pub(super) fn store_effect_into(&mut self, slot: u32) -> bool {

@@ -72,6 +72,7 @@ pub enum Action {
     EditEffect { effect: u32, layer: u8, params: Vec<Param> },
     Store(Objects),
     Assign(Objects, Option<u16>, u32),
+    AssignView(Vec<u32>, u16),
     Run(Objects),
     Switch(bool, Option<Objects>, Option<(Option<u16>, u32)>),
     Attribute { feature: u8, index: u8, values: Vec<f32> },
@@ -520,6 +521,16 @@ fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Act
             parser.next();
             Action::Store(parser.objects()?)
         }
+        Some(Word::Assign) if matches!(parser.words.get(1), Some(Word::Fixture | Word::Group | Word::Selection | Word::Number(_))) => {
+            parser.next();
+            let fixtures = parser.selection()?;
+            if parser.next() != Some(Word::View) {
+                return Err(Error::ExpectedNumber("View".into()));
+            }
+            let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("View".into())) };
+            let (a, b) = split_number(text)?;
+            Action::AssignView(fixtures, b.unwrap_or(a) as u16)
+        }
         Some(Word::Assign) if target(parser, 1) => {
             parser.next();
             let objects = parser.objects()?;
@@ -761,6 +772,8 @@ mod tests {
         assert_eq!(action("Delete Screen Thru"), Some(Action::ClearScreens { from: None, to: None, thru: true }));
         assert_eq!(action("Delete Selection"), Some(Action::DeleteSelection));
         assert_eq!(action("Park Selection"), Some(Action::Park(true, vec![2, 3])));
+        assert_eq!(action("Assign Fixture 1 Thru 3 View 2"), Some(Action::AssignView(vec![1, 2, 3], 2)));
+        assert_eq!(action("Assign Selection View 1.4"), Some(Action::AssignView(vec![2, 3], 4)));
         assert_eq!(action("Unpark 1 Thru 3"), Some(Action::Park(false, vec![1, 2, 3])));
         let command = parse_full("Selection Preset 4.1", &groups, &[1, 2, 3], &[2, 3]).unwrap();
         assert_eq!((command.selection, command.level), (Some(vec![2, 3]), Some(Level::Preset(4, 1))));

@@ -678,7 +678,7 @@ impl Console {
         };
         painter.rect(rect, 6.0, if active { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
         painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, format!("{}.{}", self.page, index + 1), FontId::monospace(11.0), if active { ACCENT } else { DIM });
-        if self.screen_locked(index) {
+        if self.screen_locked(index) && !self.global_locked() {
             locks::lock_icon(painter, rect.right_top() + vec2(-9.0, 9.0), 12.0, locks::LOCK);
         }
 
@@ -1065,7 +1065,7 @@ impl Console {
             View::Fixtures | View::DmxSheet | View::CueSheet | View::SequenceSheet | View::EffectSheet | View::PresetSheet => self.sheets_locked(),
             _ => false,
         };
-        if window_locked {
+        if window_locked && !self.global_locked() {
             let at = header.left_center() + vec2(SQUARE_ZONE + 8.0 + view.name().len() as f32 * 7.0, 0.0);
             locks::lock_icon(ui.painter(), at, 13.0, locks::LOCK);
         }
@@ -3169,7 +3169,47 @@ mod screen_tests {
         harness.state_mut().store_view(1);
         type_line(&mut harness, "Delete Selection");
         let view = &harness.state().show.views[&1];
-        assert!(!view.fixtures.contains_key(&2) && view.hidden.contains(&3));
+        assert!(!view.fixtures.contains_key(&2) && !view.fixtures.contains_key(&3));
+    }
+
+    #[test]
+    fn views_wheel_numbers_and_next_fit() {
+        let mut harness = harness();
+        harness.state_mut().show.clear_programmer();
+        harness.state_mut().store_view(5);
+        assert!(harness.state().show.views[&5].fixtures.is_empty(), "a view stored with nothing selected is empty");
+        harness.state_mut().show.select(&[1, 2]);
+        harness.state_mut().store_view(6);
+        harness.state_mut().show.select(&[3]);
+        harness.state_mut().store_view(6);
+        assert_eq!(harness.state().show.views[&6].fixtures.len(), 2, "storing again does not add fixtures");
+        type_line(&mut harness, "Assign Fixture 3 Thru 4 View 6");
+        assert_eq!(harness.state().show.views[&6].fixtures.len(), 4);
+
+        type_line(&mut harness, "Fixture 1 At 50");
+        type_line(&mut harness, "Park 1");
+        let text = serde_json::to_string(&harness.state().show).unwrap();
+        let loaded: crate::show::Show = serde_json::from_str(&text).unwrap();
+        assert!(loaded.parked.contains_key(&1), "parked fixtures are saved with the show");
+
+        harness.state_mut().show.select(&[1, 2]);
+        tap(&mut harness, "Wheels");
+        right_click(&mut harness, "Wheel 1 value");
+        assert!(matches!(harness.state().entry.as_ref().map(|e| e.field), Some(super::setup::Field::ChannelValue(_))), "right click opens the keypad");
+        harness.state_mut().entry = None;
+        harness.state_mut().current_view = Some(1);
+        harness.state_mut().stage_selected = Some(super::stage::StageItem::Shape(0));
+        assert!(harness.state_mut().set_wheel_number(super::wheels::WheelTarget::ShapeLine, "30").is_err(), "line width stops at 20");
+        harness.state_mut().set_wheel_number(super::wheels::WheelTarget::ShapeLine, "12").unwrap();
+        assert_eq!(harness.state().show.views[&1].shapes[0].width, 12.0);
+
+        let old = harness.state().show.fixture(21).unwrap().patch.unwrap();
+        harness.state_mut().show.set_fixture_patch(21, Some(crate::show::Patch::new(3, 100))).unwrap();
+        harness.state_mut().entry = Some(super::setup::Entry::numbers(super::setup::Field::FixturePatch(21), "Address", ""));
+        harness.run();
+        tap(&mut harness, "Next Fit");
+        assert_eq!(harness.state().entry.as_ref().unwrap().text, format!("{}.{}", old.universe, old.address));
+        save(&mut harness, "next-fit");
     }
 
     #[test]

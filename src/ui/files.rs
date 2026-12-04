@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Align2, FontId, Id, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 
-use super::setup::{Entry, Field, big_button, value_button};
+use super::setup::{Entry, Field, big_button, choice_button};
 use super::{Console, Main};
 use crate::file::{self, BackupSettings, Common, Document, EffectList, FixtureList};
 use crate::screens::{FaderScreen, Page};
@@ -355,7 +355,7 @@ impl Console {
         let BackupSettings { minutes, limit } = self.backups;
         egui::Grid::new("backup-settings").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
             ui.label(RichText::new("Every").size(15.0));
-            let field = value_button(ui, format!("{minutes} min"), "Backup minutes".into(), vec2(160.0, 48.0));
+            let field = choice_button(ui, format!("{minutes} min"), "Backup minutes".into(), vec2(160.0, 48.0));
             let steps = super::setup::value_steps(ui, &field);
             if steps != 0.0 {
                 self.backups.minutes = (minutes as f32 + steps).clamp(1.0, 240.0) as _;
@@ -365,7 +365,7 @@ impl Console {
             }
             ui.end_row();
             ui.label(RichText::new("Keep").size(15.0));
-            let field = value_button(ui, format!("{limit} backups"), "Backup limit".into(), vec2(160.0, 48.0));
+            let field = choice_button(ui, format!("{limit} backups"), "Backup limit".into(), vec2(160.0, 48.0));
             let steps = super::setup::value_steps(ui, &field);
             if steps != 0.0 {
                 self.backups.limit = (limit as f32 + steps).clamp(1.0, file::MAX_BACKUPS as f32) as _;

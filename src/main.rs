@@ -21,7 +21,8 @@ fn main() -> eframe::Result {
             .with_title("LJ Buddy")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([1000.0, 600.0])
-            .with_maximized(true),
+            .with_maximized(true)
+            .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -34,6 +35,17 @@ fn main() -> eframe::Result {
             Ok(Box::new(ui::Console::new(creation.storage)))
         }),
     )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn app_icon() -> egui::IconData {
+    match image::load_from_memory(include_bytes!("../assets/lj-buddy.png")) {
+        Ok(image) => {
+            let image = image.into_rgba8();
+            egui::IconData { width: image.width(), height: image.height(), rgba: image.into_raw() }
+        }
+        Err(_) => egui::IconData::default(),
+    }
 }
 
 #[cfg(windows)]

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/mariance95/lj-buddy/artnet-translator/internal/dmx"
@@ -22,6 +23,9 @@ type portInfo struct {
 
 const ftdiVID = "0403"
 
+// reported evita repetir cada 2 segundos el aviso de un puerto sin datos USB.
+var reported = map[string]bool{}
+
 func (p portInfo) isFTDI() bool { return p.IsUSB && strings.EqualFold(p.VID, ftdiVID) }
 
 // listPorts enumera los puertos serie. Es una variable para poder
@@ -41,11 +45,22 @@ var listPorts = func() ([]portInfo, error) {
 		return out, nil
 	}
 	var out []portInfo
+	known := map[string]bool{}
 	for _, p := range list {
+		known[p.Name] = true
 		out = append(out, portInfo{
 			Name: p.Name, IsUSB: p.IsUSB, VID: p.VID, PID: p.PID,
 			Serial: p.SerialNumber, Product: p.Product,
 		})
+	}
+	// Puertos que Windows lista pero cuyos datos USB no se pudieron leer: solo se registran.
+	if names, err := serial.GetPortsList(); err == nil {
+		for _, n := range names {
+			if !known[n] && !reported[n] {
+				reported[n] = true
+				log.Printf("[diag] El puerto %s existe pero no aparece en la enumeración USB detallada: no se usará", n)
+			}
+		}
 	}
 	return out, nil
 }

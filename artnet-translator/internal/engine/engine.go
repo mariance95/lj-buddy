@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,11 @@ type universe struct {
 	count    uint64
 	lastCnt  uint64
 	pps      int
+
+	seq        uint8
+	outOfOrder uint64
+	lastLen    int
+	changes    int // veces que cambió de emisor (para el diagnóstico)
 }
 
 type source struct {
@@ -64,6 +70,10 @@ type Engine struct {
 	listenErr string
 	scanErr   string
 
+	portSig   string // lista de puertos de la última vez que se registró
+	badPacket uint64
+	stale     map[uint16]bool
+
 	rescan chan struct{}
 	rebind chan struct{}
 	ctx    context.Context
@@ -81,6 +91,7 @@ func New(cfgPath string, sim int) *Engine {
 		unis:    map[uint16]*universe{},
 		sources: map[string]*source{},
 		devs:    map[string]*device{},
+		stale:   map[uint16]bool{},
 		rescan:  make(chan struct{}, 1),
 		rebind:  make(chan struct{}, 1),
 	}
@@ -92,6 +103,8 @@ func New(cfgPath string, sim int) *Engine {
 
 // Start lanza la recepción Art-Net y la detección de interfaces.
 func (e *Engine) Start() {
+	dmx.Trace = func(format string, args ...any) { log.Printf("[diag] "+format, args...) }
+	e.logConfig()
 	e.ctx, e.stop = context.WithCancel(context.Background())
 	e.wg.Add(3)
 	go e.listenLoop()
@@ -108,6 +121,17 @@ func (e *Engine) Stop() {
 	}
 	e.mu.Unlock()
 	e.wg.Wait()
+}
+
+// logConfig deja en el registro la configuración con la que arranca el motor.
+func (e *Engine) logConfig() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	log.Printf("[diag] Configuración: %s | escuchar en %q | emisor permitido %q | primer universo %d | puertos manuales %v",
+		e.cfgPath, e.cfg.ListenIP, e.cfg.SourceIP, e.cfg.FirstUniverse, e.cfg.ManualPorts)
+	for id, dc := range e.cfg.Devices {
+		log.Printf("[diag]   guardada %s: nombre=%q universos=%v activa=%v tipo=%q", id, dc.Name, dc.Universes, dc.Enabled, dc.Kind)
+	}
 }
 
 func poke(ch chan struct{}) {
@@ -189,6 +213,12 @@ func (e *Engine) handlePacket(conn *net.UDPConn, addr *net.UDPAddr, b []byte) {
 	case artnet.OpDmx:
 		p, ok := artnet.ParseDMX(b)
 		if !ok {
+			e.mu.Lock()
+			e.badPacket++
+			if n := e.badPacket; n <= 5 || n%1000 == 0 {
+				log.Printf("[diag] Art-Net: paquete ArtDmx inválido de %s (%d bytes, n.º %d): % x", addr.IP, len(b), n, b[:min(len(b), 24)])
+			}
+			e.mu.Unlock()
 			return
 		}
 		src := addr.IP.String()
@@ -210,7 +240,23 @@ func (e *Engine) handlePacket(conn *net.UDPConn, addr *net.UDPAddr, b []byte) {
 		if u == nil {
 			u = &universe{}
 			e.unis[p.Universe] = u
+			log.Printf("[diag] Art-Net: llegó el universo %d de %s (%d canales, secuencia %d)", p.Universe, src, len(p.Data), p.Sequence)
 		}
+		if u.count > 0 && now.Sub(u.lastSeen) > 5*time.Second {
+			log.Printf("[diag] Art-Net: el universo %d volvió de %s tras %v sin datos", p.Universe, src, now.Sub(u.lastSeen).Round(time.Millisecond))
+		}
+		if u.source != "" && u.source != src && u.changes < 20 {
+			u.changes++
+			log.Printf("[diag] Art-Net: el universo %d cambió de emisor %s → %s (si dos equipos envían el mismo universo, los valores se pisan)", p.Universe, u.source, src)
+		}
+		if u.count > 0 && len(p.Data) != u.lastLen {
+			log.Printf("[diag] Art-Net: el universo %d ahora trae %d canales (antes %d)", p.Universe, len(p.Data), u.lastLen)
+		}
+		u.lastLen = len(p.Data)
+		if p.Sequence != 0 && u.seq != 0 && int8(p.Sequence-u.seq) < 0 {
+			u.outOfOrder++
+		}
+		u.seq = p.Sequence
 		copy(u.data[:], p.Data)
 		u.lastSeen, u.source = now, src
 		u.count++
@@ -273,6 +319,9 @@ func (e *Engine) scan() {
 
 	e.mu.Lock()
 	if err != nil {
+		if e.scanErr != err.Error() {
+			log.Printf("[diag] No se pudo enumerar los puertos serie: %v", err)
+		}
 		e.scanErr = err.Error()
 	} else {
 		e.scanErr = ""
@@ -281,6 +330,7 @@ func (e *Engine) scan() {
 	for _, n := range e.cfg.ManualPorts {
 		manual[n] = true
 	}
+	e.logPortsLocked(ports, ids, manual)
 	seen := map[string]bool{}
 	var others []portInfo
 	var toStart []*device
@@ -332,6 +382,31 @@ func (e *Engine) scan() {
 	}
 }
 
+// logPortsLocked registra la lista de puertos cada vez que cambia, y qué se hace con cada uno.
+func (e *Engine) logPortsLocked(ports []portInfo, ids map[string]string, manual map[string]bool) {
+	lines := make([]string, 0, len(ports))
+	for _, p := range ports {
+		verdict := "no es FTDI: queda en \"otros\", no se usa salvo que se agregue a mano"
+		switch {
+		case p.sim:
+			verdict = "simulada"
+		case p.isFTDI():
+			verdict = "FTDI: se usa como interfaz DMX"
+		case manual[p.Name]:
+			verdict = "agregada a mano: se usa como interfaz DMX"
+		}
+		lines = append(lines, fmt.Sprintf("  %s | USB=%v VID=%q PID=%q serie=%q producto=%q | id=%s | %s",
+			p.Name, p.IsUSB, p.VID, p.PID, p.Serial, p.Product, ids[p.Name], verdict))
+	}
+	sort.Strings(lines)
+	sig := strings.Join(lines, "\n")
+	if sig == e.portSig {
+		return
+	}
+	e.portSig = sig
+	log.Printf("[diag] Puertos serie detectados: %d\n%s", len(ports), sig)
+}
+
 func describe(p portInfo) string {
 	if p.Product != "" {
 		return p.Product
@@ -351,6 +426,7 @@ func (e *Engine) startDevice(d *device) {
 	if dc := e.cfg.Devices[d.id]; dc != nil {
 		forced = dc.Kind
 	}
+	retry := d.err != ""
 	e.mu.Unlock()
 
 	var drv dmx.Driver
@@ -359,6 +435,9 @@ func (e *Engine) startDevice(d *device) {
 	if p.sim {
 		drv = dmx.NewSim(1)
 	} else {
+		if !retry {
+			log.Printf("[diag] Abriendo %s (250000 baudios, 8N2), tipo forzado %q", p.Name, forced)
+		}
 		var err error
 		port, err = openPort(p.Name)
 		if err != nil {
@@ -375,6 +454,7 @@ func (e *Engine) startDevice(d *device) {
 		case string(dmx.KindOpenDMX):
 			drv = dmx.NewOpenDMX(port)
 		default:
+			log.Printf("[diag] Sondeando %s para saber si es una interfaz Pro", p.Name)
 			info, isPro := dmx.ProbePro(port, 400*time.Millisecond)
 			switch {
 			case isPro && info.IsUltraPro():
@@ -388,6 +468,10 @@ func (e *Engine) startDevice(d *device) {
 				detail = proDetail(info)
 			}
 		}
+		if named, ok := drv.(interface{ SetName(string) }); ok {
+			named.SetName(p.Name)
+		}
+		log.Printf("[diag] %s: se usará el driver %s", p.Name, drv.Kind().Label())
 	}
 
 	ctx, cancel := context.WithCancel(e.ctx)
@@ -420,6 +504,8 @@ func (e *Engine) startDevice(d *device) {
 		if err != nil {
 			d.err = "Error de transmisión: " + err.Error()
 			log.Printf("%s: %v", p.Name, err)
+		} else {
+			log.Printf("[diag] %s: transmisión detenida", p.Name)
 		}
 		e.mu.Unlock()
 	}()
@@ -498,6 +584,7 @@ func (e *Engine) frameFor(d *device, i int) dmx.Frame {
 
 func (e *Engine) statsLoop() {
 	defer e.wg.Done()
+	tick := 0
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
@@ -522,6 +609,60 @@ func (e *Engine) statsLoop() {
 				delete(e.sources, ip)
 			}
 		}
+		if tick++; tick%5 == 0 {
+			e.logStatusLocked()
+		}
 		e.mu.Unlock()
 	}
+}
+
+// logStatusLocked deja una foto del estado cada 5 segundos mientras haya algo conectado o recibiéndose.
+func (e *Engine) logStatusLocked() {
+	var lines []string
+	ids := make([]int, 0, len(e.unis))
+	for id := range e.unis {
+		ids = append(ids, int(id))
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		u := e.unis[uint16(id)]
+		silent := time.Since(u.lastSeen) > 2*time.Second
+		if silent != e.stale[uint16(id)] {
+			e.stale[uint16(id)] = silent
+			if silent {
+				log.Printf("[diag] Art-Net: el universo %d dejó de recibirse (se mantiene el último valor)", id)
+			}
+		}
+		if silent {
+			continue
+		}
+		active := 0
+		for _, v := range u.data {
+			if v != 0 {
+				active++
+			}
+		}
+		lines = append(lines, fmt.Sprintf("  universo %d: %d paquetes/s de %s | canales con valor %d | fuera de orden acumulados %d",
+			id, u.pps, u.source, active, u.outOfOrder))
+	}
+	var devs []string
+	for _, d := range e.devs {
+		if !d.present {
+			continue
+		}
+		state := "detenida"
+		if d.running {
+			state = fmt.Sprintf("%s transmitiendo %v tramas/s", d.kind.Label(), d.fps)
+		}
+		if d.err != "" {
+			state += " | error: " + d.err
+		}
+		devs = append(devs, fmt.Sprintf("  %s (%s): %s", d.port.Name, d.id, state))
+	}
+	sort.Strings(devs)
+	if len(lines)+len(devs) == 0 {
+		return
+	}
+	log.Printf("[diag] Estado: %d emisores Art-Net, %d paquetes inválidos acumulados\n%s\n%s",
+		len(e.sources), e.badPacket, strings.Join(lines, "\n"), strings.Join(devs, "\n"))
 }

@@ -48,6 +48,12 @@ pub enum PoolWord {
 pub type Number = (u32, Option<u32>);
 
 #[derive(Debug, PartialEq, Clone)]
+pub enum IconTarget {
+    Fixtures(Vec<u32>),
+    Pool(LockTarget),
+}
+
+#[derive(Debug, PartialEq, Clone)]
 pub enum LockTarget {
     Global,
     Screens { from: Option<Number>, to: Option<Number>, thru: bool },
@@ -59,6 +65,10 @@ pub enum LockTarget {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Action {
     ClearScreens { from: Option<Number>, to: Option<Number>, thru: bool },
+    CopyScreen { from: Number, to: Number, moving: bool },
+    LabelScreen(Number, Option<String>),
+    /// Style Screen x.x opens the drawing (true); Delete Style Screen x.x removes it (false).
+    ScreenStyle(Number, bool),
     DeleteSelection,
     Lock(LockVerb, LockTarget),
     Park(bool, Vec<u32>),
@@ -72,7 +82,13 @@ pub enum Action {
     EditEffect { effect: u32, layer: u8, params: Vec<Param> },
     Store(Objects),
     Assign(Objects, Option<u16>, u32),
+    /// Assign MSpeed n At Exec p.e: the executor's fader sets master speed n.
+    AssignMaster(u8, Option<u16>, u32),
     AssignView(Vec<u32>, u16),
+    /// Assign Preset 4.1 Thru 4.8 (no executor): the objects wait for a tap on a 2D view.
+    AssignLayout(Objects),
+    /// Assign Icon n Fixture… / Group… / Preset… : what shows icon n.
+    AssignIcon(u16, IconTarget),
     Run(Objects),
     Switch(bool, Option<Objects>, Option<(Option<u16>, u32)>),
     Attribute { feature: u8, index: u8, values: Vec<f32> },
@@ -150,6 +166,8 @@ enum Word<'a> {
     View,
     Macro,
     Sheet,
+    MSpeed,
+    Icon,
     Number(&'a str),
     Other(&'a str),
 }
@@ -189,6 +207,8 @@ fn word(text: &str) -> Word<'_> {
         "view" | "views" => Word::View,
         "action" | "actions" | "macro" => Word::Macro,
         "sheet" | "sheets" => Word::Sheet,
+        "mspeed" | "masterspeed" | "ms" => Word::MSpeed,
+        "icon" | "icons" => Word::Icon,
         "+" => Word::Plus,
         "-" => Word::Minus,
         _ if text.parse::<f32>().is_ok() => Word::Number(text),
@@ -308,6 +328,29 @@ impl<'a> Parser<'a, '_> {
             }
             Some(other) => Err(unexpected(other)),
             None => Err(Error::Empty),
+        }
+    }
+
+    /// [At] Exec page.exec or Exec exec.
+    fn at_exec(&mut self) -> Result<(Option<u16>, u32), Error> {
+        if self.peek() == Some(Word::At) {
+            self.next();
+        }
+        if self.next() != Some(Word::Exec) {
+            return Err(Error::ExpectedNumber("Exec".into()));
+        }
+        let Some(Word::Number(text)) = self.next() else { return Err(Error::ExpectedNumber("Exec".into())) };
+        let (a, b) = split_number(text)?;
+        Ok(match b {
+            Some(exec) => (Some(a as u16), exec),
+            None => (None, a),
+        })
+    }
+
+    fn screen(&mut self) -> Result<Number, Error> {
+        match self.next() {
+            Some(Word::Number(text)) => split_number(text),
+            _ => Err(Error::ExpectedNumber("Screen".into())),
         }
     }
 
@@ -442,6 +485,7 @@ fn unexpected(word: Word<'_>) -> Error {
     let text = match word {
         Word::Number(text) | Word::Other(text) => text,
         Word::Fixture => "Fixture",
+        Word::Icon => "Icon",
         Word::Group => "Group",
         Word::Preset => "Preset",
         Word::Page => "Page",
@@ -476,6 +520,7 @@ fn unexpected(word: Word<'_>) -> Error {
         Word::View => "View",
         Word::Macro => "Action",
         Word::Sheet => "Sheet",
+        Word::MSpeed => "MSpeed",
     };
     Error::Unexpected(text.into())
 }
@@ -483,7 +528,38 @@ fn unexpected(word: Word<'_>) -> Error {
 fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Action>, Error> {
     let verb = parser.peek();
     let target = |parser: &Parser<'_, '_>, at: usize| matches!(parser.words.get(at), Some(Word::Preset | Word::Effect | Word::Group));
+    let screen_at = |parser: &Parser<'_, '_>, at: usize| parser.words.get(at) == Some(&Word::Screen);
     let action = match verb {
+        Some(Word::Copy | Word::Move) if screen_at(parser, 1) => {
+            parser.next();
+            parser.next();
+            let from = parser.screen()?;
+            if parser.next() != Some(Word::At) {
+                return Err(Error::ExpectedNumber("At".into()));
+            }
+            if parser.peek() == Some(Word::Screen) {
+                parser.next();
+            }
+            let to = parser.screen()?;
+            Action::CopyScreen { from, to, moving: verb == Some(Word::Move) }
+        }
+        Some(Word::Label) if screen_at(parser, 1) => {
+            parser.next();
+            parser.next();
+            let number = parser.screen()?;
+            let words: Vec<&str> = input.split_whitespace().skip(parser.index).collect();
+            parser.index = parser.words.len();
+            Action::LabelScreen(number, (!words.is_empty()).then(|| words.join(" ")))
+        }
+        Some(Word::Style) if screen_at(parser, 1) => {
+            parser.next();
+            parser.next();
+            Action::ScreenStyle(parser.screen()?, true)
+        }
+        Some(Word::Delete) if parser.words.get(1) == Some(&Word::Style) && screen_at(parser, 2) => {
+            parser.index = 3;
+            Action::ScreenStyle(parser.screen()?, false)
+        }
         Some(Word::Delete) if target(parser, 1) => {
             parser.next();
             Action::Delete(parser.objects()?)
@@ -521,7 +597,7 @@ fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Act
             parser.next();
             Action::Store(parser.objects()?)
         }
-        Some(Word::Assign) if matches!(parser.words.get(1), Some(Word::Fixture | Word::Group | Word::Selection | Word::Number(_))) => {
+        Some(Word::Assign) if matches!(parser.words.get(1), Some(Word::Fixture | Word::Group | Word::Selection | Word::Number(_))) && parser.words.contains(&Word::View) => {
             parser.next();
             let fixtures = parser.selection()?;
             if parser.next() != Some(Word::View) {
@@ -531,18 +607,35 @@ fn object_command(parser: &mut Parser<'_, '_>, input: &str) -> Result<Option<Act
             let (a, b) = split_number(text)?;
             Action::AssignView(fixtures, b.unwrap_or(a) as u16)
         }
+        Some(Word::Assign) if target(parser, 1) && !parser.words.iter().any(|w| matches!(w, Word::Exec | Word::At)) => {
+            parser.next();
+            Action::AssignLayout(parser.objects()?)
+        }
         Some(Word::Assign) if target(parser, 1) => {
             parser.next();
             let objects = parser.objects()?;
-            if parser.next() != Some(Word::Exec) {
-                return Err(Error::ExpectedNumber("Exec".into()));
-            }
-            let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Exec".into())) };
+            let (page, exec) = parser.at_exec()?;
+            Action::Assign(objects, page, exec)
+        }
+        Some(Word::Assign) if parser.words.get(1) == Some(&Word::Icon) => {
+            parser.index = 2;
+            let Some(Word::Number(text)) = parser.next() else { return Err(Error::ExpectedNumber("Icon".into())) };
             let (a, b) = split_number(text)?;
-            match b {
-                Some(exec) => Action::Assign(objects, Some(a as u16), exec),
-                None => Action::Assign(objects, None, a),
-            }
+            let icon = u16::try_from(b.unwrap_or(a)).ok().filter(|n| *n >= 1).ok_or(Error::Unexpected(text.into()))?;
+            let target = match parser.peek() {
+                Some(Word::Group | Word::Preset | Word::Effect | Word::View | Word::Macro) => IconTarget::Pool(parser.lock_target()?),
+                Some(Word::Fixture | Word::Selection | Word::Number(_)) => IconTarget::Fixtures(parser.selection()?),
+                Some(other) => return Err(unexpected(other)),
+                None => return Err(Error::ExpectedNumber(format!("Icon {icon}: Fixture, Group, Preset…"))),
+            };
+            Action::AssignIcon(icon, target)
+        }
+        Some(Word::Assign) if parser.words.get(1) == Some(&Word::MSpeed) => {
+            parser.index = 2;
+            let number = parser.id("MSpeed")?;
+            let number = u8::try_from(number).ok().filter(|n| *n >= 1).ok_or(Error::Unexpected(number.to_string()))?;
+            let (page, exec) = parser.at_exec()?;
+            Action::AssignMaster(number, page, exec)
         }
         Some(Word::Edit) if parser.words.get(1) == Some(&Word::Effect) => {
             parser.next();
@@ -770,6 +863,11 @@ mod tests {
         assert_eq!(action("Lock Exec 1.3"), Some(Action::Lock(LockVerb::Lock, LockTarget::Execs(Some((1, Some(3)))))));
         assert_eq!(action("Delete Screen 1.2 Thru"), Some(Action::ClearScreens { from: Some((1, Some(2))), to: None, thru: true }));
         assert_eq!(action("Delete Screen Thru"), Some(Action::ClearScreens { from: None, to: None, thru: true }));
+        assert_eq!(action("Copy Screen 1.2 At Screen 1.15"), Some(Action::CopyScreen { from: (1, Some(2)), to: (1, Some(15)), moving: false }));
+        assert_eq!(action("Move Screen 3 At 120"), Some(Action::CopyScreen { from: (3, None), to: (120, None), moving: true }));
+        assert_eq!(action("Label Screen 1.12 Side stage"), Some(Action::LabelScreen((1, Some(12)), Some("Side stage".into()))));
+        assert_eq!(action("Style Screen 1.3"), Some(Action::ScreenStyle((1, Some(3)), true)));
+        assert_eq!(action("Delete Style Screen 1.3"), Some(Action::ScreenStyle((1, Some(3)), false)));
         assert_eq!(action("Delete Selection"), Some(Action::DeleteSelection));
         assert_eq!(action("Park Selection"), Some(Action::Park(true, vec![2, 3])));
         assert_eq!(action("Assign Fixture 1 Thru 3 View 2"), Some(Action::AssignView(vec![1, 2, 3], 2)));
@@ -916,6 +1014,10 @@ mod tests {
             Action::EditEffect { effect: 1, layer: 1, params: vec![Param::Form(3), Param::Range("phase".into(), 0.0, 360.0), Param::Range("speed".into(), 30.0, 30.0)] }
         );
         assert_eq!(action("Assign Fx 2 Exec 1.4"), Action::Assign(Objects::Effects { from: 2, to: Some(2), layer: None }, Some(1), 4));
+        assert_eq!(action("Assign Group 3 At Exec 1.12"), Action::Assign(Objects::Groups { from: 3, to: Some(3) }, Some(1), 12));
+        assert_eq!(action("Assign MSpeed 2 At Exec 1.5"), Action::AssignMaster(2, Some(1), 5));
+        assert_eq!(action("Assign MSpeed 1 Exec 7"), Action::AssignMaster(1, None, 7));
+        assert!(parse("Assign MSpeed 0 At Exec 1.1").is_err());
         assert_eq!(ok("Fixture 1 Att 4.1 At 100/50/0").action, Some(Action::Attribute { feature: 4, index: 1, values: vec![1.0, 0.5, 0.0] }));
         assert_eq!(ok("Att 1.1 At 75").action, Some(Action::Attribute { feature: 1, index: 1, values: vec![0.75] }));
         assert!(parse("Delete Preset 4").is_err());

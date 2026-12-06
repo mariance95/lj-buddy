@@ -51,10 +51,10 @@ impl Console {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Console"));
         self.console_button = rect;
         let painter = ui.painter();
-        painter.rect(rect, 4.0, ACCENT, Stroke::NONE, StrokeKind::Inside);
+        painter.rect(rect, crate::theme::round(4.0), ACCENT, Stroke::NONE, StrokeKind::Inside);
         if self.console_open {
             let c = rect.center();
-            painter.add(egui::Shape::convex_polygon(vec![c + vec2(-6.0, -3.0), c + vec2(6.0, -3.0), c + vec2(0.0, 4.0)], BG, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![c + vec2(-6.0, -3.0), c + vec2(6.0, -3.0), c + vec2(0.0, 4.0)], BG(), Stroke::NONE));
         }
         if response.clicked() {
             self.console_open = !self.console_open;
@@ -70,12 +70,12 @@ impl Console {
         let area = Rect::from_min_max(pos2(screen.left() + 8.0, bottom - screen.height() / 2.0), pos2(screen.right() - 8.0, bottom));
         let mut picked = None;
         let shown = egui::Area::new(Id::unique("console")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
-            egui::Frame::new().fill(PANEL.gamma_multiply(0.97)).stroke(Stroke::new(1.0, ACCENT)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            egui::Frame::new().fill(PANEL().gamma_multiply(0.97)).stroke(Stroke::new(1.0, ACCENT)).corner_radius(crate::theme::round_u8(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                 ui.set_min_size(area.size() - vec2(20.0, 20.0));
                 ui.set_max_size(area.size() - vec2(20.0, 20.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CONSOLE").monospace().color(ACCENT));
-                    ui.label(RichText::new(format!("{} lines · Tab Tab or Esc closes · tap a command to reuse it", self.log.len())).color(DIM));
+                    ui.label(RichText::new(format!("{} lines · Tab Tab or Esc closes · tap a command to reuse it", self.log.len())).color(DIM()));
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
@@ -88,12 +88,18 @@ impl Console {
                         } else if line.error {
                             ERROR
                         } else {
-                            TEXT
+                            TEXT()
                         };
                         let response = ui
                             .horizontal(|ui| {
-                                ui.label(RichText::new(&line.time).monospace().size(11.0).color(DIM));
-                                ui.label(RichText::new(&line.text).monospace().size(12.0).color(colour));
+                                ui.label(RichText::new(&line.time).monospace().size(11.0).color(DIM()));
+                                let mut job = egui::text::LayoutJob::default();
+                                for piece in line.text.split_inclusive(' ') {
+                                    let word = piece.trim_end().trim_end_matches([',', '.', ':', ';']);
+                                    let ink = if command.is_some() && crate::command::is_keyword(word) { ACCENT } else { colour };
+                                    job.append(piece, 0.0, egui::TextFormat { font_id: egui::FontId::monospace(12.0), color: ink, ..Default::default() });
+                                }
+                                ui.label(job);
                             })
                             .response
                             .interact(Sense::click());

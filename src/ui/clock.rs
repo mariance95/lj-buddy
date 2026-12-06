@@ -39,7 +39,7 @@ fn width_of(c: char) -> f32 {
 fn draw_digit(painter: &egui::Painter, cell: Rect, segments: [bool; 7], colour: Color32) {
     let w = cell.width() * 0.82;
     let h = cell.height();
-    let t = (w * 0.16).max(2.0);
+    let t = (w * 0.16).min(h * 0.12).max(2.0);
     let origin = cell.left_top() + vec2((cell.width() - w) / 2.0, 0.0);
     let p = |x: f32, y: f32| origin + vec2(x, y);
     let horizontal = |y: f32| [p(t * 0.6, y), p(w - t * 0.6, y)];
@@ -58,28 +58,30 @@ fn draw_digit(painter: &egui::Painter, cell: Rect, segments: [bool; 7], colour: 
     }
 }
 
+/// Draws the digits stretched to fill `area`, across and down.
 pub(super) fn draw_digital(painter: &egui::Painter, area: Rect, text: &str, colour: Color32) {
     let units: f32 = text.chars().map(width_of).sum();
-    let height = (area.width() / units.max(1.0)).min(area.height());
-    let mut x = area.center().x - units * height / 2.0;
-    let top = area.center().y - height / 2.0;
+    let unit = area.width() / units.max(1.0);
+    let height = area.height();
+    let mut x = area.left();
+    let top = area.top();
     for c in text.chars() {
-        let cell = Rect::from_min_size(pos2(x, top), vec2(width_of(c) * height, height));
+        let cell = Rect::from_min_size(pos2(x, top), vec2(width_of(c) * unit, height));
         match c {
             '0'..='9' => draw_digit(painter, cell, SEGMENTS[c as usize - '0' as usize], colour),
             ':' => {
                 for y in [0.33, 0.67] {
-                    painter.circle_filled(pos2(cell.center().x, top + y * height), height * 0.055, colour);
+                    painter.circle_filled(pos2(cell.center().x, top + y * height), height.min(unit * 1.6) * 0.055, colour);
                 }
             }
             '.' => {
-                painter.circle_filled(pos2(cell.center().x, top + height * 0.92), height * 0.055, colour);
+                painter.circle_filled(pos2(cell.center().x, top + height * 0.92), height.min(unit * 1.6) * 0.055, colour);
             }
             '-' => {
-                painter.line_segment([pos2(cell.left() + 2.0, cell.center().y), pos2(cell.right() - 2.0, cell.center().y)], Stroke::new(height * 0.08, colour));
+                painter.line_segment([pos2(cell.left() + 2.0, cell.center().y), pos2(cell.right() - 2.0, cell.center().y)], Stroke::new(height.min(unit * 1.6) * 0.08, colour));
             }
             '/' => {
-                painter.add(Shape::line_segment([pos2(cell.right() - 2.0, top + 2.0), pos2(cell.left() + 2.0, top + height - 2.0)], Stroke::new(height * 0.07, colour)));
+                painter.add(Shape::line_segment([pos2(cell.right() - 2.0, top + 2.0), pos2(cell.left() + 2.0, top + height - 2.0)], Stroke::new(height.min(unit * 1.6) * 0.07, colour)));
             }
             _ => {}
         }
@@ -96,11 +98,8 @@ impl Console {
     }
 
     pub(super) fn window_options(&mut self, index: usize, view: View, _anchor: Rect) {
-        if view == View::Stage {
-            self.stage_setup = true;
-        } else {
-            self.window_options = Some(index);
-        }
+        let _ = view;
+        self.window_options = Some(index);
     }
 
     pub(super) fn window_options_dialog(&mut self, ctx: &egui::Context) {
@@ -115,38 +114,31 @@ impl Console {
         let mut chosen = None;
         let mut defaults = None;
         let mut open_entry = None;
-        let modal = egui::Modal::new(egui::Id::unique("window-options")).show(ctx, |ui| {
-            super::steady(ui, "window-options", |ui| {
-                ui.set_width(680.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} Options", panel.view.name())).size(18.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = super::close_x(ui);
-                        if ui.add(egui::Button::new(egui::RichText::new("Load from Default").size(14.0)).min_size(vec2(140.0, 44.0))).clicked() {
-                            defaults = Some(false);
-                        }
-                        if ui.add(egui::Button::new(egui::RichText::new("Save to Default").size(14.0)).min_size(vec2(130.0, 44.0))).clicked() {
-                            defaults = Some(true);
-                        }
-                        let remove = ui.add(egui::Button::new(egui::RichText::new("Close window").size(14.0).color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(120.0, 44.0)));
-                        if remove.clicked() {
-                            remove_window = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(6.0);
+        let title = format!("{} Options", panel.view.name());
+        let bar = |ui: &mut egui::Ui| {
+            close = super::close_x(ui);
+            let remove = ui.add(egui::Button::new(egui::RichText::new("Close window").size(14.0).color(crate::theme::TEXT())).fill(crate::theme::RED).min_size(vec2(120.0, 44.0)));
+            if remove.clicked() {
+                remove_window = true;
+            }
+            if ui.add(egui::Button::new(egui::RichText::new("Load from Default").size(14.0)).min_size(vec2(140.0, 44.0))).clicked() {
+                defaults = Some(false);
+            }
+            if ui.add(egui::Button::new(egui::RichText::new("Save to Default").size(14.0)).min_size(vec2(130.0, 44.0))).clicked() {
+                defaults = Some(true);
+            }
+        };
+        let modal = super::options_modal(ctx, "window-options", &title, 680.0, bar, |ui| {
                 if panel.view == View::Fixtures {
                     let option = panel.option;
                     for (bit, name) in [(0, "Real value"), (super::sheets::SHEET_DMX, "DMX value")] {
                         let on = option & super::sheets::SHEET_DMX == bit;
-                        if ui.add(egui::Button::selectable(on, egui::RichText::new(name).size(15.0)).min_size(vec2(360.0, 46.0))).clicked() {
+                        if super::option_button(ui, on, name, vec2(360.0, 46.0)).clicked() {
                             chosen = Some(((option & !super::sheets::SHEET_DMX) | bit) as usize);
                         }
                     }
                     let patch = option & super::sheets::SHEET_PATCH != 0;
-                    if ui.add(egui::Button::selectable(patch, egui::RichText::new("Show Patch Address").size(15.0)).min_size(vec2(360.0, 46.0))).clicked() {
+                    if super::option_button(ui, patch, "Show Patch Address", vec2(360.0, 46.0)).clicked() {
                         chosen = Some((option ^ super::sheets::SHEET_PATCH) as usize);
                     }
                     return;
@@ -161,8 +153,26 @@ impl Console {
                     });
                     ui.add_space(6.0);
                 }
+                if panel.view == View::Stage {
+                    self.view2d_options(ui);
+                    return;
+                }
+                if matches!(panel.view, View::PlaybackFaders | View::PlaybackButtons) {
+                    let mut percent = (super::banks::playback_scale(panel.columns) * 100.0).round();
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Scale").size(15.0));
+                        ui.spacing_mut().slider_width = 420.0;
+                        if ui.add(egui::Slider::new(&mut percent, 30.0..=200.0).suffix("%").step_by(5.0)).changed() {
+                            self.screens[self.current].panels[index].columns = percent as u16;
+                        }
+                    });
+                    if ui.add(egui::Button::new(egui::RichText::new("100%").size(14.0)).min_size(vec2(90.0, 40.0))).clicked() {
+                        self.screens[self.current].panels[index].columns = 0;
+                    }
+                    return;
+                }
                 if options.is_empty() && panel.view != View::Stage3d {
-                    ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM));
+                    ui.label(egui::RichText::new("No options for this window yet").color(crate::theme::DIM()));
                 }
                 if panel.view == View::Stage3d {
                     self.view3d_options(ui);
@@ -170,19 +180,29 @@ impl Console {
                 }
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (position, option) in options.iter().enumerate() {
-                        let response = ui.add(egui::Button::selectable(panel.option as usize == position, egui::RichText::new(option).size(15.0)).min_size(vec2(360.0, 46.0)));
+                        let response = super::option_button(ui, panel.option as usize == position, option, vec2(360.0, 46.0));
                         if response.clicked() {
                             chosen = Some(position);
                         }
                     }
                 });
-            })
         });
         if let Some(position) = chosen {
             self.screens[self.current].panels[index].option = position as u16;
         }
         if let Some(entry) = open_entry {
             self.entry = Some(entry);
+        }
+        if panel.view == View::Stage
+            && let Some(choice) = defaults
+            && let Some(number) = self.current_view()
+        {
+            // A 2D view keeps its options with the show: Save makes them the start of new views.
+            if choice {
+                self.show.layout_default = self.show.views[&number].options.clone();
+            } else if let Some(view) = self.show.views.get_mut(&number) {
+                view.options = self.show.layout_default.clone();
+            }
         }
         match defaults {
             Some(true) => {

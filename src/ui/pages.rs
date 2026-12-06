@@ -62,7 +62,7 @@ impl Console {
         let anchor = self.pages_button;
         let tint = self.pool_colour(PoolKind::Pages);
         let frame = egui::Frame::new()
-            .fill(PANEL)
+            .fill(PANEL())
             .stroke(Stroke::new(1.0, tint))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
@@ -75,7 +75,7 @@ impl Console {
                 ui.set_width(TILE.x + spacing);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("PAGES").monospace().color(tint));
-                    ui.label(RichText::new(format!("on page {}", self.page)).color(DIM));
+                    ui.label(RichText::new(format!("on page {}", self.page)).color(DIM()));
                 });
                 egui::ScrollArea::vertical().id_salt("pages-pool").max_height(PAGE_ROWS * (TILE.y + spacing)).min_scrolled_height(PAGE_ROWS * (TILE.y + spacing)).show(ui, |ui| {
                     egui::Grid::new("pages-grid").spacing(vec2(spacing, spacing)).show(ui, |ui| {
@@ -96,7 +96,7 @@ impl Console {
         });
         Self::fit_drawer(ctx, &shown.response, pivot);
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pages-tab"))).rect_filled(tab, 0.0, tint);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pages-tab"))).rect_filled(tab, crate::theme::round(0.0), tint);
         if let Some(number) = chosen {
             if self.function == Some(super::programmer::Function::Delete) && self.pages.contains_key(&number) {
                 self.checkpoint();
@@ -119,14 +119,14 @@ impl Console {
         match self.pages.get(&number) {
             Some(page) => {
                 let current = number == self.page;
-                let fill = if current { tint.gamma_multiply(0.35) } else if hovered { PANEL3 } else { PANEL2 };
-                painter.rect(rect, 4.0, fill, Stroke::new(if current { 2.0 } else { 1.0 }, if current { tint } else { LINE }), StrokeKind::Inside);
-                painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(10.0), DIM);
-                painter.text(rect.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, &page.name, FontId::proportional(13.0), TEXT);
+                let fill = if current { tint.gamma_multiply(0.35) } else if hovered { PANEL3() } else { PANEL2() };
+                painter.rect(rect, crate::theme::round(4.0), fill, Stroke::new(if current { 2.0 } else { 1.0 }, if current { tint } else { LINE() }), StrokeKind::Inside);
+                painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(10.0), DIM());
+                painter.text(rect.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, &page.name, FontId::proportional(13.0), TEXT());
             }
             None => {
-                painter.rect(rect, 4.0, if hovered { PANEL2 } else { BG }, Stroke::new(1.0, egui::Color32::from_gray(40)), StrokeKind::Inside);
-                painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(10.0), DIM.gamma_multiply(0.6));
+                painter.rect(rect, crate::theme::round(4.0), if hovered { PANEL2() } else { BG() }, Stroke::new(1.0, egui::Color32::from_gray(40)), StrokeKind::Inside);
+                painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, number.to_string(), FontId::monospace(10.0), DIM().gamma_multiply(0.6));
             }
         }
     }

@@ -7,7 +7,7 @@ use crate::effects::Channel;
 use crate::playback::Values;
 use crate::screens::PoolKind;
 use crate::show::{Attribute, PoolGroup};
-use crate::theme::{BG, DIM, PANEL, PANEL2, RED, TEXT};
+use crate::theme::{DIM, PANEL, PANEL2, RED, TEXT, INK};
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct Editing {
@@ -38,20 +38,36 @@ impl Console {
     pub(super) fn control_value(&self, channel: Channel) -> Option<f32> {
         match self.draft() {
             Some(draft) => draft.get(channel),
+            None if self.show.selection.is_empty() => self.show.universal.get(channel),
             None => self.show.selected_value(channel),
         }
     }
 
+    /// With no fixture selected the value waits in the programmer as a universal value.
     pub(super) fn set_control(&mut self, channel: Channel, level: f32) {
         if let Some(draft) = self.editing.as_mut().and_then(|e| e.draft.as_mut()) {
             draft.set(channel, level);
+        } else if self.show.selection.is_empty() {
+            self.show.universal.set(channel, level.clamp(0.0, 1.0));
         } else {
             self.show.set_channel(channel, level);
         }
     }
 
+    pub(super) fn nudge_control(&mut self, channel: Channel, delta: f32) {
+        if self.draft().is_none() && self.show.selection.is_empty() {
+            let from = self.show.universal.get(channel).unwrap_or(0.0);
+            self.set_control(channel, from + delta);
+        } else if let Some(draft) = self.editing.as_mut().and_then(|e| e.draft.as_mut()) {
+            let from = draft.get(channel).unwrap_or(0.0);
+            draft.set(channel, (from + delta).clamp(0.0, 1.0));
+        } else {
+            self.show.nudge_channel(channel, delta);
+        }
+    }
+
     pub(super) fn can_control(&self) -> bool {
-        self.draft().is_some() || !self.show.selection.is_empty()
+        true
     }
 
     fn open_feature(&mut self, attribute: Attribute) {
@@ -74,6 +90,8 @@ impl Console {
             return;
         }
         match kind {
+            PoolKind::Icons => self.icon_picker = Some(number),
+            PoolKind::Timers | PoolKind::Agenda | PoolKind::Profiles | PoolKind::Images | PoolKind::Gels | PoolKind::Timecode => self.extra_create(kind, number),
             PoolKind::Preset(attribute) => {
                 let draft = match self.show.pool(attribute).presets.get(&number) {
                     Some(preset) if preset.universal() => Some(preset.common.clone().unwrap_or_default()),
@@ -124,8 +142,49 @@ impl Console {
                 self.checkpoint();
                 self.store_view(number);
             }
+            PoolKind::Stages => {
+                self.checkpoint();
+                if !exists {
+                    let ids = self.show.selection.clone();
+                    self.show.store_stage_of(number, &ids, false);
+                }
+                self.show.recall_stage(number);
+                self.world_edit = true;
+                self.stage_edit = false;
+                self.wheels_open = true;
+                self.message = Ok(format!("Editing {name}: place the fixtures and press Update to keep them"));
+            }
             PoolKind::Pages => self.go_page(number),
             PoolKind::Sequences => {}
+            PoolKind::Filters => {
+                if !exists {
+                    self.checkpoint();
+                    self.show.filters.insert(number, crate::show::Filter { name: format!("Filter {number}"), attributes: crate::show::Attribute::ALL.into_iter().skip(1).collect() });
+                }
+                self.filter_editor = Some(number);
+            }
+            PoolKind::Tricks => {
+                if !exists {
+                    self.checkpoint();
+                    self.show.tricks.insert(number, crate::show::LjTrick { name: format!("LJTrick {number}"), trick: Default::default() });
+                }
+                self.trick_editor = Some(number);
+            }
+            PoolKind::Worlds if exists => {
+                let members = self.show.worlds[&number].fixtures.clone();
+                self.show.select(&members);
+                self.message = Ok(format!("{name}: its fixtures are selected. Store on it to Merge, Overwrite or Remove"));
+            }
+            PoolKind::Worlds => {
+                let ids = self.show.selection.clone();
+                if ids.is_empty() {
+                    self.message = Err("Select fixtures, then store them as a World".into());
+                } else {
+                    self.checkpoint();
+                    self.show.worlds.insert(number, crate::show::World { name: format!("World {number}"), fixtures: ids });
+                    self.message = Ok(format!("Stored {name}"));
+                }
+            }
             PoolKind::Actions => {
                 if !exists {
                     self.checkpoint();
@@ -136,7 +195,7 @@ impl Console {
         }
     }
 
-    fn finish_edit(&mut self, update: bool) {
+    pub(super) fn finish_edit(&mut self, update: bool) {
         let Some(editing) = self.editing.take() else { return };
         let name = format!("{} {}", pool_name(editing.kind), editing.number);
         if !update {
@@ -182,7 +241,7 @@ impl Console {
         let mut update = false;
         let mut cancel = false;
         let bar = egui::Area::new(Id::unique("edit-bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -50.0)).show(ctx, |ui| {
-            egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(2.0, RED)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(2.0, RED)).corner_radius(crate::theme::round_u8(8)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("EDIT").strong().size(16.0).color(RED));
                     let kind = match (&editing.kind, &editing.draft) {
@@ -190,11 +249,11 @@ impl Console {
                         (PoolKind::Preset(_), None) => " · selective",
                         _ => "",
                     };
-                    ui.label(RichText::new(format!("{name}{kind}")).size(15.0).color(TEXT));
-                    if ui.add(egui::Button::new(RichText::new("Update").size(15.0).strong().color(TEXT)).fill(RED).min_size(vec2(100.0, 40.0))).clicked() {
+                    ui.label(RichText::new(format!("{name}{kind}")).size(15.0).color(TEXT()));
+                    if ui.add(egui::Button::new(RichText::new("Update").size(15.0).strong().color(TEXT())).fill(RED).min_size(vec2(100.0, 40.0))).clicked() {
                         update = true;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).fill(PANEL2).min_size(vec2(90.0, 40.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).fill(PANEL2()).min_size(vec2(90.0, 40.0))).clicked() {
                         cancel = true;
                     }
                 });
@@ -214,13 +273,13 @@ impl Console {
         let modal = egui::Modal::new(Id::unique("edit-confirm")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new(format!("Update {name}?")).size(18.0).strong());
-            ui.label(RichText::new("The changes you made replace what it had.").color(DIM));
+            ui.label(RichText::new("The changes you made replace what it had.").color(DIM()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Update").size(16.0).color(TEXT)).fill(RED).min_size(vec2(130.0, 50.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Update").size(16.0).color(TEXT())).fill(RED).min_size(vec2(130.0, 50.0))).clicked() {
                     choice = Some(true);
                 }
-                if ui.add(egui::Button::new(RichText::new("Keep editing").size(16.0).color(BG)).fill(DIM).min_size(vec2(150.0, 50.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Keep editing").size(16.0).color(INK)).fill(DIM()).min_size(vec2(150.0, 50.0))).clicked() {
                     choice = Some(false);
                 }
             });

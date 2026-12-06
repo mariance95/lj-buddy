@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::playback::Executor;
-use crate::show::Attribute;
+use crate::show::{Attribute, Drawing};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Grid {
@@ -46,7 +46,18 @@ pub enum View {
     PagePool,
     SequencePool,
     CameraPool,
+    StagePool,
     ActionPool,
+    IconPool,
+    FilterPool,
+    WorldPool,
+    TrickPool,
+    TimerPool,
+    AgendaPool,
+    ProfilePool,
+    ImagePool,
+    GelPool,
+    TimecodePool,
     CueSheet,
     SequenceSheet,
     EffectSheet,
@@ -57,9 +68,12 @@ pub enum View {
     ColourPicker,
     EffectEditor,
     Wheels,
+    /// A playback screen in a window: option is the fader screen + 1 (0 = the first one).
+    PlaybackFaders,
+    PlaybackButtons,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum PoolKind {
     Preset(Attribute),
     Groups,
@@ -67,7 +81,18 @@ pub enum PoolKind {
     Pages,
     Sequences,
     Views,
+    Stages,
     Actions,
+    Icons,
+    Filters,
+    Worlds,
+    Tricks,
+    Timers,
+    Agenda,
+    Profiles,
+    Images,
+    Gels,
+    Timecode,
 }
 
 impl View {
@@ -75,15 +100,26 @@ impl View {
         match self {
             View::Pool(attribute) => attribute.name(),
             View::Fixtures => "Fixture sheet",
-            View::Stage => "Stage view",
-            View::Stage3d => "3D view",
+            View::Stage => "2D view",
+            View::Stage3d => "Stage view",
             View::Programmer => "Command",
             View::GroupPool => "Groups",
             View::EffectPool => "Effects",
             View::PagePool => "Pages",
             View::SequencePool => "Sequences",
             View::CameraPool => "Views",
+            View::StagePool => "Stage Views",
             View::ActionPool => "Actions",
+            View::IconPool => "Icons",
+            View::FilterPool => "Filters",
+            View::WorldPool => "Worlds",
+            View::TrickPool => "LJTricks",
+            View::TimerPool => "Timers",
+            View::AgendaPool => "Agenda",
+            View::ProfilePool => "DMX Profiles",
+            View::ImagePool => "Images",
+            View::GelPool => "Gels",
+            View::TimecodePool => "Timecode",
             View::CueSheet => "Cue sheet",
             View::SequenceSheet => "Sequence sheet",
             View::EffectSheet => "Effects sheet",
@@ -94,6 +130,8 @@ impl View {
             View::ColourPicker => "Color picker",
             View::EffectEditor => "Effect editor",
             View::Wheels => "Wheels",
+            View::PlaybackFaders => "Faders",
+            View::PlaybackButtons => "Buttons",
         }
     }
 
@@ -105,7 +143,18 @@ impl View {
             View::PagePool => Some(PoolKind::Pages),
             View::SequencePool => Some(PoolKind::Sequences),
             View::CameraPool => Some(PoolKind::Views),
+            View::StagePool => Some(PoolKind::Stages),
             View::ActionPool => Some(PoolKind::Actions),
+            View::IconPool => Some(PoolKind::Icons),
+            View::FilterPool => Some(PoolKind::Filters),
+            View::WorldPool => Some(PoolKind::Worlds),
+            View::TrickPool => Some(PoolKind::Tricks),
+            View::TimerPool => Some(PoolKind::Timers),
+            View::AgendaPool => Some(PoolKind::Agenda),
+            View::ProfilePool => Some(PoolKind::Profiles),
+            View::ImagePool => Some(PoolKind::Images),
+            View::GelPool => Some(PoolKind::Gels),
+            View::TimecodePool => Some(PoolKind::Timecode),
             _ => None,
         }
     }
@@ -143,7 +192,8 @@ impl View {
 
     pub fn fits(self, w: u8, h: u8, grid: Grid) -> bool {
         let (min_w, min_h) = self.min_size(grid);
-        w >= min_w && h >= min_h && (w as u16 * h as u16) >= 2
+        // A pool may be one square: it becomes a button that opens its grid.
+        w >= min_w && h >= min_h && (self.pool().is_some() || (w as u16 * h as u16) >= 2)
     }
 }
 
@@ -155,8 +205,9 @@ pub struct Category {
 pub fn categories() -> Vec<Category> {
     vec![
         Category { name: "Presets", views: Attribute::ALL.iter().map(|&a| View::Pool(a)).collect() },
-        Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::GroupPool, View::PagePool, View::SequencePool, View::ActionPool] },
+        Category { name: "Pools", views: vec![View::EffectPool, View::CameraPool, View::StagePool, View::GroupPool, View::PagePool, View::SequencePool, View::ActionPool, View::IconPool, View::FilterPool, View::WorldPool, View::TrickPool, View::TimerPool, View::AgendaPool, View::ProfilePool, View::ImagePool, View::GelPool, View::TimecodePool] },
         Category { name: "Sheets", views: vec![View::Fixtures, View::CueSheet, View::SequenceSheet, View::EffectSheet, View::PresetSheet, View::DmxSheet] },
+        Category { name: "Playbacks", views: vec![View::PlaybackFaders, View::PlaybackButtons] },
         Category { name: "Others", views: vec![View::ColourPicker, View::EffectEditor, View::Stage, View::Stage3d] },
         Category { name: "System", views: vec![View::Clock, View::Controls, View::Programmer, View::Wheels] },
     ]
@@ -202,9 +253,47 @@ pub struct Screen {
     pub grid: Option<Grid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A drawing shown on the screen button instead of the layout preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Drawing>,
 }
 
 pub const SCREENS_PER_PAGE: usize = 9;
+/// Screens of a page are a pool: 1.1 to 1.999.
+pub const SCREEN_MAX: usize = 999;
+/// Each extra display shows a block of ten screens: 1.10 to 1.19, 1.20 to 1.29…
+pub const DISPLAY_SCREENS: usize = 10;
+
+/// An extra window of the console. The main display is not stored: it always shows 1.1 to 1.9.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Display {
+    pub id: u32,
+    pub name: String,
+    /// The first screen it shows: 10 for 1.10 to 1.19.
+    pub first: u16,
+    /// Whether its window is open; closing the window keeps the display.
+    #[serde(default = "open_display")]
+    pub open: bool,
+}
+
+fn open_display() -> bool {
+    true
+}
+
+impl Display {
+    /// Indexes into a page's screens.
+    pub fn screens(&self) -> std::ops::Range<usize> {
+        let start = self.first as usize - 1;
+        start..(start + DISPLAY_SCREENS).min(SCREEN_MAX)
+    }
+
+    /// The next display: the first free block of ten screens, named after it (1.10 is Display 2).
+    pub fn next(displays: &[Display]) -> Option<Display> {
+        let first = (1..=(SCREEN_MAX / DISPLAY_SCREENS) as u16).map(|block| block * DISPLAY_SCREENS as u16).find(|f| displays.iter().all(|d| d.first != *f))?;
+        let id = displays.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        Some(Display { id, name: format!("Display {}", first / DISPLAY_SCREENS as u16 + 1), first, open: true })
+    }
+}
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Page {
@@ -325,6 +414,23 @@ impl FaderScreen {
     }
 }
 
+#[cfg(test)]
+mod display_tests {
+    use super::Display;
+
+    #[test]
+    fn displays_take_free_blocks_of_ten() {
+        let first = Display::next(&[]).unwrap();
+        assert_eq!((first.first, first.name.as_str()), (10, "Display 2"));
+        let third = Display { id: 7, name: "Display 4".into(), first: 30, open: true };
+        let next = Display::next(&[first, third]).unwrap();
+        assert_eq!((next.id, next.first, next.name.as_str()), (8, 20, "Display 3"));
+        let full: Vec<Display> = (1..=99).map(|b| Display { id: b, name: String::new(), first: b as u16 * 10, open: false }).collect();
+        assert!(Display::next(&full).is_none(), "screens end at 1.999");
+        assert_eq!(full[98].screens(), 989..999);
+    }
+}
+
 pub fn first_index(screens: &[FaderScreen], screen: usize) -> u32 {
     screens[..screen].iter().map(|s| s.count()).sum::<u32>() + 1
 }
@@ -428,9 +534,9 @@ mod tests {
     const GRID: Grid = Grid::new(8, 16);
 
     #[test]
-    fn pools_need_two_cells() {
+    fn pools_fit_one_cell() {
         let pool = View::Pool(Attribute::Dimmer);
-        assert!(!pool.fits(1, 1, GRID));
+        assert!(pool.fits(1, 1, GRID));
         assert!(pool.fits(2, 1, GRID));
         assert!(pool.fits(1, 2, GRID));
         assert!(!View::Programmer.fits(3, 4, GRID));
@@ -467,7 +573,9 @@ mod tests {
         assert!(screen.try_move(1, 8, 0, GRID));
         assert!(!screen.try_resize(0, 9, 2, GRID));
         assert!(screen.try_resize(0, 8, 4, GRID));
-        assert!(!screen.try_resize(0, 1, 1, GRID));
+        // A pool may shrink to one square: it becomes a button that opens its grid.
+        assert!(screen.try_resize(0, 1, 1, GRID));
+        assert!(screen.try_resize(0, 8, 4, GRID));
         assert!(!screen.try_move(0, 10, 6, GRID));
     }
 

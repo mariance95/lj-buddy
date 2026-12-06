@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use super::Console;
 use crate::screens::{Area, Grid};
@@ -71,7 +71,7 @@ impl Console {
             let Some(start) = self.band_start else { return };
             let Some(now) = ui.input(|i| i.pointer.interact_pos()) else { return };
             let band = Rect::from_two_pos(start, now);
-            ui.painter().rect(band, 2.0, RED.gamma_multiply(0.12), Stroke::new(1.5, RED), StrokeKind::Inside);
+            ui.painter().rect(band, crate::theme::round(2.0), RED.gamma_multiply(0.12), Stroke::new(1.5, RED), StrokeKind::Inside);
             if background.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
                 self.band_start = None;
                 let (a, b) = (cell_at(band.min), cell_at(band.max));
@@ -79,7 +79,6 @@ impl Console {
                     .panels
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| p.view.pool().is_some())
                     .filter(|(_, p)| {
                         let r = p.area;
                         (r.x as i16) <= b.0 && a.0 < (r.x + r.w) as i16 && (r.y as i16) <= b.1 && a.1 < (r.y + r.h) as i16
@@ -98,22 +97,27 @@ impl Console {
 
         let frame = to_rect((group.bbox.x as i16 + group.shift.0) as f32, (group.bbox.y as i16 + group.shift.1) as f32, group.size.0 as f32, group.size.1 as f32);
         let painter = ui.painter_at(area);
-        painter.rect(frame, 4.0, Color32::from_black_alpha(150), Stroke::new(2.0, RED), StrokeKind::Inside);
+        painter.rect(frame, crate::theme::round(4.0), Color32::from_black_alpha(150), Stroke::new(2.0, RED), StrokeKind::Inside);
         for area in &group.originals {
             if let Some(target) = group.target(*area) {
                 let r = to_rect(target.x as f32, target.y as f32, target.w as f32, target.h as f32).shrink(3.0);
-                painter.rect_stroke(r, 3.0, Stroke::new(1.0, RED.gamma_multiply(0.8)), StrokeKind::Inside);
+                painter.rect_stroke(r, crate::theme::round(3.0), Stroke::new(1.0, RED.gamma_multiply(0.8)), StrokeKind::Inside);
             }
         }
         let scale = (group.size.0 as f32 / group.bbox.w as f32 * 100.0, group.size.1 as f32 / group.bbox.h as f32 * 100.0);
-        painter.text(frame.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, format!("move {:+} {:+} · size {:.0}% x {:.0}%", group.shift.0, group.shift.1, scale.0, scale.1), FontId::monospace(11.0), TEXT);
+        // What it moves and its size, in the middle with OK and Cancel right under it.
+        let info = format!("move {:+} {:+} · size {:.0}% x {:.0}%", group.shift.0, group.shift.1, scale.0, scale.1);
+        let middle = frame.center().max(area.min + vec2(160.0, 30.0)).min(area.max - vec2(160.0, 30.0));
+        let note = painter.text(middle - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, &info, FontId::monospace(13.0), TEXT());
+        painter.rect_filled(note.expand(4.0), crate::theme::round(3.0), Color32::from_black_alpha(170));
+        painter.text(middle - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, info, FontId::monospace(13.0), TEXT());
 
-        let body = ui.interact(frame, Id::unique("group-move"), Sense::drag());
+        let body = ui.interact(frame, Id::unique(("group-move", self.display)), Sense::drag());
         body.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Selection"));
         let handle = Rect::from_center_size(frame.right_bottom() - vec2(10.0, 10.0), vec2(22.0, 22.0));
-        let corner = ui.interact(handle, Id::unique("group-resize"), Sense::drag());
+        let corner = ui.interact(handle, Id::unique(("group-resize", self.display)), Sense::drag());
         corner.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Selection size"));
-        painter.rect_filled(handle, 3.0, RED);
+        painter.rect_filled(handle, crate::theme::round(3.0), RED);
         for (response, resize, base) in [(&body, false, group.shift), (&corner, true, group.size)] {
             if response.drag_started() {
                 group.drag = ui.input(|i| i.pointer.press_origin()).map(|origin| (resize, origin, base));
@@ -137,10 +141,10 @@ impl Console {
         group.apply(&mut self.screens[self.current].panels, grid);
 
         let mut decision = None;
-        let bar = Rect::from_min_size(pos2(frame.right() - 150.0, frame.top() - 40.0).max(area.min), vec2(150.0, 36.0));
+        let bar = Rect::from_min_size(middle + vec2(-72.0, 2.0), vec2(150.0, 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("OK").size(15.0).strong().color(TEXT)).fill(RED).min_size(vec2(64.0, 34.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new("OK").size(15.0).strong().color(TEXT())).fill(RED).min_size(vec2(64.0, 34.0))).clicked() {
                     decision = Some(true);
                 }
                 if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).min_size(vec2(76.0, 34.0))).clicked() {

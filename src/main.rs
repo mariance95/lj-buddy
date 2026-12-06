@@ -2,6 +2,7 @@
 
 mod command;
 mod effects;
+mod extras;
 mod file;
 mod library;
 mod output;

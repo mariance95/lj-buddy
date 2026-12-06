@@ -49,6 +49,20 @@ pub struct Common {
     pub devices: crate::screens::DeviceGrids,
     #[serde(default)]
     pub actions: BTreeMap<u16, crate::show::ActionMacro>,
+    #[serde(default)]
+    pub displays: Vec<crate::screens::Display>,
+    #[serde(default)]
+    pub stages: BTreeMap<u16, crate::show::StageLayout>,
+    #[serde(default)]
+    pub active_stage: Option<u16>,
+    #[serde(default = "crate::show::default_icons")]
+    pub icons: BTreeMap<u16, crate::show::Icon>,
+    #[serde(default)]
+    pub icon_links: BTreeMap<String, u16>,
+    #[serde(default = "crate::show::default_masters")]
+    pub masters: Vec<crate::show::MasterSpeed>,
+    #[serde(default)]
+    pub group_levels: BTreeMap<u32, f32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -134,6 +148,15 @@ impl Document {
     }
 }
 
+/// How far a save has gone, in thousandths: reading the old file is the first tenth.
+pub type Progress = std::sync::Arc<std::sync::atomic::AtomicU32>;
+
+fn report(progress: Option<&Progress>, value: u32) {
+    if let Some(progress) = progress {
+        progress.store(value.min(1000), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn read_entries(path: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     let mut entries = BTreeMap::new();
     if !path.exists() {
@@ -153,7 +176,9 @@ fn read_entries(path: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     Ok(entries)
 }
 
-fn write_entries(path: &Path, entries: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+fn write_entries_with(path: &Path, entries: &BTreeMap<String, Vec<u8>>, progress: Option<&Progress>) -> io::Result<()> {
+    let total = entries.values().map(|b| b.len() as u64 + 1).sum::<u64>().max(1);
+    let mut written = 0u64;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -164,10 +189,14 @@ fn write_entries(path: &Path, entries: &BTreeMap<String, Vec<u8>>) -> io::Result
         for (name, bytes) in entries {
             writer.start_file(name.as_str(), options).map_err(io::Error::other)?;
             writer.write_all(bytes)?;
+            written += bytes.len() as u64 + 1;
+            report(progress, 100 + (880 * written / total) as u32);
         }
         writer.finish().map_err(io::Error::other)?;
     }
-    std::fs::rename(&temporary, path)
+    std::fs::rename(&temporary, path)?;
+    report(progress, 1000);
+    Ok(())
 }
 
 fn put(entries: &mut BTreeMap<String, Vec<u8>>, folder: &str, parts: &Parts) {
@@ -187,28 +216,43 @@ fn take(entries: &BTreeMap<String, Vec<u8>>, folder: &str) -> Parts {
         .collect()
 }
 
+#[cfg(test)]
 pub fn save(path: &Path, document: &Document) -> io::Result<()> {
+    save_parts(path, &document.common.name, &document.to_parts(), None)
+}
+
+/// Saves already serialized parts, so it can run away from the screen and report how far it got.
+pub fn save_parts(path: &Path, name: &str, parts: &Parts, progress: Option<&Progress>) -> io::Result<()> {
+    report(progress, 0);
     let mut entries = read_entries(path)?;
+    report(progress, 100);
     let previous = take(&entries, SHOW);
     entries.retain(|name, _| !name.starts_with("show/") && !name.starts_with("backup/"));
     if !previous.is_empty() {
         put(&mut entries, LAST_SAVE, &previous);
     }
-    put(&mut entries, SHOW, &document.to_parts());
-    entries.insert("manifest.json".into(), json(&serde_json::json!({ "app": "LJ Buddy", "format": 1, "name": document.common.name })));
-    write_entries(path, &entries)
+    put(&mut entries, SHOW, parts);
+    entries.insert("manifest.json".into(), json(&serde_json::json!({ "app": "LJ Buddy", "format": 1, "name": name })));
+    write_entries_with(path, &entries, progress)
 }
 
+#[cfg(test)]
 pub fn add_backup(path: &Path, document: &Document, label: &str, limit: u32) -> io::Result<()> {
+    add_backup_parts(path, &document.to_parts(), label, limit, None)
+}
+
+pub fn add_backup_parts(path: &Path, parts: &Parts, label: &str, limit: u32, progress: Option<&Progress>) -> io::Result<()> {
+    report(progress, 0);
     let mut entries = read_entries(path)?;
-    put(&mut entries, &format!("{AUTOSAVE}/{label}"), &document.to_parts());
+    report(progress, 100);
+    put(&mut entries, &format!("{AUTOSAVE}/{label}"), parts);
     let mut labels = backup_labels(&entries);
     while labels.len() > limit.max(1) as usize {
         let oldest = labels.remove(0);
         let prefix = format!("{AUTOSAVE}/{oldest}/");
         entries.retain(|name, _| !name.starts_with(&prefix));
     }
-    write_entries(path, &entries)
+    write_entries_with(path, &entries, progress)
 }
 
 fn backup_labels(entries: &BTreeMap<String, Vec<u8>>) -> Vec<String> {

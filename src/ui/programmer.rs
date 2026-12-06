@@ -9,6 +9,7 @@ use crate::theme::{ACCENT, BG, DIM, ERROR, PANEL, PANEL2, PANEL3, RED, TEXT};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Function {
     Store,
+    Update,
     Move,
     Copy,
     Delete,
@@ -28,6 +29,7 @@ impl Function {
     pub(super) fn name(self) -> &'static str {
         match self {
             Function::Store => "Store",
+            Function::Update => "Update",
             Function::Move => "Move",
             Function::Copy => "Copy",
             Function::Delete => "Delete",
@@ -49,12 +51,13 @@ impl Function {
             Function::Store => "Store: tap a pool place to store there",
             Function::Move => "Move: tap the pool item to move, then the place where it goes",
             Function::Copy => "Copy: tap the pool item to copy, then the place for the copy",
-            Function::Delete => "Delete: tap a pool item to delete it",
+            Function::Delete => "Delete: tap a pool item (or swipe across several) to delete it. Press Delete again to delete without asking",
+            Function::Update => "Update: tap a preset to put the programmer values of its fixtures into it",
             Function::Label => "Label: tap a pool item to name it",
             Function::Assign => "Assign: tap a group, effect, sequence or preset, then the executor",
             Function::Edit => "Edit: tap an executor to edit it, or type Exec 1.1 Enter",
-            Function::Style => "Style: tap a pool item to draw its picture",
-            Function::DeleteStyle => "Delete Style: tap a pool item to remove its picture",
+            Function::Style => "Style: tap a pool item or a screen to draw its picture",
+            Function::DeleteStyle => "Delete Style: tap a pool item or a screen to remove its picture",
             Function::On => "On: tap an effect or an executor",
             Function::Off => "Off: tap an effect or an executor",
             Function::Lock => "Lock: tap a pool item, window, screen or executor, or type what to lock (press again for Unlock)",
@@ -66,7 +69,7 @@ impl Function {
 
 const EDITING: [&str; 5] = ["Delete", "Move", "Copy", "On", "Off"];
 const OBJECTS: [&str; 5] = ["Group", "Fixture", "Attribute", "Preset", "Effect"];
-const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit"], &["Highlight", "Park", "Lock"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
+const COLUMNS: [&[&str]; 4] = [&["Store", "Back!", "Edit", "Update"], &["Highlight", "Park", "Lock"], &["Exec", "Cue", "Assign", "Label", "Style"], &["Blind", "BlackOut", "Page"]];
 const ROWS: usize = 5;
 const MASTER_WIDTH: f32 = 64.0;
 
@@ -110,14 +113,42 @@ impl Console {
             self.message = Err("Everything is locked: only Unlock Global works".into());
             return;
         }
+        if let Some(text) = self.clear_command(&input) {
+            self.message = Ok(text);
+            self.record(&typed);
+            return;
+        }
         let show = &self.show;
         let fixtures: Vec<u32> = show.fixtures.iter().filter(|f| f.typed.as_ref().is_none_or(|t| t.parent.is_none())).map(|f| f.id).collect();
-        let parsed = command::parse_full(&input, &|group| show.group_members(group), &fixtures, &show.selection);
+        // + before a selection adds it to the one there is, - takes it out; without either it replaces it.
+        let lead = input.trim_start();
+        let sign: i8 = match lead.chars().next() {
+            Some('+') if lead.len() > 1 => 1,
+            Some('-') if lead.len() > 1 => -1,
+            _ => 0,
+        };
+        let body = if sign == 0 { input.as_str() } else { &lead[1..] };
+        let parsed = command::parse_full(body, &|group| show.group_members(group), &fixtures, &show.selection);
         self.message = match parsed {
             Ok(parsed) => {
                 let mut parts = Vec::new();
                 if let Some(ids) = &parsed.selection {
-                    parts.push(format!("{} selected", self.show.select(ids)));
+                    // A new selection replaces the one there is (its values stay in the programmer);
+                    // + before it adds, - takes out.
+                    let mut picked = self.show.selection.clone();
+                    match sign {
+                        1 => {
+                            for id in ids {
+                                if !picked.contains(id) {
+                                    picked.push(*id);
+                                }
+                            }
+                        }
+                        -1 => picked.retain(|id| !ids.contains(id)),
+                        _ => picked = ids.clone(),
+                    }
+                    let count = self.show.select(&picked);
+                    parts.push(format!("{count} selected"));
                 }
                 if let Some(action) = parsed.action {
                     self.disarm();
@@ -142,7 +173,7 @@ impl Console {
                             return;
                         };
                         let preset = self.show.pool(attribute).presets.get(&number);
-                        if preset.is_some_and(|p| !p.universal() && !self.show.selection.iter().any(|id| p.fixtures.contains(id))) {
+                        if preset.is_some_and(|p| !p.universal() && p.types.is_empty() && !self.show.selection.iter().any(|id| p.fixtures.contains(id))) {
                             self.line = input;
                             self.message = Err(format!("Preset {kind}.{number} does not belong to the selection"));
                             return;
@@ -238,6 +269,33 @@ impl Console {
         self.focus_line = true;
     }
 
+    /// Clear, Clear Selection, Clear Programmer and ClearAll typed on the command line.
+    /// ClearAll is the same as pressing Clear three times.
+    fn clear_command(&mut self, input: &str) -> Option<String> {
+        let words: Vec<String> = input.split_whitespace().map(str::to_ascii_lowercase).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["clear"] | ["clear", "selection" | "sel"] => {
+                self.show.selection.clear();
+                Some("Selection cleared".into())
+            }
+            ["clear", "programmer" | "prog"] => {
+                self.show.clear_programmer();
+                self.effect_edit = self.effect_edit.filter(|id| *id != crate::show::DRAFT);
+                Some("Programmer cleared".into())
+            }
+            ["clearall"] | ["clear", "all"] => {
+                self.show.selection.clear();
+                self.show.clear_programmer();
+                self.effect_edit = self.effect_edit.filter(|id| *id != crate::show::DRAFT);
+                self.close_windows();
+                self.clear_taps.clear();
+                Some("Selection, programmer and windows cleared".into())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn close_windows(&mut self) {
         self.programmer_open = false;
         self.open_effects(false);
@@ -250,7 +308,6 @@ impl Console {
         self.picker = None;
         self.save_menu = false;
         self.attribute_picker = false;
-        self.stage_setup = false;
         self.stage_edit = false;
         self.setup_open = false;
     }
@@ -258,10 +315,20 @@ impl Console {
     fn disarm(&mut self) {
         self.function = None;
         self.function_source = None;
+        self.range_source = None;
+        self.delete_direct = false;
     }
 
     fn arm(&mut self, function: Function) {
         let word = if function == Function::DeleteStyle { "Style" } else { function.name() };
+        if function == Function::Delete && self.function == Some(Function::Delete) && !self.delete_direct {
+            // Delete twice: what is tapped next goes without a question.
+            self.delete_direct = true;
+            self.message = Ok("Delete Delete: tap (or swipe) what to delete, it goes without asking".into());
+            return;
+        }
+        self.delete_direct = false;
+        self.range_source = None;
         if self.function == Some(function) {
             self.disarm();
             if self.line.trim_end().ends_with(word) {
@@ -279,6 +346,15 @@ impl Console {
             }
             self.armed_line = true;
             self.message = Ok(function.hint().into());
+        }
+    }
+
+    /// A console key pressed from elsewhere (a keyboard shortcut).
+    pub(super) fn console_key(&mut self, key: &str) {
+        if function_key(key) {
+            self.function_key(key);
+        } else {
+            self.press(key);
         }
     }
 
@@ -313,6 +389,7 @@ impl Console {
                     command::append(&mut self.line, key);
                 }
             }
+            "Update" => self.update_key(),
             "Exec" | "Cue" => command::append(&mut self.line, key),
             "Highlight" => {
                 self.show.highlight = !self.show.highlight;
@@ -352,6 +429,41 @@ impl Console {
         self.focus_line = true;
     }
 
+    /// Something is changed but not stored back: an edit, an effect or the active Stage View.
+    pub(super) fn update_pending(&self) -> bool {
+        let stage = self.show.active_stage();
+        self.editing.is_some() || self.effect_dirty() || stage.is_some_and(|n| self.show.stage_changed(n))
+    }
+
+    fn update_key(&mut self) {
+        if self.editing.is_some() {
+            self.finish_edit(true);
+            return;
+        }
+        let mut done = Vec::new();
+        if self.effect_dirty() {
+            match self.effect_edit {
+                Some(crate::show::DRAFT) => {
+                    let slot = self.effect_slot.unwrap_or_else(|| (1..).find(|n| self.show.effect(*n).is_none()).unwrap());
+                    self.store_effect_into(slot);
+                }
+                Some(id) => self.effect_original = self.show.effect(id).cloned(),
+                None => {}
+            }
+            done.push("the effect".to_string());
+        }
+        if let Some(number) = self.show.active_stage().filter(|n| self.show.stage_changed(*n)) {
+            self.checkpoint();
+            self.show.update_stage();
+            done.push(self.show.stages[&number].name.clone());
+        }
+        if done.is_empty() {
+            self.arm(Function::Update);
+        } else {
+            self.message = Ok(format!("Updated {}", done.join(" and ")));
+        }
+    }
+
     fn key_label(&self, key: &'static str) -> &'static str {
         match key {
             "Lock" => self.function.filter(|f| matches!(f, Function::Unlock | Function::LockPass)).map_or("Lock", Function::name),
@@ -380,13 +492,17 @@ impl Console {
 
         let key_button = |this: &Self, ui: &mut Ui, key: &'static str, width: f32| -> bool {
             let (fill, ink) = if key == "Store" {
-                (if this.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT)
+                (if this.key_lit(key) { RED.gamma_multiply(1.3) } else { RED }, TEXT())
+            } else if key == "Update" && this.update_pending() {
+                let time = ui.input(|i| i.time);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                if time.fract() < 0.5 { (RED, TEXT()) } else { (PANEL3(), TEXT()) }
             } else if key == "BlackOut" && this.blackout {
-                (ERROR, BG)
+                (ERROR, BG())
             } else if this.key_lit(key) {
-                (ACCENT, BG)
+                (ACCENT, BG())
             } else {
-                (PANEL3, TEXT)
+                (PANEL3(), TEXT())
             };
             let response = ui.add_sized([width, KEY_HEIGHT], egui::Button::new(RichText::new(this.key_label(key)).size(14.0).color(ink)).fill(fill));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, key));
@@ -481,14 +597,14 @@ impl Console {
             self.master = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0);
         }
         let painter = ui.painter();
-        painter.rect(rect, 6.0, PANEL2, Stroke::new(1.0, if self.blackout { ERROR } else { Color32::from_gray(60) }), StrokeKind::Inside);
-        painter.text(rect.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, "MASTER", FontId::monospace(10.0), DIM);
+        painter.rect(rect, crate::theme::round(6.0), PANEL2(), Stroke::new(1.0, if self.blackout { ERROR } else { Color32::from_gray(60) }), StrokeKind::Inside);
+        painter.text(rect.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, "MASTER", FontId::monospace(10.0), DIM());
         let slot = Rect::from_center_size(track.center(), vec2(8.0, track.height()));
-        painter.rect_filled(slot, 4.0, Color32::from_gray(20));
+        painter.rect_filled(slot, crate::theme::round(4.0), Color32::from_gray(20));
         let top = track.bottom() - self.master * track.height();
-        painter.rect_filled(Rect::from_min_max(pos2(slot.left(), top), slot.max), 4.0, ACCENT.gamma_multiply(0.8));
-        painter.rect(Rect::from_center_size(pos2(track.center().x, top), vec2(rect.width() - 12.0, 20.0)), 4.0, PANEL3, Stroke::new(1.0, DIM), StrokeKind::Inside);
-        painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.0}%", self.master * 100.0), FontId::monospace(12.0), TEXT);
+        painter.rect_filled(Rect::from_min_max(pos2(slot.left(), top), slot.max), crate::theme::round(4.0), ACCENT.gamma_multiply(0.8));
+        painter.rect(Rect::from_center_size(pos2(track.center().x, top), vec2(rect.width() - 12.0, 20.0)), crate::theme::round(4.0), PANEL3(), Stroke::new(1.0, DIM()), StrokeKind::Inside);
+        painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.0}%", self.master * 100.0), FontId::monospace(12.0), TEXT());
     }
 
     pub(super) fn command_drawer(&mut self, ctx: &egui::Context) {
@@ -497,7 +613,7 @@ impl Console {
         }
         let anchor = self.command_button;
         let frame = egui::Frame::new()
-            .fill(PANEL)
+            .fill(PANEL())
             .stroke(Stroke::new(1.0, ACCENT))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
@@ -512,6 +628,6 @@ impl Console {
             });
         Self::fit_drawer(ctx, &shown.response, pivot);
         let tab = egui::Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("command-tab"))).rect_filled(tab, 0.0, ACCENT);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("command-tab"))).rect_filled(tab, crate::theme::round(0.0), ACCENT);
     }
 }

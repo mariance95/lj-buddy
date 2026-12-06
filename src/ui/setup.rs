@@ -8,28 +8,42 @@ use super::executors::CueParam;
 use crate::output::{self, Adapter, Protocol, Route, UsbDevice};
 use crate::screens::Grid;
 use crate::show::{Attribute, Kind, Patch, Show};
-use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT};
+use crate::theme::{ACCENT, BG, DIM, ERROR, LINE, PANEL, PANEL2, PANEL3, TEXT, INK};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum SetupTab {
+    Home,
     General,
     Fixtures,
     Output,
     Backups,
     Webserver,
+    RemoteInputs,
+    AutoCreate,
+    DateTime,
+    SoftwareUpdate,
+    Shortcuts,
+    Themes,
 }
 
 impl SetupTab {
-    const ALL: [SetupTab; 5] = [SetupTab::General, SetupTab::Fixtures, SetupTab::Output, SetupTab::Backups, SetupTab::Webserver];
-
-    fn name(self) -> &'static str {
-        match self {
-            SetupTab::General => "General",
-            SetupTab::Fixtures => "Fixtures",
-            SetupTab::Output => "Output",
-            SetupTab::Backups => "Backups",
-            SetupTab::Webserver => "Webserver",
-        }
+    /// Where the page is, as its bar shows it.
+    pub(super) fn path(self) -> String {
+        let (part, name) = match self {
+            SetupTab::Home => ("", "Setup"),
+            SetupTab::General => ("Show", "Show Settings"),
+            SetupTab::Fixtures => ("Show", "Patch & Fixture Schedule"),
+            SetupTab::Output => ("Show", "Output Configuration"),
+            SetupTab::RemoteInputs => ("Show", "Remote Inputs Setup"),
+            SetupTab::AutoCreate => ("Show", "Auto Create"),
+            SetupTab::Backups => ("Console", "Backups"),
+            SetupTab::Webserver => ("Console", "Webserver"),
+            SetupTab::DateTime => ("Console", "Date & Time"),
+            SetupTab::SoftwareUpdate => ("Console", "Software Update"),
+            SetupTab::Shortcuts => ("Console", "Edit Keyboard Shortcuts"),
+            SetupTab::Themes => ("Console", "Themes"),
+        };
+        if part.is_empty() { name.to_string() } else { format!("Setup/{part}/{name}") }
     }
 }
 
@@ -41,6 +55,17 @@ pub(super) enum Field {
     UnlockPassword,
     MasterPassword,
     ActionName(u16),
+    /// A number of Auto Create, by its place in NUMBER_NAMES.
+    AutoNumber(u8),
+    /// A field of Date & Time, by its place in ClockSettings::NAMES.
+    Clock(u8),
+    /// A typed cell of Remote Inputs Setup: the line and the column.
+    Remote(u16, u8),
+    FilterName(u16),
+    WorldName(u16),
+    TrickName(u16),
+    /// The name of a Timer, Agenda, DMX Profile, Image, Gel or Timecode show.
+    ItemName(crate::screens::PoolKind, u16),
     BankName(usize),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     WebPort,
@@ -64,11 +89,18 @@ pub(super) enum Field {
     CueName(u32, usize),
     CueValue(u32, usize, CueParam),
     ViewName(u16),
+    StageName(u16),
+    IconName(u16),
+    ShapeValue(u8),
+    MasterName(u8),
     PageName(u16),
     PoolGroupName(u32),
     ShapeText(u16, usize),
+    /// The colour of the picked shapes of the 2D view, by its number in the palette.
+    ShapeColour,
     ChannelValue(crate::effects::Channel),
     WheelValue(super::wheels::WheelTarget),
+    DisplayName(u32),
     BackupMinutes,
     BackLevels,
     BackupLimit,
@@ -199,7 +231,7 @@ pub(super) const ENTRY_FILL: egui::Color32 = egui::Color32::from_rgb(22, 74, 40)
 pub(super) const ENTRY_LINE: egui::Color32 = egui::Color32::from_rgb(64, 204, 112);
 
 pub(super) fn value_button(ui: &mut Ui, text: impl Into<String>, label: String, size: Vec2) -> Response {
-    let button = egui::Button::new(RichText::new(text.into()).monospace().size(15.0).color(crate::theme::TEXT)).fill(ENTRY_FILL).stroke(egui::Stroke::new(1.0, ENTRY_LINE));
+    let button = egui::Button::new(RichText::new(text.into()).monospace().size(15.0).color(crate::theme::TEXT())).fill(ENTRY_FILL).stroke(egui::Stroke::new(1.0, ENTRY_LINE));
     let response = ui.add(button.min_size(size).sense(Sense::click_and_drag()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     response
@@ -212,7 +244,7 @@ pub(super) fn choice_button(ui: &mut Ui, text: impl Into<String>, label: String,
 }
 
 pub(super) fn accent_button(ui: &mut Ui, text: &str, size: Vec2) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).size(15.0).strong().color(BG)).fill(ACCENT).min_size(size))
+    ui.add(egui::Button::new(RichText::new(text).size(15.0).strong().color(INK)).fill(ACCENT).min_size(size))
 }
 
 fn entry_text(entry: &Option<Entry>) -> String {
@@ -239,34 +271,18 @@ const NUMBER_ROWS: [[&str; 3]; 4] = [["7", "8", "9"], ["4", "5", "6"], ["1", "2"
 
 impl Console {
     pub(super) fn setup(&mut self, ui: &mut Ui) {
-        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(6).inner_margin(egui::Margin::same(16));
+        let frame = egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, LINE())).corner_radius(crate::theme::round_u8(6)).inner_margin(egui::Margin::same(16));
         frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(170.0);
-                    ui.label(RichText::new("SETUP").monospace().color(DIM));
-                    for tab in SetupTab::ALL {
-                        let text = RichText::new(tab.name()).size(16.0);
-                        if ui.add(egui::Button::selectable(self.setup_tab == tab, text).min_size(vec2(170.0, 60.0))).clicked() {
-                            self.setup_tab = tab;
-                            self.confirm = None;
-                        }
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| match self.setup_tab {
-                    SetupTab::General => self.setup_general(ui),
-                    SetupTab::Fixtures => self.setup_fixtures(ui),
-                    SetupTab::Output => self.setup_output(ui),
-                    SetupTab::Backups => self.setup_backups(ui),
-                    SetupTab::Webserver => self.setup_webserver(ui),
-                });
-            });
+            if self.setup_tab == SetupTab::Home {
+                self.setup_home(ui);
+            } else {
+                self.setup_page(ui);
+            }
         });
     }
 
-    fn setup_general(&mut self, ui: &mut Ui) {
+    pub(super) fn setup_general(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("General").size(20.0).strong());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -281,7 +297,7 @@ impl Console {
                 self.entry = Some(Entry::numbers(Field::BackLevels, "How many changes Back! can undo (1 to 100)", back.to_string()));
             }
         });
-        ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM));
+        ui.label(RichText::new("Back! undoes Store, Copy, Move, Delete, Label, Style, Assign and Edit, one step at a time.").color(DIM()));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Show Lock password").size(15.0));
@@ -290,7 +306,7 @@ impl Console {
                 self.entry = Some(Entry::password(Field::MasterPassword, "New show password (unlocks any lock)"));
             }
         });
-        ui.label(RichText::new("LockPass uses it when no password is typed, and it opens every lock if a password is forgotten.").color(DIM));
+        ui.label(RichText::new("LockPass uses it when no password is typed, and it opens every lock if a password is forgotten.").color(DIM()));
     }
 
     pub(super) fn screen_options_dialog(&mut self, ctx: &egui::Context) {
@@ -298,14 +314,9 @@ impl Console {
         let current = self.screens.get(index).and_then(|s| s.grid).unwrap_or(self.device_grid());
         let mut chosen = None;
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique("screen-options")).show(ctx, |ui| {
-            ui.set_width(700.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Screen {}.{} options", self.page, index + 1)).size(18.0).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = super::close_x(ui));
-            });
-            ui.separator();
-            ui.label(RichText::new("GRID · rows x columns. Windows keep their place and scale to the new grid.").monospace().color(DIM));
+        let title = format!("Screen {}.{} Options", self.page, index + 1);
+        let modal = super::options_modal(ctx, "screen-options", &title, 700.0, |ui| close = super::close_x(ui), |ui| {
+            ui.label(RichText::new("GRID · rows x columns. Windows keep their place and scale to the new grid.").monospace().color(DIM()));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for grid in self.device.grid_options() {
@@ -336,21 +347,21 @@ impl Console {
         let (rect, response) = ui.allocate_exact_size(vec2(210.0, 170.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, grid.label()));
         let painter = ui.painter();
-        let border = if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, if response.hovered() { DIM } else { LINE }) };
-        painter.rect(rect, 8.0, if selected { PANEL3 } else { PANEL2 }, border, StrokeKind::Inside);
+        let border = Stroke::new(if selected || response.hovered() { 3.0 } else { 1.5 }, ACCENT);
+        painter.rect(rect, crate::theme::round(8.0), if selected { PANEL3() } else { BG() }, border, StrokeKind::Inside);
         let preview = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(182.0, 102.0));
-        painter.rect_filled(preview, 3.0, BG);
+        painter.rect_filled(preview, crate::theme::round(3.0), BG());
         let cell = vec2(preview.width() / grid.columns as f32, preview.height() / grid.rows as f32);
         for y in 0..grid.rows {
             for x in 0..grid.columns {
                 let r = Rect::from_min_size(preview.min + vec2(x as f32 * cell.x, y as f32 * cell.y), cell).shrink(1.0);
-                painter.rect_filled(r, 1.0, if selected { ACCENT.gamma_multiply(0.35) } else { Color32::from_gray(44) });
+                painter.rect_filled(r, crate::theme::round(1.0), if selected { ACCENT.gamma_multiply(0.35) } else { Color32::from_gray(44) });
             }
         }
-        let ink = if selected { ACCENT } else { TEXT };
+        let ink = if selected { ACCENT } else { TEXT() };
         painter.text(rect.left_bottom() + vec2(14.0, -14.0), Align2::LEFT_BOTTOM, grid.label(), FontId::monospace(22.0), ink);
         let cells = format!("{} cells", grid.rows as u16 * grid.columns as u16);
-        painter.text(rect.right_bottom() + vec2(-14.0, -16.0), Align2::RIGHT_BOTTOM, cells, FontId::monospace(11.0), DIM);
+        painter.text(rect.right_bottom() + vec2(-14.0, -16.0), Align2::RIGHT_BOTTOM, cells, FontId::monospace(11.0), DIM());
         response.clicked() && !selected
     }
 
@@ -380,7 +391,7 @@ impl Console {
 
     fn delete_button(&mut self, ui: &mut Ui, target: Confirm, text: &str, label: String, size: Vec2) -> bool {
         let armed = self.confirm == Some(target);
-        let (shown, fill, ink) = if armed { ("Confirm", ERROR.gamma_multiply(0.7), TEXT) } else { (text, PANEL2, ERROR) };
+        let (shown, fill, ink) = if armed { ("Confirm", ERROR.gamma_multiply(0.7), TEXT()) } else { (text, PANEL2(), ERROR) };
         let response = ui.add(egui::Button::new(RichText::new(shown).size(15.0).color(ink)).fill(fill).min_size(size));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
         if response.clicked() {
@@ -393,14 +404,14 @@ impl Console {
         false
     }
 
-    fn setup_fixtures(&mut self, ui: &mut Ui) {
+    pub(super) fn setup_fixtures(&mut self, ui: &mut Ui) {
         if self.setup_group.is_none_or(|id| !self.show.groups.iter().any(|g| g.id == id)) {
             self.setup_group = self.show.groups.first().map(|g| g.id);
         }
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(240.0);
-                ui.label(RichText::new("LAYERS").monospace().color(DIM));
+                ui.label(RichText::new("LAYERS").monospace().color(DIM()));
                 let groups = self.show.groups.clone();
                 egui::ScrollArea::vertical().id_salt("groups").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
                     for group in &groups {
@@ -419,7 +430,7 @@ impl Console {
                     self.entry = Some(Entry::letters(Field::NewGroup, "New layer name (- or = make separators)", name));
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("FIXTURE TYPES · {} in show", self.show.types.len())).monospace().color(DIM));
+                ui.label(RichText::new(format!("FIXTURE TYPES · {} in show", self.show.types.len())).monospace().color(DIM()));
                 if big_button(ui, "Import fixture file", vec2(228.0, 48.0)).clicked() {
                     self.import_fixture_files();
                 }
@@ -431,7 +442,7 @@ impl Console {
             ui.vertical(|ui| match self.setup_group {
                 Some(group) => self.group_detail(ui, group),
                 None => {
-                    ui.label(RichText::new("Create a layer to add fixtures").color(DIM).size(15.0));
+                    ui.label(RichText::new("Create a layer to add fixtures").color(DIM()).size(15.0));
                 }
             });
         });
@@ -456,7 +467,7 @@ impl Console {
                 }
             });
         });
-        ui.label(RichText::new("Tap an ID, name or address to change it. Addresses are universe.address, like 2.001").color(DIM));
+        ui.label(RichText::new("Tap an ID, name or address to change it. Addresses are universe.address, like 2.001").color(DIM()));
         ui.add_space(6.0);
 
         let fixtures: Vec<(u32, String, String, u16, Option<Patch>)> = self
@@ -466,13 +477,13 @@ impl Console {
             .map(|f| (f.id, f.name.clone(), f.type_label(), f.footprint(), f.patch))
             .collect();
         if fixtures.is_empty() {
-            ui.label(RichText::new("No fixtures in this group yet").color(DIM).size(15.0));
+            ui.label(RichText::new("No fixtures in this group yet").color(DIM()).size(15.0));
             return;
         }
         egui::ScrollArea::vertical().id_salt(("patch", group)).show(ui, |ui| {
             egui::Grid::new(("patch-grid", group)).striped(true).spacing(vec2(10.0, 6.0)).min_row_height(44.0).show(ui, |ui| {
                 for title in ["ID", "NAME", "TYPE", "ADDRESS", "CHANNELS", ""] {
-                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
+                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM()));
                 }
                 ui.end_row();
                 for (id, name, type_label, footprint, patch) in fixtures {
@@ -482,7 +493,7 @@ impl Console {
                     if choice_button(ui, &name, format!("Fixture {id} name"), vec2(180.0, 44.0)).clicked() {
                         self.entry = Some(Entry::letters(Field::FixtureName(id), format!("Name for fixture {id}"), name.clone()));
                     }
-                    ui.label(RichText::new(type_label).color(DIM));
+                    ui.label(RichText::new(type_label).color(DIM()));
                     let shown = patch.map(|p| p.label()).unwrap_or_else(|| "Unpatched".into());
                     if choice_button(ui, shown, format!("Fixture {id} address"), vec2(120.0, 44.0)).clicked() {
                         let text = patch.map(|p| format!("{}.{}", p.universe, p.address)).unwrap_or_default();
@@ -492,7 +503,7 @@ impl Console {
                         Some(p) => format!("{footprint} ch · {}–{}", p.address, p.last(footprint)),
                         None => format!("{footprint} ch"),
                     };
-                    ui.label(RichText::new(channels).monospace().color(DIM));
+                    ui.label(RichText::new(channels).monospace().color(DIM()));
                     if self.delete_button(ui, Confirm::Fixture(id), "Remove", format!("Fixture {id} remove"), vec2(100.0, 44.0)) {
                         self.show.remove_fixture(id);
                         self.message = Ok(format!("Fixture {id} removed"));
@@ -514,7 +525,7 @@ impl Console {
             ui.set_width(560.0);
             ui.label(RichText::new(format!("Add fixtures to {group_name}")).size(18.0).strong());
             ui.add_space(6.0);
-            ui.label(RichText::new("TYPE").monospace().color(DIM));
+            ui.label(RichText::new("TYPE").monospace().color(DIM()));
             ui.horizontal(|ui| {
                 for kind in Kind::ALL {
                     let text = RichText::new(format!("{} · {} ch", kind.label(), kind.footprint())).size(15.0);
@@ -529,7 +540,7 @@ impl Console {
                 }
             });
             if !show.types.is_empty() {
-                ui.label(RichText::new("IMPORTED").monospace().color(DIM));
+                ui.label(RichText::new("IMPORTED").monospace().color(DIM()));
                 egui::ScrollArea::vertical().id_salt("imported-types").max_height(200.0).show(ui, |ui| {
                     for fixture_type in &show.types {
                         for mode in &fixture_type.modes {
@@ -585,7 +596,7 @@ impl Console {
             let last = adding.first_id + adding.count.saturating_sub(1);
             let ids = if adding.count > 1 { format!("IDs {}–{last}", adding.first_id) } else { format!("ID {}", adding.first_id) };
             let channels = adding.footprint(show) as u32 * adding.count;
-            ui.label(RichText::new(format!("{ids} · {channels} channels in total")).monospace().color(DIM));
+            ui.label(RichText::new(format!("{ids} · {channels} channels in total")).monospace().color(DIM()));
             if let Some(error) = &adding.error {
                 ui.label(RichText::new(error).color(ERROR));
             }
@@ -626,13 +637,13 @@ impl Console {
         self.adapters.iter().find(|a| !a.ip.is_loopback()).or(self.adapters.first()).cloned()
     }
 
-    fn setup_output(&mut self, ui: &mut Ui) {
+    pub(super) fn setup_output(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Output").size(20.0).strong());
-        ui.label(RichText::new("Each universe goes out through a network adapter (Art-Net or sACN) or straight through a USB-DMX interface. There is no limit of universes or interfaces.").color(DIM));
+        ui.label(RichText::new("Each universe goes out through a network adapter (Art-Net or sACN) or straight through a USB-DMX interface. There is no limit of universes or interfaces.").color(DIM()));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let found = format!("{} network adapters · {} USB interfaces found", self.adapters.len(), self.usb_devices.len());
-            ui.label(RichText::new(found).color(DIM));
+            ui.label(RichText::new(found).color(DIM()));
             if big_button(ui, "Refresh interfaces", vec2(180.0, 44.0)).clicked() {
                 self.refresh_interfaces();
             }
@@ -655,7 +666,7 @@ impl Console {
         egui::ScrollArea::vertical().id_salt("routes").max_height((ui.available_height() - 70.0).max(100.0)).show(ui, |ui| {
             egui::Grid::new("routes-grid").striped(true).spacing(vec2(10.0, 6.0)).min_row_height(48.0).show(ui, |ui| {
                 for title in ["UNIVERSE", "PROTOCOL", "INTERFACE", "DESTINATION", ""] {
-                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
+                    ui.label(RichText::new(title).monospace().size(11.0).color(DIM()));
                 }
                 ui.end_row();
                 for (index, route) in routes.iter().enumerate() {
@@ -679,13 +690,13 @@ impl Console {
                     }
                     let (text, ink) = if route.protocol == Protocol::UsbDmx {
                         match &route.usb {
-                            Some(device) if self.usb_devices.iter().any(|d| d.same_device(device)) => (format!("{}  {}", device.name, device.port), TEXT),
+                            Some(device) if self.usb_devices.iter().any(|d| d.same_device(device)) => (format!("{}  {}", device.name, device.port), TEXT()),
                             Some(device) => (format!("{}  {} (not connected)", device.name, device.port), ERROR),
                             None => ("Choose USB interface".into(), ACCENT),
                         }
                     } else {
                         match &route.adapter {
-                            Some(adapter) if self.adapters.contains(adapter) => (format!("{}  {}", adapter.name, adapter.ip), TEXT),
+                            Some(adapter) if self.adapters.contains(adapter) => (format!("{}  {}", adapter.name, adapter.ip), TEXT()),
                             Some(adapter) => (format!("{}  {} (not found)", adapter.name, adapter.ip), ERROR),
                             None => ("Choose adapter".into(), ACCENT),
                         }
@@ -701,7 +712,7 @@ impl Console {
                         }
                     }
                     if route.protocol == Protocol::UsbDmx {
-                        ui.add_sized(vec2(240.0, 48.0), egui::Label::new(RichText::new(route.destination_label()).color(DIM)));
+                        ui.add_sized(vec2(240.0, 48.0), egui::Label::new(RichText::new(route.destination_label()).color(DIM())));
                     } else if choice_button(ui, route.destination_label(), format!("Universe {} destination", route.universe), vec2(240.0, 48.0)).clicked() {
                         let text = route.destination.map(|ip| ip.to_string()).unwrap_or_default();
                         self.entry = Some(Entry::numbers(Field::Destination(index), "Destination IP (empty = broadcast / multicast)", text));
@@ -800,7 +811,7 @@ impl Console {
                 if !used_by.is_empty() {
                     text.push_str(&format!("   (universe {})", used_by.join(", ")));
                 }
-                let ink = if device.dmx { TEXT } else { DIM };
+                let ink = if device.dmx { TEXT() } else { DIM() };
                 let response = ui.add(egui::Button::new(RichText::new(text).size(15.0).color(ink)).min_size(vec2(460.0, 52.0)));
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, device.port.clone()));
                 if response.clicked() {
@@ -864,11 +875,11 @@ impl Console {
             ui.label(RichText::new(&entry.title).size(17.0).strong());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, ACCENT)).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                egui::Frame::new().fill(BG()).stroke(Stroke::new(1.0, ACCENT)).corner_radius(crate::theme::round_u8(4)).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(if entry.letters { 560.0 } else { 360.0 });
                     let mut edit = egui::TextEdit::singleline(&mut entry.text).id_salt("entry-text").font(FontId::monospace(24.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY).password(entry.secret);
                     if let Some(generic) = &entry.generic {
-                        edit = edit.hint_text(RichText::new(generic).monospace().size(24.0).color(DIM));
+                        edit = edit.hint_text(RichText::new(generic).monospace().size(24.0).color(DIM()));
                     }
                     let field = ui.add(edit);
                     field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Entry text"));
@@ -888,7 +899,7 @@ impl Console {
                         ok = true;
                     }
                 });
-                let close = ui.add(egui::Button::new(RichText::new("X").size(20.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(56.0, 56.0)));
+                let close = ui.add(egui::Button::new(RichText::new("X").size(20.0).strong().color(crate::theme::TEXT())).fill(crate::theme::RED).min_size(vec2(56.0, 56.0)));
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                 if close.clicked() {
                     ok = true;
@@ -961,8 +972,28 @@ impl Console {
                             }
                         }
                     });
+                    if entry.field == Field::ShapeColour {
+                        // The colours beside the keypad: tapping one picks it.
+                        egui::Grid::new("entry-colours").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+                            for (index, colour) in super::history::PALETTE.iter().enumerate() {
+                                let (rect, response) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::click());
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Colour {}", index + 1)));
+                                let chosen = entry.text.trim() == (index + 1).to_string();
+                                let fill = Color32::from_rgb(colour[0], colour[1], colour[2]);
+                                ui.painter().rect(rect, crate::theme::round(4.0), fill, Stroke::new(if chosen { 3.0 } else { 1.0 }, if chosen { ACCENT } else { Color32::WHITE }), StrokeKind::Inside);
+                                ui.painter().text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, (index + 1).to_string(), FontId::monospace(11.0), Color32::BLACK);
+                                if response.clicked() {
+                                    entry.text = (index + 1).to_string();
+                                    ok = true;
+                                }
+                                if index % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    }
                     if next_fit.is_some() {
-                        let response = ui.add(egui::Button::new(RichText::new("Next Fit").size(16.0).strong().color(BG)).fill(ACCENT).min_size(vec2(130.0, 56.0)));
+                        let response = ui.add(egui::Button::new(RichText::new("Next Fit").size(16.0).strong().color(INK)).fill(ACCENT).min_size(vec2(130.0, 56.0)));
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Next Fit"));
                         if response.clicked() {
                             fit = true;
@@ -970,7 +1001,7 @@ impl Console {
                     }
                     if entry.functions {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("FUNCTION SETS").monospace().size(11.0).color(DIM));
+                            ui.label(RichText::new("FUNCTION SETS").monospace().size(11.0).color(DIM()));
                             for name in ["Off", "Deactivate", "Remove", "Release"] {
                                 let response = ui.add(egui::Button::new(RichText::new(name).size(15.0)).min_size(vec2(130.0, 52.0)));
                                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Function {name}")));
@@ -1010,6 +1041,12 @@ impl Console {
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !modal.response.rect.contains(p)));
         if let (Some(name), Some(Field::ChannelValue(channel))) = (function, self.entry.as_ref().map(|e| e.field)) {
             self.checkpoint();
+            if self.show.selection.is_empty() && self.draft().is_none() {
+                self.show.universal.clear(channel);
+                self.message = Ok(format!("{name}: {} left the programmer", channel.name()));
+                self.entry = None;
+                return;
+            }
             let mark = match name {
                 "Off" => Some(crate::show::Mark::Untouched),
                 "Deactivate" => Some(crate::show::Mark::Deactivated),
@@ -1143,9 +1180,17 @@ impl Console {
                 if !(0.0..=100.0).contains(&value) {
                     return Err("Type a value from 0 to 100".into());
                 }
-                self.show.set_channel(channel, value / 100.0);
+                self.set_control(channel, value / 100.0);
             }
             Field::WheelValue(target) => self.set_wheel_number(target, &text)?,
+            Field::ShapeColour => {
+                let count = super::history::PALETTE.len();
+                let number: usize = text.trim().parse().map_err(|_| format!("Type a colour from 1 to {count}"))?;
+                if !(1..=count).contains(&number) {
+                    return Err(format!("Type a colour from 1 to {count}"));
+                }
+                self.flat_colour(number - 1);
+            }
             Field::ShapeText(view, index) => {
                 let text = non_empty(&text)?.to_string();
                 if let Some(shape) = self.show.views.get_mut(&view).and_then(|v| v.shapes.get_mut(index)) {
@@ -1177,6 +1222,48 @@ impl Console {
                     action.name = name;
                 }
             }
+            Field::Clock(index) => self.settings.clock.set(index, &text)?,
+            Field::Remote(index, column) => {
+                self.checkpoint();
+                self.set_remote(index, column, &text)?;
+            }
+            Field::AutoNumber(index) => {
+                let value: u32 = parse_number(&text)?;
+                let (low, high) = super::autocreate::NUMBER_RANGES[index as usize];
+                self.auto.numbers[index as usize] = value.clamp(low, high);
+            }
+            Field::FilterName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(filter) = self.show.filters.get_mut(&number) {
+                    filter.name = name;
+                }
+            }
+            Field::WorldName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(world) = self.show.worlds.get_mut(&number) {
+                    world.name = name;
+                }
+            }
+            Field::ItemName(kind, number) => {
+                use crate::screens::PoolKind;
+                let name = non_empty(&text)?.to_string();
+                let show = &mut self.show;
+                match kind {
+                    PoolKind::Timers => show.timers.get_mut(&number).map(|i| i.name = name),
+                    PoolKind::Agenda => show.agenda.get_mut(&number).map(|i| i.name = name),
+                    PoolKind::Profiles => show.profiles.get_mut(&number).map(|i| i.name = name),
+                    PoolKind::Images => show.images.get_mut(&number).map(|i| i.name = name),
+                    PoolKind::Gels => show.gels.get_mut(&number).map(|i| i.name = name),
+                    PoolKind::Timecode => show.timecodes.get_mut(&number).map(|i| i.name = name),
+                    _ => None,
+                };
+            }
+            Field::TrickName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(trick) = self.show.tricks.get_mut(&number) {
+                    trick.name = name;
+                }
+            }
             Field::PanelColumns(index) => {
                 let columns: u16 = parse_number(&text)?;
                 if !(1..=64).contains(&columns) {
@@ -1198,6 +1285,10 @@ impl Console {
             Field::MasterPassword => {
                 let password = non_empty(&text)?.to_string();
                 self.show.master_password = password;
+            }
+            Field::DisplayName(id) => {
+                let name = non_empty(&text)?.to_string();
+                self.rename_display(id, name);
             }
             Field::ScreenName(index) => {
                 let name = non_empty(&text)?.to_string();
@@ -1234,6 +1325,28 @@ impl Console {
                 let name = non_empty(&text)?.to_string();
                 if let Some(view) = self.show.views.get_mut(&number) {
                     view.name = name;
+                }
+            }
+            Field::ShapeValue(index) => {
+                let value: f32 = text.replace(',', ".").trim_end_matches('m').trim().parse().map_err(|_| "Type a number".to_string())?;
+                self.shape.set(super::shapes::ShapeParam::from_index(index), value);
+            }
+            Field::MasterName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(master) = self.show.masters.get_mut(number as usize - 1) {
+                    master.name = name;
+                }
+            }
+            Field::StageName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(stage) = self.show.stages.get_mut(&number) {
+                    stage.name = name;
+                }
+            }
+            Field::IconName(number) => {
+                let name = non_empty(&text)?.to_string();
+                if let Some(icon) = self.show.icons.get_mut(&number) {
+                    icon.name = name;
                 }
             }
         }

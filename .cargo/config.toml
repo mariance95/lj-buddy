@@ -1,2 +1,6 @@
+[build]
+# Pocos rustc a la vez: con 8 GB de RAM más procesos llenan la memoria virtual en C:.
+jobs = 2
+
 [env]
 RUST_TEST_THREADS = "1"

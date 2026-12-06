@@ -219,11 +219,14 @@ pub struct Cue {
     pub delay: f32,
     #[serde(default)]
     pub effects: Vec<u32>,
+    /// Universal values: they go to every fixture that has those attributes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<Values>,
 }
 
 impl Cue {
     pub fn new(number: u32, values: BTreeMap<u32, Values>) -> Self {
-        Self { number, name: format!("Cue {number}"), values, trigger: Trigger::Go, time: 1.0, fade: 0.0, delay: 0.0, effects: Vec::new() }
+        Self { number, name: format!("Cue {number}"), values, trigger: Trigger::Go, time: 1.0, fade: 0.0, delay: 0.0, effects: Vec::new(), common: None }
     }
 }
 
@@ -257,6 +260,8 @@ pub enum Assignment {
     Sequence(u32),
     Effect(u32),
     Preset { attribute: Attribute, number: u16, fixtures: Vec<u32> },
+    /// A master speed (1 is the first): the fader sets its BPM.
+    MSpeed(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

@@ -15,7 +15,18 @@ pub(super) fn pool_key(kind: PoolKind) -> String {
         PoolKind::Pages => "pages".into(),
         PoolKind::Sequences => "sequences".into(),
         PoolKind::Views => "views".into(),
+        PoolKind::Stages => "stages".into(),
         PoolKind::Actions => "actions".into(),
+        PoolKind::Icons => "icons".into(),
+        PoolKind::Filters => "filters".into(),
+        PoolKind::Worlds => "worlds".into(),
+        PoolKind::Tricks => "tricks".into(),
+        PoolKind::Timers => "timers".into(),
+        PoolKind::Agenda => "agenda".into(),
+        PoolKind::Profiles => "profiles".into(),
+        PoolKind::Images => "images".into(),
+        PoolKind::Gels => "gels".into(),
+        PoolKind::Timecode => "timecode".into(),
     }
 }
 
@@ -82,7 +93,9 @@ impl Console {
             PoolKind::Effects => self.show.effects.iter().map(|e| e.id).filter(|id| *id != crate::show::DRAFT).max().unwrap_or(1),
             PoolKind::Groups => self.show.pool_groups.keys().max().copied().unwrap_or(1),
             PoolKind::Views => self.show.views.keys().max().copied().unwrap_or(1) as u32,
+            PoolKind::Stages => self.show.stages.keys().max().copied().unwrap_or(1) as u32,
             PoolKind::Actions => self.show.actions.keys().max().copied().unwrap_or(1) as u32,
+            PoolKind::Icons => self.show.icons.keys().max().copied().unwrap_or(1) as u32,
             _ => 1,
         }
     }
@@ -105,7 +118,7 @@ impl Console {
                 let (page, start) = page_of(*from);
                 let end = match (thru, to) {
                     (true, Some(to)) => page_of(*to).1,
-                    (true, None) => super::SCREEN_COUNT as u32,
+                    (true, None) => self.screen_count(page).max(super::SCREEN_COUNT) as u32,
                     _ => start,
                 };
                 (start.min(end)..=start.max(end)).map(|n| format!("screen/{page}.{n}")).collect()
@@ -238,7 +251,7 @@ impl Console {
             let (rect, response) = ui.allocate_exact_size(area.size(), Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Global lock"));
             let painter = ui.painter();
-            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(215));
+            painter.rect_filled(rect, crate::theme::round(0.0), Color32::from_black_alpha(215));
             lock_icon(painter, rect.center() - vec2(0.0, 30.0), 120.0, LOCK);
             painter.text(rect.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "LOCKED", FontId::monospace(22.0), LOCK);
             if response.clicked() && self.show.locks.get("global").is_some_and(Option::is_some) {
@@ -292,14 +305,14 @@ impl Console {
         match from {
             None => {
                 for page in self.pages.keys().copied().chain(std::iter::once(self.page)) {
-                    targets.extend((1..=super::SCREEN_COUNT).map(|n| (page, n)));
+                    targets.extend((1..=self.screen_count(page)).map(|n| (page, n)));
                 }
             }
             Some(from) => {
                 let (page, start) = page_of(from);
                 let end = match (thru, to) {
                     (true, Some(to)) => page_of(to).1,
-                    (true, None) => super::SCREEN_COUNT,
+                    (true, None) => self.screen_count(page).max(super::SCREEN_COUNT),
                     _ => start,
                 };
                 targets.extend((start.min(end)..=start.max(end)).map(|n| (page, n)));
@@ -307,17 +320,15 @@ impl Console {
         }
         targets.sort();
         targets.dedup();
-        targets.retain(|(_, n)| (1..=super::SCREEN_COUNT).contains(n));
+        targets.retain(|(_, n)| (1..=crate::screens::SCREEN_MAX).contains(n));
         if targets.iter().any(|(page, n)| self.locked("screens") || self.locked(&format!("screen/{page}.{n}"))) {
             return Err("A locked screen is in that range".into());
         }
         self.checkpoint();
         let device = self.device;
         for (page, n) in &targets {
-            if *page == self.page {
-                self.screens[n - 1].panels.clear();
-            } else if let Some(stored) = self.pages.get_mut(page).and_then(|p| p.screens_for_mut(device).get_mut(n - 1)) {
-                stored.panels.clear();
+            if *page == self.page || self.pages.get(page).is_some_and(|p| p.screens_for(device).len() >= *n) {
+                self.stored_screen_mut(*page, n - 1).panels.clear();
             }
         }
         self.drag = None;

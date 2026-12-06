@@ -685,6 +685,54 @@ pub struct Run {
     pub fixtures: Vec<u32>,
     pub started: f64,
     pub released: Option<f64>,
+    /// The LJTrick active when it started: how its phase spreads over the fixtures.
+    pub trick: Trick,
+}
+
+/// An LJTrick: how a selection is thinned out (Interleave) and how effects spread over it (Blocks, Groups, Wings).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trick {
+    /// Keep one fixture of every so many (0 or 1: all).
+    pub interleave: u16,
+    /// Which one of each Interleave is kept, from 1.
+    pub offset: u16,
+    /// So many fixtures in a row take the same phase.
+    pub blocks: u16,
+    /// The phase repeats every so many fixtures.
+    pub groups: u16,
+    /// The fixtures split in so many wings, every other one mirrored.
+    pub wings: u16,
+}
+
+impl Trick {
+    /// Where a fixture sits in the spread, and of how many, after Blocks, Groups and Wings.
+    pub fn map(self, index: usize, count: usize) -> (usize, usize) {
+        let (mut i, mut n) = (index, count.max(1));
+        if self.blocks > 1 {
+            let b = self.blocks as usize;
+            i /= b;
+            n = n.div_ceil(b);
+        }
+        if self.groups > 1 {
+            let g = self.groups as usize;
+            i %= g;
+            n = n.min(g);
+        }
+        if self.wings > 1 {
+            let per = n.div_ceil(self.wings as usize).max(1);
+            let (wing, at) = (i / per, i % per);
+            i = if wing % 2 == 1 { per - 1 - at.min(per - 1) } else { at };
+            n = per;
+        }
+        (i, n)
+    }
+
+    /// Whether the fixture at this place of the selection stays after Interleave.
+    pub fn keeps(self, position: usize) -> bool {
+        let k = self.interleave as usize;
+        k < 2 || position % k == (self.offset.max(1) as usize - 1) % k
+    }
 }
 
 fn one() -> f32 {
@@ -708,6 +756,12 @@ pub struct Effect {
     pub pace: Pace,
     #[serde(default)]
     pub relative: bool,
+    /// The master speed (1 is the first) that sets its BPM; None runs at its own speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mspeed: Option<u8>,
+    /// The BPM of that master right now, set by the show every frame.
+    #[serde(skip)]
+    pub master_bpm: Option<f32>,
 }
 
 fn fade(elapsed: f64, ms: f32) -> f32 {
@@ -716,7 +770,7 @@ fn fade(elapsed: f64, ms: f32) -> f32 {
 
 impl Effect {
     pub fn new(id: u32, target: Target, fixtures: Vec<u32>) -> Self {
-        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default(), relative: target == Target::Position }
+        Self { id, name: format!("Effect {id}"), scope: Scope::Universal, fixtures, layers: vec![Layer::new(target)], run: None, master: 1.0, rate: 1.0, pace: Pace::default(), relative: target == Target::Position, mspeed: None, master_bpm: None }
     }
 
     pub fn scope_of(&self, layer: &Layer) -> Scope {
@@ -781,7 +835,7 @@ impl Effect {
         let slot = self.layers.iter().position(|l| std::ptr::eq(l, layer)).or_else(|| self.layers.iter().position(|l| l.target == layer.target)).unwrap_or(0);
         let origin = self.run.as_ref().map_or(0.0, |r| r.started);
         let elapsed = now - origin;
-        let pace = params.speed * self.rate;
+        let pace = self.master_bpm.unwrap_or(params.speed) * self.rate;
         let mut state = self.pace.0.borrow_mut();
         if state.0 != origin {
             *state = (origin, Default::default());
@@ -958,7 +1012,7 @@ mod tests {
         effect.layers[0].release = Range::single(500.0);
         let layer = effect.layers[0].clone();
         assert_eq!(effect.level(&layer, 0, 1, 0.0), 0.0);
-        effect.run = Some(Run { fixtures: vec![1], started: 10.0, released: None });
+        effect.run = Some(Run { fixtures: vec![1], started: 10.0, released: None, trick: Trick::default() });
         assert!(close(effect.level(&layer, 0, 1, 10.5), 0.5));
         effect.master = 0.5;
         assert!(close(effect.level(&layer, 0, 1, 12.0), 0.5));

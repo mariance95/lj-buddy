@@ -107,14 +107,14 @@ fn grid(
         let font = FontId::monospace(if heads.iter().any(|(_, w)| *w < 40.0) { 11.0 } else { 13.0 });
         for row in first..last {
             let line = Rect::from_min_size(pos2(rect.left(), rect.top() + HEADER + row as f32 * ROW), vec2(width, ROW));
-            let fill = if selected(row) { ACCENT.gamma_multiply(0.22) } else if row % 2 == 1 { PANEL2 } else { PANEL };
-            painter.rect_filled(line, 0.0, fill);
+            let fill = if selected(row) { ACCENT.gamma_multiply(0.22) } else if row % 2 == 1 { PANEL2() } else { PANEL() };
+            painter.rect_filled(line, crate::theme::round(0.0), fill);
             for col in 0..heads.len() {
                 let area = cell_rect(row, col);
                 if !area.intersects(visible) {
                     continue;
                 }
-                painter.rect_stroke(area, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                painter.rect_stroke(area, crate::theme::round(0.0), Stroke::new(1.0, LINE()), StrokeKind::Inside);
                 let (text, colour) = cell(row, col);
                 if look.labels.contains(&col) && !text.is_empty() {
                     let hover = ui.interact(area, salt.with((row, col)), Sense::hover());
@@ -126,16 +126,16 @@ fn grid(
         }
         if let Some((row, col)) = look.cursor.filter(|(r, c)| *r < rows && *c < heads.len()) {
             let area = cell_rect(row, col);
-            painter.rect_stroke(area, 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(area, crate::theme::round(2.0), Stroke::new(2.0, ACCENT), StrokeKind::Inside);
             if look.reveal {
                 ui.scroll_to_rect(Rect::from_min_max(area.min - vec2(0.0, HEADER), area.max), None);
             }
         }
         let head = Rect::from_min_size(pos2(rect.left(), visible.top()), vec2(width, HEADER));
-        painter.rect_filled(head, 0.0, PANEL3);
+        painter.rect_filled(head, crate::theme::round(0.0), PANEL3());
         for (col, (title, w)) in heads.iter().enumerate() {
             let area = Rect::from_min_size(pos2(rect.left() + lefts[col], head.top()), vec2(*w, HEADER));
-            painter.with_clip_rect(area.shrink(1.0).intersect(visible)).text(pos2(area.left() + 6.0, area.center().y), Align2::LEFT_CENTER, title, FontId::monospace(10.0), DIM);
+            painter.with_clip_rect(area.shrink(1.0).intersect(visible)).text(pos2(area.left() + 6.0, area.center().y), Align2::LEFT_CENTER, title, FontId::monospace(10.0), DIM());
         }
         let hit = |pos: Pos2, clamp: bool| -> Option<(usize, usize)> {
             if rows == 0 || (!clamp && (pos.y < visible.top() + HEADER || !visible.contains(pos))) {
@@ -191,7 +191,7 @@ fn view_cells(console: &Console, view: View, option: u16, columns: usize) -> (us
 }
 
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).monospace().size(10.0).color(DIM));
+    ui.label(RichText::new(title).monospace().size(10.0).color(DIM()));
 }
 
 fn percent(value: f32) -> String {
@@ -208,8 +208,9 @@ impl Console {
             View::SequenceSheet => vec!["All".into()],
             View::Clock => super::clock::CLOCK_FORMATS.iter().map(|f| f.to_string()).collect(),
             View::DmxSheet => {
-                let universes = self.show.universes();
-                if universes.is_empty() { vec!["Universe 1".into()] } else { universes.iter().map(|u| format!("Universe {u}")).collect() }
+                let mut options = vec!["All patched universes".to_string()];
+                options.extend(self.show.universes().iter().map(|u| format!("Universe {u}")));
+                options
             }
             _ => Vec::new(),
         }
@@ -224,10 +225,15 @@ impl Console {
         }
         let options = self.sheet_options(view);
         let option = (option as usize).min(options.len().saturating_sub(1));
+        if view == View::DmxSheet {
+            // The universe is chosen in the window options.
+            ui.push_id(("sheet", panel), |ui| self.dmx_sheet(ui, panel, option));
+            return;
+        }
         ui.horizontal(|ui| {
-            let text = RichText::new(format!("{}     ", options[option])).size(14.0).color(TEXT);
-            let response = ui.add(egui::Button::new(text).fill(PANEL3).min_size(vec2(130.0, 34.0)));
-            super::dropdown_arrow(ui.painter(), response.rect, DIM);
+            let text = RichText::new(format!("{}     ", options[option])).size(14.0).color(TEXT());
+            let response = ui.add(egui::Button::new(text).fill(PANEL3()).min_size(vec2(130.0, 34.0)));
+            super::dropdown_arrow(ui.painter(), response.rect, DIM());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} option", view.name())));
             if self.long_press(ui, &response, Target::Sheet(panel)) || response.secondary_clicked() {
                 self.menu = Some(super::Menu { target: Target::Sheet(panel), anchor: response.rect });
@@ -239,10 +245,7 @@ impl Console {
                     p.option = ((option + 1) % options.len()) as u16;
                 }
             }
-            if view == View::DmxSheet {
-                self.link_button(ui, panel);
-            }
-            ui.label(RichText::new("tap: next · hold: choose").size(11.0).color(DIM));
+            ui.label(RichText::new("tap: next · hold: choose").size(11.0).color(DIM()));
         });
         ui.add_space(4.0);
         ui.push_id(("sheet", panel), |ui| match view {
@@ -332,12 +335,12 @@ impl Console {
                 let text = self.fixture_cell(row, column, option);
                 let fixture = &show.fixtures[row];
                 let colour = match column {
-                    FixtureColumn::Id if fixture.typed.as_ref().is_some_and(|t| t.parent.is_some()) => DIM,
-                    FixtureColumn::Id | FixtureColumn::Name => TEXT,
+                    FixtureColumn::Id if fixture.typed.as_ref().is_some_and(|t| t.parent.is_some()) => DIM(),
+                    FixtureColumn::Id | FixtureColumn::Name => TEXT(),
                     FixtureColumn::Channel(channel) if show.mark(fixture.id, channel).stored() => PROGRAMMER,
                     FixtureColumn::Channel(channel) if effected.get(&fixture.id).is_some_and(|list| list.contains(&channel)) => crate::theme::PINK,
-                    FixtureColumn::Channel(_) | FixtureColumn::Axis(_) => TEXT,
-                    _ => DIM,
+                    FixtureColumn::Channel(_) | FixtureColumn::Axis(_) => TEXT(),
+                    _ => DIM(),
                 };
                 (text, colour)
             },
@@ -348,7 +351,7 @@ impl Console {
                 self.sheet_move_to((row, col));
             } else if let Some(id) = self.show.fixtures.get(row).map(|f| f.id) {
                 self.sheet_cursor = (row, col);
-                self.show.toggle(id);
+                self.tap_fixture(id, ui.input(|i| i.modifiers.command));
             }
         }
         if let Some((from, to)) = events.range {
@@ -361,7 +364,7 @@ impl Console {
     fn preset_sheet(&self, ui: &mut Ui, attribute: Attribute) {
         let presets: Vec<_> = self.show.pool(attribute).presets.iter().collect();
         if presets.is_empty() {
-            ui.label(RichText::new(format!("No {} presets stored", attribute.name())).color(DIM));
+            ui.label(RichText::new(format!("No {} presets stored", attribute.name())).color(DIM()));
             return;
         }
         TableBuilder::new(ui)
@@ -394,20 +397,20 @@ impl Console {
                         ui.label(&preset.name);
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(dimmer.map_or("—".into(), percent)).monospace().color(DIM));
+                        ui.label(RichText::new(dimmer.map_or("—".into(), percent)).monospace().color(DIM()));
                     });
                     row.col(|ui| {
                         let text = position.map_or("—".into(), |(pan, tilt)| format!("P {} T {}", percent(pan), percent(tilt)));
-                        ui.label(RichText::new(text).monospace().color(DIM));
+                        ui.label(RichText::new(text).monospace().color(DIM()));
                     });
                     row.col(|ui| match colour {
                         Some(colour) => {
                             let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                            ui.painter().rect_filled(rect, 2.0, colour.rgb);
+                            ui.painter().rect_filled(rect, crate::theme::round(2.0), colour.rgb);
                             ui.label(&colour.name);
                         }
                         None => {
-                            ui.label(RichText::new("—").color(DIM));
+                            ui.label(RichText::new("—").color(DIM()));
                         }
                     });
                 });
@@ -417,7 +420,7 @@ impl Console {
     fn effect_sheet(&self, ui: &mut Ui, running_only: bool) {
         let effects: Vec<_> = self.show.effects.iter().filter(|e| e.id != DRAFT && (!running_only || e.running())).collect();
         if effects.is_empty() {
-            ui.label(RichText::new(if running_only { "No effects running" } else { "No effects stored" }).color(DIM));
+            ui.label(RichText::new(if running_only { "No effects running" } else { "No effects stored" }).color(DIM()));
             return;
         }
         TableBuilder::new(ui)
@@ -449,12 +452,12 @@ impl Console {
                     ];
                     for (i, text) in cells.into_iter().enumerate() {
                         row.col(|ui| {
-                            let colour = if i == 1 { TEXT } else { DIM };
+                            let colour = if i == 1 { TEXT() } else { DIM() };
                             ui.label(RichText::new(text).monospace().color(colour));
                         });
                     }
                     row.col(|ui| {
-                        let (text, colour) = if effect.running() { ("Running", GREEN) } else { ("Off", DIM) };
+                        let (text, colour) = if effect.running() { ("Running", GREEN) } else { ("Off", DIM()) };
                         ui.label(RichText::new(text).monospace().color(colour));
                     });
                 });
@@ -482,7 +485,7 @@ fn cue_sheet(ui: &mut Ui, sequence: &crate::playback::Sequence) {
                 let cells = [cue.number.to_string(), cue.name.clone(), cue.trigger.name().into(), time, format!("{}s", cue.fade), format!("{}s", cue.delay), cue.values.len().to_string()];
                 for (i, text) in cells.into_iter().enumerate() {
                     row.col(|ui| {
-                        ui.label(RichText::new(text).monospace().color(if i == 1 { TEXT } else { DIM }));
+                        ui.label(RichText::new(text).monospace().color(if i == 1 { TEXT() } else { DIM() }));
                     });
                 }
             });
@@ -490,19 +493,34 @@ fn cue_sheet(ui: &mut Ui, sequence: &crate::playback::Sequence) {
 }
 
 impl Console {
-    pub(super) fn dmx_values(&self, option: usize) -> (u16, Vec<u8>) {
-        let universe = self.show.universes().get(option).copied().unwrap_or(1);
+    /// The universes a DMX sheet shows: every patched one (option 0) or just one.
+    fn dmx_universes(&self, option: usize) -> Vec<u16> {
+        let universes = self.show.universes();
+        let shown = if option == 0 { universes } else { universes.get(option - 1).map(|u| vec![*u]).unwrap_or_default() };
+        if shown.is_empty() { vec![1] } else { shown }
+    }
+
+    /// The values of the shown universes, one after the other.
+    pub(super) fn dmx_values(&self, option: usize) -> Vec<(u16, Vec<u8>)> {
         let looks = self.live(self.now);
-        (universe, self.show.dmx(&looks).remove(&universe).unwrap_or_else(|| vec![0; crate::show::UNIVERSE_SIZE as usize]))
+        let mut dmx = self.show.dmx(&looks);
+        self.dmx_universes(option).into_iter().map(|u| (u, dmx.remove(&u).unwrap_or_else(|| vec![0; crate::show::UNIVERSE_SIZE as usize]))).collect()
+    }
+
+    fn dmx_value(&self, option: u16, columns: usize, cell: (usize, usize)) -> Option<u8> {
+        let (universe, address) = self.dmx_cell(option, columns, cell)?;
+        let values = self.dmx_values(option as usize);
+        values.iter().find(|(u, _)| *u == universe)?.1.get(address as usize - 1).copied()
     }
 
     fn dmx_sheet(&mut self, ui: &mut Ui, panel: usize, option: usize) {
-        let (universe, values) = self.dmx_values(option);
+        let values = self.dmx_values(option);
         let columns = dmx_columns(self.screens[self.current].panels.get(panel).map_or(0, |p| p.columns));
         let width = ((ui.available_width() - 70.0 - 10.0) / columns as f32).floor().max(26.0);
         let mut heads = vec![("ADDR".to_string(), 70.0)];
         heads.extend((1..=columns).map(|c| (c.to_string(), width)));
         let starts_range = vec![false; heads.len()];
+        let rows_per = (crate::show::UNIVERSE_SIZE as usize).div_ceil(columns);
         let linked = self.sheet_linked(panel);
         let cursor = linked.then_some(self.sheet_cursor);
         let reveal = std::mem::take(&mut self.sheet_reveal) && linked;
@@ -511,17 +529,21 @@ impl Console {
             ui,
             egui::Id::unique(("dmx-grid", panel)),
             &heads,
-            values.len().div_ceil(columns),
+            values.len() * rows_per,
             GridLook { cursor, reveal, starts_range: &starts_range, labels: &[0] },
             &mut anchor,
             &|_| false,
             &mut |row, col| {
+                let (universe, row) = (values[row / rows_per].0, row % rows_per);
                 if col == 0 {
-                    return (format!("{universe}.{:03}", row * columns + 1), DIM);
+                    return (format!("{universe}.{:03}", row * columns + 1), if row == 0 { TEXT() } else { DIM() });
                 }
-                match values.get(row * columns + col - 1) {
-                    Some(value) => (value.to_string(), if *value > 0 { GREEN } else { DIM.gamma_multiply(0.6) }),
-                    None => (String::new(), DIM),
+                if row * columns + col > crate::show::UNIVERSE_SIZE as usize {
+                    return (String::new(), DIM());
+                }
+                match values.iter().find(|(u, _)| *u == universe).and_then(|(_, v)| v.get(row * columns + col - 1)) {
+                    Some(value) => (value.to_string(), if *value > 0 { GREEN } else { DIM().gamma_multiply(0.6) }),
+                    None => (String::new(), DIM()),
                 }
             },
         );
@@ -537,7 +559,7 @@ impl Console {
     fn sequence_sheet(&self, ui: &mut Ui) {
         let sequences: Vec<_> = self.show.sequences.values().collect();
         if sequences.is_empty() {
-            ui.label(RichText::new("No sequences yet. Store the programmer on an executor to make one.").color(DIM));
+            ui.label(RichText::new("No sequences yet. Store the programmer on an executor to make one.").color(DIM()));
             return;
         }
         TableBuilder::new(ui)
@@ -573,7 +595,7 @@ impl Console {
                     let cells = [sequence.id.to_string(), sequence.name.clone(), sequence.cues.len().to_string(), execs.join(", "), state];
                     for (i, text) in cells.into_iter().enumerate() {
                         row.col(|ui| {
-                            let colour = if i == 4 && running.is_some() { GREEN } else if i == 1 { TEXT } else { DIM };
+                            let colour = if i == 4 && running.is_some() { GREEN } else if i == 1 { TEXT() } else { DIM() };
                             ui.label(RichText::new(text).monospace().color(colour));
                         });
                     }
@@ -585,46 +607,33 @@ impl Console {
 fn empty_sheet(ui: &mut Ui, columns: &[&str], note: &str) {
     ui.horizontal(|ui| {
         for title in columns {
-            ui.add_sized(vec2(110.0, 18.0), egui::Label::new(RichText::new(*title).monospace().size(10.0).color(DIM)));
+            ui.add_sized(vec2(110.0, 18.0), egui::Label::new(RichText::new(*title).monospace().size(10.0).color(DIM())));
         }
     });
     ui.separator();
-    ui.label(RichText::new(note).color(DIM));
+    ui.label(RichText::new(note).color(DIM()));
 }
 
 impl Console {
     fn fixture_sheet_bar(&mut self, ui: &mut Ui, panel: usize, option: u16) {
-        let mut set = None;
-        for (dmx, name) in [(false, "Real value"), (true, "DMX value")] {
-            if ui.add(egui::Button::selectable((option & SHEET_DMX != 0) == dmx, RichText::new(name).size(14.0)).min_size(vec2(100.0, 34.0))).clicked() {
-                set = Some(if dmx { option | SHEET_DMX } else { option & !SHEET_DMX });
-            }
-        }
-        if ui.add(egui::Button::selectable(option & SHEET_PATCH != 0, RichText::new("Show Patch Address").size(14.0)).min_size(vec2(150.0, 34.0))).clicked() {
-            set = Some(option ^ SHEET_PATCH);
-        }
-        if let Some(option) = set
+        if ui.add(egui::Button::selectable(option & SHEET_PATCH != 0, RichText::new("Show Patch Address").size(14.0)).min_size(vec2(150.0, 34.0))).clicked()
             && let Some(p) = self.screens[self.current].panels.get_mut(panel)
         {
-            p.option = option;
+            p.option = option ^ SHEET_PATCH;
         }
-        self.link_button(ui, panel);
     }
 
-    fn link_button(&mut self, ui: &mut Ui, panel: usize) {
+    pub(super) fn toggle_sheet_link(&mut self, panel: usize) {
         let on = self.sheet_linked(panel);
-        let text = RichText::new("Link Encoders").size(14.0).color(if on { crate::theme::BG } else { TEXT });
-        if ui.add(egui::Button::new(text).fill(if on { ACCENT } else { PANEL3 }).min_size(vec2(120.0, 34.0))).clicked() {
-            self.sheet_release();
-            if on {
-                self.sheet_link = None;
-                self.message = Ok("Encoders back to the attributes".into());
-            } else {
-                self.sheet_link = self.screens[self.current].panels.get(panel).map(|p| (self.current, panel, p.view));
-                self.wheels_open = true;
-                self.sheet_reveal = true;
-                self.message = Ok("Encoder 1 changes the cell, 2 moves across, 3 moves down, 4 Hold or Release".into());
-            }
+        self.sheet_release();
+        if on {
+            self.sheet_link = None;
+            self.message = Ok("Encoders back to the attributes".into());
+        } else {
+            self.sheet_link = self.screens[self.current].panels.get(panel).map(|p| (self.current, panel, p.view));
+            self.wheels_open = true;
+            self.sheet_reveal = true;
+            self.message = Ok("Encoder 1 changes the cell, 2 moves across, 3 moves down, 4 Hold or Release".into());
         }
     }
 
@@ -637,7 +646,7 @@ impl Console {
         (p.view == view && matches!(view, View::Fixtures | View::DmxSheet)).then_some((p.view, p.option, dmx_columns(p.columns)))
     }
 
-    fn sheet_linked(&self, panel: usize) -> bool {
+    pub(super) fn sheet_linked(&self, panel: usize) -> bool {
         self.sheet_link.is_some_and(|(screen, at, _)| screen == self.current && at == panel) && self.sheet_link_view().is_some()
     }
 
@@ -691,8 +700,9 @@ impl Console {
     }
 
     fn dmx_cell(&self, option: u16, columns: usize, cell: (usize, usize)) -> Option<(u16, u16)> {
-        let universe = self.show.universes().get(option as usize).copied().unwrap_or(1);
-        let address = cell.0 * columns + cell.1;
+        let rows_per = (crate::show::UNIVERSE_SIZE as usize).div_ceil(columns);
+        let universe = *self.dmx_universes(option as usize).get(cell.0 / rows_per)?;
+        let address = (cell.0 % rows_per) * columns + cell.1;
         (cell.1 > 0 && address <= crate::show::UNIVERSE_SIZE as usize).then_some((universe, address as u16))
     }
 
@@ -707,13 +717,13 @@ impl Console {
                 (format!("{}{lock}", column.map(FixtureColumn::title).unwrap_or_default()), if text.is_empty() { "—".into() } else { text })
             }
             (0, _) => {
-                let value = self.dmx_cell(option, columns, (row, col)).and_then(|(_, address)| self.dmx_values(option as usize).1.get(address as usize - 1).copied());
+                let value = self.dmx_value(option, columns, (row, col));
                 ("DMX value".into(), value.map_or("—".into(), |v| v.to_string()))
             }
             (1, View::Fixtures) => ("Column".into(), self.fixture_columns(option).get(col).map(|c| c.title()).unwrap_or_default()),
             (1, _) => ("Column".into(), if col == 0 { "ADDR".into() } else { col.to_string() }),
             (2, View::Fixtures) => ("Row".into(), self.show.fixtures.get(row).map(|f| f.label()).unwrap_or_default()),
-            (2, _) => ("Row".into(), format!("{:03}", row * columns + 1)),
+            (2, _) => ("Row".into(), self.dmx_cell(option, columns, (row, 1)).map(|(u, a)| format!("{u}.{a:03}")).unwrap_or_default()),
             _ => ("Mode".into(), if self.sheet_hold { "Hold".into() } else { "Release".into() }),
         }
     }
@@ -733,8 +743,7 @@ impl Console {
                 _ => None,
             };
         }
-        let (_, address) = self.dmx_cell(option, columns, (row, col))?;
-        let now = self.dmx_values(option as usize).1.get(address as usize - 1).copied()?;
+        let now = self.dmx_value(option, columns, (row, col))?;
         Some((now as f32, 0.0, 255.0, 1.0))
     }
 
@@ -769,12 +778,14 @@ impl Console {
                     let level = (fixture.channel(channel) + steps * unit).clamp(0.0, 1.0);
                     self.sheet_backup_for(id);
                     self.show.set_fixture_channel(id, channel, level);
+                    self.show.fresh = true;
                 }
                 FixtureColumn::Axis(axis) => {
                     self.sheet_backup_for(id);
                     if let Some(fixture) = self.show.fixtures.iter_mut().find(|f| f.id == id) {
                         fixture.place.offset[axis] += steps * 0.05;
                     }
+                    self.show.fresh = true;
                 }
                 _ => self.message = Err(format!("{} is read only", column.title())),
             }
@@ -783,10 +794,11 @@ impl Console {
         let Some((universe, address)) = self.dmx_cell(option, columns, (row, col)) else { return };
         match self.show.dmx_owner(universe, address) {
             Some((id, channel, false)) => {
-                let now = self.dmx_values(option as usize).1.get(address as usize - 1).copied().unwrap_or(0) as f32;
+                let now = self.dmx_value(option, columns, (row, col)).unwrap_or(0) as f32;
                 let level = ((now + steps).clamp(0.0, 255.0)) / 255.0;
                 self.sheet_backup_for(id);
                 self.show.set_fixture_channel(id, channel, level);
+                self.show.fresh = true;
             }
             Some((_, channel, true)) => self.message = Err(format!("{} fine follows its coarse channel", channel.name())),
             None => self.message = Err(format!("Nothing is patched at {universe}.{address:03}")),

@@ -69,10 +69,10 @@ impl Console {
                     ui.label(RichText::new("Fixture library").size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| close = super::close_x(ui));
                 });
-                ui.label(RichText::new(format!("Put LJ Buddy fixture files (.json, made with the Fixture Converter) in {folder}. Imported types are saved inside the show.")).color(DIM));
+                ui.label(RichText::new(format!("Put LJ Buddy fixture files (.json, made with the Fixture Converter) in {folder}. Imported types are saved inside the show.")).color(DIM()));
                 ui.add_space(6.0);
                 if files.is_empty() {
-                    ui.label(RichText::new("The library folder is empty").color(DIM).size(15.0));
+                    ui.label(RichText::new("The library folder is empty").color(DIM()).size(15.0));
                 }
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (name, key, path) in &files {

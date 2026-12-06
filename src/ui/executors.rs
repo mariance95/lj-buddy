@@ -78,13 +78,43 @@ impl Console {
     }
 
     pub(super) fn fader_level(&self, page: u16, index: u32) -> Option<f32> {
-        self.exec_is_fader(index).then(|| self.pages.get(&page).and_then(|p| p.levels.get(&index)).copied().unwrap_or(0.0))
+        if !self.exec_is_fader(index) {
+            return None;
+        }
+        // Group and speed masters live in the show, so every fader that runs them moves together.
+        Some(match self.executor(page, index).assignment {
+            Assignment::Group(group) => self.group_level(group),
+            Assignment::MSpeed(number) => self.show.masters.get(number as usize - 1).map_or(0.0, |m| m.bpm / crate::show::MASTER_BPM),
+            _ => self.pages.get(&page).and_then(|p| p.levels.get(&index)).copied().unwrap_or(0.0),
+        })
+    }
+
+    pub(super) fn group_level(&self, group: u32) -> f32 {
+        self.show.group_levels.get(&group).copied().unwrap_or(1.0)
+    }
+
+    pub(super) fn set_group_level(&mut self, group: u32, level: f32) {
+        self.show.group_levels.insert(group, level.clamp(0.0, 1.0));
+    }
+
+    /// Flash, Full or Black held on a group master (from M. Groups or an executor); None lets go.
+    pub(super) fn group_hold(&mut self, group: u32, hold: Option<Hold>) {
+        match hold {
+            Some(Hold::Full) => self.set_group_level(group, 1.0),
+            Some(hold) => {
+                self.group_holds.insert(group, hold);
+            }
+            None => {
+                self.group_holds.remove(&group);
+            }
+        }
     }
 
     pub(super) fn exec_name(&self, page: u16, index: u32) -> String {
         match self.executor(page, index).assignment {
             Assignment::Empty => String::new(),
-            Assignment::Group(id) => self.show.groups.iter().find(|g| g.id == id).map_or("Group".into(), |g| g.name.clone()),
+            Assignment::Group(id) => self.show.pool_groups.get(&id).map(|g| g.name.clone()).or_else(|| self.show.groups.iter().find(|g| g.id == id).map(|g| g.name.clone())).unwrap_or_else(|| "Group".into()),
+            Assignment::MSpeed(number) => self.show.masters.get(number as usize - 1).map_or_else(|| format!("MSpeed {number}"), |m| m.name.clone()),
             Assignment::Sequence(id) => self.show.sequences.get(&id).map_or("Sequence".into(), |s| s.name.clone()),
             Assignment::Effect(id) => self.show.effect(id).map_or("Effect".into(), |e| e.name.clone()),
             Assignment::Preset { attribute, number, .. } => self.show.pool(attribute).presets.get(&number).map_or("Preset".into(), |p| p.name.clone()),
@@ -96,18 +126,58 @@ impl Console {
             return BTreeMap::new();
         }
         match &executor.assignment {
-            Assignment::Sequence(id) => self.show.sequences.get(id).map(|s| state.values(s, now)).unwrap_or_default(),
+            Assignment::Sequence(id) => self
+                .show
+                .sequences
+                .get(id)
+                .map(|s| if s.cues.iter().any(|c| c.common.is_some()) { state.values(&self.show.expand_common(s), now) } else { state.values(s, now) })
+                .unwrap_or_default(),
             Assignment::Preset { attribute, number, fixtures } => {
                 let Some(preset) = self.show.pool(*attribute).presets.get(number) else { return BTreeMap::new() };
                 fixtures
                     .iter()
                     .filter_map(|id| self.show.fixture(*id))
-                    .map(|f| (f.id, preset.values.get(&f.id).cloned().unwrap_or_else(|| crate::show::preset_values(&preset.value, f.kind))))
+                    .map(|f| (f.id, self.show.preset_values_for(*attribute, *number, f.id).unwrap_or_else(|| crate::show::preset_values(&preset.value, f.kind))))
                     .filter(|(_, v)| !v.is_empty())
                     .collect()
             }
             _ => BTreeMap::new(),
         }
+    }
+
+    /// Master speed `number` (1 is the first) at `bpm`; the faders that run it follow.
+    pub(super) fn set_master_bpm(&mut self, number: u8, bpm: f32) {
+        let bpm = bpm.clamp(0.0, crate::show::MASTER_BPM);
+        let Some(master) = self.show.masters.get_mut(number as usize - 1) else { return };
+        master.bpm = bpm;
+        for page in self.pages.values_mut() {
+            let faders: Vec<u32> = page.executors.iter().filter(|(_, e)| e.assignment == Assignment::MSpeed(number)).map(|(i, _)| *i).collect();
+            for index in faders {
+                page.levels.insert(index, bpm / crate::show::MASTER_BPM);
+            }
+        }
+    }
+
+    /// Assign MSpeed n At Exec p.e.
+    pub(super) fn assign_master(&mut self, number: u8, page: Option<u16>, index: u32) -> Result<String, String> {
+        let page = page.unwrap_or(self.page);
+        let Some(bpm) = self.show.masters.get(number as usize - 1).map(|m| m.bpm) else {
+            return Err(format!("There is no MSpeed {number}: add masters with + in Masters"));
+        };
+        if self.exec_locked(page, index) {
+            return Err(format!("Exec {page}.{index} is locked"));
+        }
+        self.checkpoint();
+        let level = bpm / crate::show::MASTER_BPM;
+        let fader = self.exec_is_fader(index);
+        let executor = self.executor_mut(page, index);
+        executor.assignment = Assignment::MSpeed(number);
+        executor.actions = if fader { [Action::Learn, Action::Rate1, Action::None, Action::None, Action::None] } else { [Action::Learn, Action::None, Action::None, Action::None, Action::None] };
+        self.playback.remove(&(page, index));
+        if fader {
+            self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page)).levels.insert(index, level);
+        }
+        Ok(format!("MSpeed {number} on Exec {page}.{index}"))
     }
 
     fn base_bpm(&self, executor: &Executor) -> f32 {
@@ -117,7 +187,8 @@ impl Console {
         }
     }
 
-    fn go(&mut self, page: u16, index: u32, step: i32, now: f64) {
+    pub(super) fn go(&mut self, page: u16, index: u32, step: i32, now: f64) {
+        self.tc_note_go(page, index, step);
         let executor = self.executor(page, index);
         let state = self.exec_state(page, index);
         let shown = self.exec_values(&executor, &state, now);
@@ -142,6 +213,19 @@ impl Console {
     }
 
     pub(super) fn exec_press(&mut self, page: u16, index: u32, action: Action, now: f64) {
+        // A group executor drives the group master: Full pushes it up, Flash and Black hold.
+        if let Assignment::Group(group) = self.executor(page, index).assignment {
+            let hold = match action {
+                Action::Full => Some(Hold::Full),
+                Action::Flash => Some(Hold::Flash),
+                Action::Black => Some(Hold::Black),
+                _ => None,
+            };
+            if hold.is_some() {
+                self.group_hold(group, hold);
+            }
+            return;
+        }
         let hold = match action {
             Action::Flash => Hold::Flash,
             Action::Temp => Hold::Temp,
@@ -159,6 +243,9 @@ impl Console {
     }
 
     pub(super) fn exec_release(&mut self, page: u16, index: u32) {
+        if let Assignment::Group(group) = self.executor(page, index).assignment {
+            self.group_hold(group, None);
+        }
         if let Some(state) = self.playback.get_mut(&(page, index)) {
             state.hold = None;
         }
@@ -176,9 +263,21 @@ impl Console {
                     self.go(page, index, 1, now);
                 }
             }
+            Action::Rate1 if matches!(executor.assignment, Assignment::MSpeed(_)) => {
+                let Assignment::MSpeed(number) = executor.assignment else { return };
+                self.set_master_bpm(number, crate::show::DEFAULT_BPM);
+                self.message = Ok(format!("MSpeed {number} back to {:.0} BPM", crate::show::DEFAULT_BPM));
+            }
             Action::Rate1 => {
                 self.playback.entry((page, index)).or_default().rate = 1.0;
                 self.message = Ok(format!("Exec {page}.{index} back to its own speed"));
+            }
+            Action::Learn if matches!(executor.assignment, Assignment::MSpeed(_)) => {
+                let Assignment::MSpeed(number) = executor.assignment else { return };
+                if let Some(bpm) = self.playback.entry((page, index)).or_default().tap(now, 60.0) {
+                    self.set_master_bpm(number, bpm);
+                    self.message = Ok(format!("MSpeed {number} at {bpm:.0} BPM"));
+                }
             }
             Action::Learn => {
                 let base = self.base_bpm(&executor);
@@ -201,6 +300,17 @@ impl Console {
     }
 
     pub(super) fn exec_fader(&mut self, page: u16, index: u32, level: f32, now: f64) {
+        if let Assignment::Group(group) = self.executor(page, index).assignment {
+            self.set_group_level(group, level);
+            return;
+        }
+        if let Assignment::MSpeed(number) = self.executor(page, index).assignment {
+            self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page)).levels.insert(index, level);
+            if let Some(master) = self.show.masters.get_mut(number as usize - 1) {
+                master.bpm = (level * crate::show::MASTER_BPM).round();
+            }
+            return;
+        }
         let previous = self.fader_level(page, index).unwrap_or(0.0);
         self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page)).levels.insert(index, level);
         let active = self.exec_state(page, index).active;
@@ -301,6 +411,26 @@ impl Console {
     }
 
     pub(super) fn live(&self, now: f64) -> Vec<Look> {
+        self.looks(now, true)
+    }
+
+    /// What the 2D view draws for its layer: Value (no effects, masters or park), Output, or DMX (Output in bytes).
+    pub(super) fn layer_looks(&self, now: f64, layer: crate::show::LayoutLayer) -> Vec<Look> {
+        match layer {
+            crate::show::LayoutLayer::Value => self.looks(now, false),
+            crate::show::LayoutLayer::Output => self.looks(now, true),
+            crate::show::LayoutLayer::Dmx => {
+                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                let mut looks = self.looks(now, true);
+                for look in &mut looks {
+                    look.dimmer = byte(look.dimmer);
+                }
+                looks
+            }
+        }
+    }
+
+    fn looks(&self, now: f64, output: bool) -> Vec<Look> {
         let mut layers = Vec::new();
         let mut masters = Vec::new();
         for (number, page) in &self.pages {
@@ -308,9 +438,6 @@ impl Console {
                 let state = self.exec_state(*number, *index);
                 let fader = self.fader_level(*number, *index);
                 match executor.assignment {
-                    Assignment::Group(group) if fader.is_some() || state.hold.is_some() => {
-                        masters.push((self.show.group_members(group), state.level(fader)));
-                    }
                     Assignment::Sequence(_) | Assignment::Preset { .. } if state.shown() => {
                         let values = self.exec_values(executor, &state, now);
                         layers.push(Contribution { priority: executor.priority, mode: executor.mode, level: state.level(fader), values });
@@ -319,9 +446,22 @@ impl Console {
                 }
             }
         }
+        for (group, members) in self.show.pool_groups.iter().map(|(id, g)| (*id, &g.fixtures)) {
+            let level = match self.group_holds.get(&group) {
+                Some(Hold::Flash | Hold::Full | Hold::Temp) => 1.0,
+                Some(Hold::Black) => 0.0,
+                None => self.group_level(group),
+            };
+            if level < 1.0 {
+                masters.push((members.clone(), level));
+            }
+        }
         let master = if self.blackout { 0.0 } else { self.master };
         if master < 1.0 {
             masters.push((self.show.fixtures.iter().map(|f| f.id).collect(), master));
+        }
+        if !output {
+            return self.show.values_with(&layers);
         }
         let mut looks = self.show.live_with(now, &layers, &masters);
         for look in &mut looks {
@@ -381,6 +521,7 @@ impl Console {
         match function {
             Function::Store => {
                 let values = self.programmer_or_selection();
+                let common = (!self.show.universal.is_empty()).then(|| self.show.universal.clone());
                 match self.executor(page, index).assignment {
                     Assignment::Sequence(id) if self.show.sequences.get(&id).is_some_and(|s| !s.cues.is_empty()) => {
                         self.store_choice = Some((page, index));
@@ -395,6 +536,7 @@ impl Console {
                         let sequence = self.show.sequences.get_mut(&id).unwrap();
                         sequence.add_cue(values);
                         sequence.cues[0].effects = effects;
+                        sequence.cues[0].common = common;
                         self.executor_mut(page, index).assignment = Assignment::Sequence(id);
                         self.message = Ok(format!("Cue 1 stored in {label} (Sequence {id})"));
                     }
@@ -419,10 +561,13 @@ impl Console {
                         }
                     };
                     let fader = self.exec_is_fader(index);
-                    if matches!(assignment, Assignment::Group(_)) && fader {
-                        self.pages.entry(page).or_insert_with(|| crate::screens::Page::new(page)).levels.insert(index, 1.0);
-                    }
+                    let group = matches!(assignment, Assignment::Group(_));
                     let executor = self.executor_mut(page, index);
+                    if group {
+                        // A group master only dims its group: Full, Flash and Black.
+                        executor.actions = if fader { [Action::Full, Action::Flash, Action::Black, Action::None, Action::None] } else { [Action::Flash, Action::None, Action::None, Action::None, Action::None] };
+                        executor.mode = FaderMode::Crossfade;
+                    }
                     if matches!(assignment, Assignment::Effect(_)) {
                         executor.mode = FaderMode::Temp;
                     }
@@ -549,11 +694,11 @@ impl Console {
                     }
                 });
             });
-            ui.label(RichText::new("Merge adds the programmer to the current cue, Overwrite replaces it, Add Cue makes a new cue after the last one.").color(DIM));
+            ui.label(RichText::new("Merge adds the programmer to the current cue, Overwrite replaces it, Add Cue makes a new cue after the last one.").color(DIM()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for option in ["Merge", "Overwrite", "Add Cue"] {
-                    if ui.add(egui::Button::new(RichText::new(option).size(16.0).color(TEXT)).fill(RED).min_size(vec2(130.0, 52.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(option).size(16.0).color(TEXT())).fill(RED).min_size(vec2(130.0, 52.0))).clicked() {
                         choice = Some(option);
                     }
                 }
@@ -570,6 +715,7 @@ impl Console {
             return;
         }
         let values = self.programmer_or_selection();
+        let common = (!self.show.universal.is_empty()).then(|| self.show.universal.clone());
         let effects = self.programmer_effects();
         let Assignment::Sequence(id) = self.executor(page, index).assignment else { return };
         let state = self.exec_state(page, index);
@@ -582,6 +728,9 @@ impl Console {
                     sequence.cues[current].values.entry(fixture).or_default().merge(&value);
                 }
                 sequence.cues[current].effects.extend(effects);
+                if let Some(common) = &common {
+                    sequence.cues[current].common.get_or_insert_with(Default::default).merge(common);
+                }
                 for (fixture, channel) in removals {
                     if let Some(values) = sequence.cues[current].values.get_mut(&fixture) {
                         values.clear(channel);
@@ -593,11 +742,14 @@ impl Console {
             "Overwrite" => {
                 sequence.cues[current].values = values;
                 sequence.cues[current].effects = effects;
+                sequence.cues[current].common = common;
                 format!("Cue {} overwritten", sequence.cues[current].number)
             }
             _ => match sequence.add_cue(values) {
                 Some(number) => {
-                    sequence.cues.last_mut().unwrap().effects = effects;
+                    let cue = sequence.cues.last_mut().unwrap();
+                    cue.effects = effects;
+                    cue.common = common;
                     format!("Cue {number} added to Exec {page}.{index}")
                 }
                 None => "This executor already has the most cues it can hold".into(),
@@ -623,7 +775,7 @@ impl Console {
                 ui.label(RichText::new(format!("Exec {page}.{index}")).size(20.0).strong());
                 ui.label(RichText::new(if title.is_empty() { "Empty".to_string() } else { title.clone() }).size(16.0).color(GREEN));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT())).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     close = response.clicked();
                     if matches!(editor.tab, ExecTab::Actions | ExecTab::Priority) {
@@ -664,7 +816,7 @@ impl Console {
             match editor.tab {
                 ExecTab::Actions => exec_actions(ui, &mut executor, fader),
                 ExecTab::Priority => {
-                    ui.label(RichText::new("Higher layers win over lower ones. The programmer is always High; an active OTP hides it.").color(DIM));
+                    ui.label(RichText::new("Higher layers win over lower ones. The programmer is always High; an active OTP hides it.").color(DIM()));
                     ui.horizontal(|ui| {
                         for priority in Priority::ALL {
                             if ui.add(egui::Button::selectable(executor.priority == priority, RichText::new(priority.name()).size(16.0)).min_size(vec2(120.0, 56.0))).clicked() {
@@ -676,7 +828,7 @@ impl Console {
                 ExecTab::Cues => match &mut sequence {
                     Some(sequence) => cue_list(ui, sequence, &mut editor, &mut open_entry),
                     None => {
-                        ui.label(RichText::new("This executor has no cues. Store the programmer on it to make Cue 1.").color(DIM));
+                        ui.label(RichText::new("This executor has no cues. Store the programmer on it to make Cue 1.").color(DIM()));
                     }
                 },
             }
@@ -693,9 +845,25 @@ impl Console {
 }
 
 fn exec_actions(ui: &mut Ui, executor: &mut Executor, fader: bool) {
-    if fader {
+    // Groups only dim their fixtures and master speeds only set a BPM: no Go, Temp or Rate.
+    let choices: &[Action] = match executor.assignment {
+        Assignment::Group(_) => &[Action::None, Action::Full, Action::Flash, Action::Black],
+        Assignment::MSpeed(_) => &[Action::None, Action::Learn, Action::Rate1],
+        _ => &Action::ALL,
+    };
+    let plain = choices.len() < Action::ALL.len();
+    if plain {
+        let note = if matches!(executor.assignment, Assignment::Group(_)) {
+            "A group fader is the dimmer master of its group. Full pushes the fader up."
+        } else {
+            "The fader sets the master speed (0 to 240 BPM). Learn taps the tempo."
+        };
+        ui.label(RichText::new(note).color(DIM()));
+        ui.add_space(6.0);
+    }
+    if fader && !plain {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("FADER").monospace().color(DIM));
+            ui.label(RichText::new("FADER").monospace().color(DIM()));
             for mode in FaderMode::ALL {
                 if ui.add(egui::Button::selectable(executor.mode == mode, RichText::new(mode.name()).size(15.0)).min_size(vec2(150.0, 48.0))).clicked() {
                     executor.mode = mode;
@@ -706,22 +874,16 @@ fn exec_actions(ui: &mut Ui, executor: &mut Executor, fader: bool) {
             FaderMode::Crossfade => "At 100% it switches off other executors that use the same fixtures and attributes.",
             FaderMode::Temp => "Shows its values little by little and keeps the others running at 100%.",
         };
-        ui.label(RichText::new(note).color(DIM));
+        ui.label(RichText::new(note).color(DIM()));
         ui.add_space(6.0);
     }
     let keys: &[(usize, &str)] = if fader { &[(0, "Top 1"), (1, "Top 2"), (2, "Top 3"), (3, "Bottom 1"), (4, "Bottom 2")] } else { &[(0, "Button")] };
     egui::Grid::new("exec-actions").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
         for &(slot, name) in keys {
-            egui::ComboBox::from_label(RichText::new(name).size(15.0))
-                .selected_text(RichText::new(executor.actions[slot].name()).size(15.0))
-                .width(140.0)
-                .show_ui(ui, |ui| {
-                    for action in Action::ALL {
-                        if ui.add_sized(vec2(140.0, 36.0), egui::Button::selectable(executor.actions[slot] == action, RichText::new(action.name()).size(15.0))).clicked() {
-                            executor.actions[slot] = action;
-                        }
-                    }
-                });
+            let names: Vec<String> = choices.iter().map(|a| a.name().to_string()).collect();
+            if let Some(i) = super::hold_combo(ui, name, &names, choices.iter().position(|a| *a == executor.actions[slot]), 140.0) {
+                executor.actions[slot] = choices[i];
+            }
             ui.end_row();
         }
     });
@@ -729,12 +891,12 @@ fn exec_actions(ui: &mut Ui, executor: &mut Executor, fader: bool) {
 
 fn cue_list(ui: &mut Ui, sequence: &mut crate::playback::Sequence, editor: &mut ExecEditor, open_entry: &mut Option<Entry>) {
     let id = sequence.id;
-    ui.label(RichText::new(format!("{} · {} cues", sequence.name, sequence.cues.len())).color(DIM));
+    ui.label(RichText::new(format!("{} · {} cues", sequence.name, sequence.cues.len())).color(DIM()));
     let mut remove = None;
     egui::ScrollArea::vertical().max_height(360.0).id_salt("cue-list").show(ui, |ui| {
         egui::Grid::new("cues").striped(true).spacing(vec2(8.0, 6.0)).min_row_height(44.0).show(ui, |ui| {
             for title in ["CUE", "NAME", "RUN", "TIME", "FADE", "DELAY", ""] {
-                ui.label(RichText::new(title).monospace().size(11.0).color(DIM));
+                ui.label(RichText::new(title).monospace().size(11.0).color(DIM()));
             }
             ui.end_row();
             for (position, cue) in sequence.cues.iter_mut().enumerate() {
@@ -785,8 +947,11 @@ fn cue_list(ui: &mut Ui, sequence: &mut crate::playback::Sequence, editor: &mut 
     if let Some(cue) = editor.cue.and_then(|p| sequence.cues.get(p)) {
         ui.separator();
         ui.label(RichText::new(format!("Cue {} values", cue.number)).strong());
+        if let Some(common) = &cue.common {
+            ui.label(RichText::new(format!("Universal: {}", common.summary())).monospace().color(DIM()));
+        }
         for (fixture, values) in &cue.values {
-            ui.label(RichText::new(format!("Fixture {fixture}: {}", values.summary())).monospace().color(DIM));
+            ui.label(RichText::new(format!("Fixture {fixture}: {}", values.summary())).monospace().color(DIM()));
         }
     }
 }

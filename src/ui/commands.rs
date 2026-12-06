@@ -241,12 +241,12 @@ impl Console {
         let modal = egui::Modal::new(Id::unique("copy-plan")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(RichText::new(format!("{} already in use", taken.join(", "))).size(17.0).strong());
-            ui.label(RichText::new("Overwrite replaces them, Merge adds to what they have.").color(DIM));
+            ui.label(RichText::new("Overwrite replaces them, Merge adds to what they have.").color(DIM()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for option in ["Overwrite", "Merge", "Cancel"] {
-                    let fill = if option == "Cancel" { PANEL2 } else { RED };
-                    if ui.add(egui::Button::new(RichText::new(option).size(16.0).color(TEXT)).fill(fill).min_size(vec2(130.0, 52.0))).clicked() {
+                    let fill = if option == "Cancel" { PANEL2() } else { RED };
+                    if ui.add(egui::Button::new(RichText::new(option).size(16.0).color(TEXT())).fill(fill).min_size(vec2(130.0, 52.0))).clicked() {
                         choice = Some(option);
                     }
                 }
@@ -312,7 +312,7 @@ impl Console {
                 all
             }
             Action::EditEffect { effect, .. } => vec![Ref::Effect(*effect)],
-            Action::Assign(_, page, exec) => {
+            Action::Assign(_, page, exec) | Action::AssignMaster(_, page, exec) => {
                 let page = page.unwrap_or(self.page);
                 return self.exec_locked(page, *exec).then(|| format!("Exec {page}.{exec} is locked"));
             }
@@ -330,12 +330,30 @@ impl Console {
         }
         match action {
             Action::ClearScreens { from, to, thru } => self.clear_screens(from, to, thru),
+            Action::CopyScreen { from, to, moving } => self.copy_screen(from, to, moving),
+            Action::LabelScreen(number, name) => self.label_screen(number, name),
+            Action::ScreenStyle(number, open) => self.screen_style(number, open),
             Action::DeleteSelection => self.delete_selection(),
             Action::Lock(verb, target) => {
                 let keys = self.lock_keys(&target)?;
                 self.run_lock(verb, keys)
             }
             Action::Park(on, ids) => self.park(on, ids),
+            Action::AssignIcon(icon, target) => {
+                let keys = match target {
+                    crate::command::IconTarget::Fixtures(ids) => ids.iter().map(|id| format!("fixture/{id}")).collect(),
+                    crate::command::IconTarget::Pool(target) => self.lock_keys(&target)?,
+                };
+                if keys.iter().any(|k| !k.contains('/')) {
+                    return Err("Name the number too, like Group 2 or Preset 4.1".into());
+                }
+                let result = self.link_icon(icon, &keys);
+                if result.is_ok() {
+                    self.function = None;
+                    self.function_source = None;
+                }
+                result
+            }
             Action::AssignView(ids, number) => {
                 if !self.show.views.contains_key(&number) {
                     return Err(format!("View {number} is empty: store it first"));
@@ -400,7 +418,8 @@ impl Console {
                     return Err(format!("{} is empty", reference.label()));
                 }
                 self.checkpoint();
-                self.style_editor = Some(reference.kind());
+                let (kind, number) = reference.kind();
+                self.style_editor = Some(super::history::StyleTarget::Slot(kind, number));
                 Ok(format!("Drawing the style of {}", reference.label()))
             }
             Action::Edit(objects) => {
@@ -426,6 +445,15 @@ impl Console {
                 self.exec_function(exec);
                 self.page = current;
                 Ok(format!("{} {number} on Exec {}.{exec}", pool_name(kind), page.unwrap_or(current)))
+            }
+            Action::AssignMaster(number, page, exec) => self.assign_master(number, page, exec),
+            Action::AssignLayout(objects) => {
+                let refs = self.existing(objects);
+                let Some(first) = refs.first() else { return Err("Those objects are empty".into()) };
+                self.function = Some(Function::Assign);
+                self.function_source = Some(first.kind());
+                self.layout_assign = refs.iter().map(|r| r.kind()).collect();
+                Ok(format!("Assign {} objects: tap a 2D view to place them", refs.len()))
             }
             Action::Run(objects) => match self.single(objects)? {
                 Ref::Effect(id) if self.show.effect(id).is_some() => {

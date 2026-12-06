@@ -14,6 +14,41 @@ pub(super) const SETUP_WIDTH: f32 = 96.0;
 const DOUBLE_TAP: f64 = 0.35;
 const HISTORY_LIMIT: usize = 1000;
 
+/// A save running away from the screen, so the console keeps playing while it writes.
+pub(super) struct Saving {
+    /// Automatic and quick backups show in the bottom bar; saving the show opens a window.
+    pub(super) quiet: bool,
+    pub(super) title: String,
+    pub(super) place: String,
+    pub(super) progress: file::Progress,
+    started: f64,
+    path: Option<PathBuf>,
+    done: std::sync::mpsc::Receiver<Result<String, String>>,
+    result: Option<Result<String, String>>,
+}
+
+impl Saving {
+    pub(super) fn fraction(&self) -> f32 {
+        if self.result.is_some() { 1.0 } else { self.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0 }
+    }
+}
+
+fn spawn_job(job: impl FnOnce() -> Result<String, String> + Send + 'static) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || {
+        let _ = sender.send(job());
+    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = sender.send(job());
+    }
+    receiver
+}
+
+/// The save window and bar stay up at least this long, so a fast save is still seen.
+const SAVING_SHOWN: f64 = 0.6;
+
 pub(super) fn timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
 }
@@ -48,6 +83,13 @@ impl Console {
                 pool_colours: self.show.pool_colours.clone(),
                 devices: self.show.devices,
                 actions: self.show.actions.clone(),
+                displays: self.displays.clone(),
+                stages: self.show.stages.clone(),
+                active_stage: self.show.active_stage(),
+                icons: self.show.icons.clone(),
+                icon_links: self.show.icon_links.clone(),
+                masters: self.show.masters.clone(),
+                group_levels: self.show.group_levels.clone(),
             },
             connection: self.settings.output.clone(),
             fixtures: FixtureList { groups: self.show.groups.clone(), fixtures: self.show.fixtures.clone(), pool_groups: self.show.pool_groups.clone(), types: self.show.types.clone() },
@@ -77,6 +119,12 @@ impl Console {
         show.pool_colours = common.pool_colours;
         show.devices = common.devices;
         show.actions = common.actions;
+        show.stages = common.stages;
+        show.stage = common.active_stage;
+        show.icons = if common.icons.is_empty() { crate::show::default_icons() } else { common.icons };
+        show.icon_links = common.icon_links;
+        show.group_levels = common.group_levels;
+        show.masters = if common.masters.is_empty() { crate::show::default_masters() } else { common.masters };
         show.normalize();
         self.show = show;
         self.settings.grid = common.grid;
@@ -87,6 +135,9 @@ impl Console {
         self.device = crate::screens::Device::Console;
         self.screens = self.pages[&self.page].screens.clone();
         self.fader_screens = common.fader_screens;
+        self.displays = common.displays;
+        self.display_states.clear();
+        self.focus_display = 0;
         self.backups = common.backups;
         self.main = Main::Grid;
         self.playback.clear();
@@ -98,6 +149,9 @@ impl Console {
     }
 
     pub(super) fn record(&mut self, command: &str) {
+        if self.message.is_ok() {
+            self.tc_note_command(command);
+        }
         let result = match &self.message {
             Ok(text) | Err(text) => text.clone(),
         };
@@ -107,6 +161,7 @@ impl Console {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn save_to(&mut self, path: &Path) -> Result<(), String> {
         let path = with_extension(path.to_path_buf());
         if let Some(stem) = path.file_stem() {
@@ -131,24 +186,108 @@ impl Console {
         self.path.clone().unwrap_or_else(|| file::shows_folder().join(format!("Autosave.{}", file::EXTENSION)))
     }
 
-    pub(super) fn backup_now(&mut self) -> Result<PathBuf, String> {
-        let path = self.backup_path();
-        let document = self.document();
-        file::add_backup(&path, &document, &timestamp(), self.backups.limit).map_err(|e| format!("Backup failed: {e}"))?;
-        Ok(path)
+    fn save_show(&mut self) {
+        match self.path.clone() {
+            Some(path) => self.start_save(&path),
+            None => self.save_as(),
+        }
     }
 
-    fn save_show(&mut self) {
-        let result = match self.path.clone() {
-            Some(path) => self.save_to(&path),
-            None => {
-                self.save_as();
-                return;
-            }
-        };
-        if let Err(error) = result {
-            self.message = Err(error);
+    /// Saves the show in the background with a window that shows how far it got.
+    pub(super) fn start_save(&mut self, path: &Path) {
+        if self.saving.is_some() {
+            self.message = Err("Still saving: wait for it to finish".into());
+            return;
         }
+        let path = with_extension(path.to_path_buf());
+        if let Some(stem) = path.file_stem() {
+            self.show.name = stem.to_string_lossy().into_owned();
+        }
+        let document = self.document();
+        let (name, parts) = (document.common.name.clone(), document.to_parts());
+        let progress = file::Progress::default();
+        let (target, report) = (path.clone(), progress.clone());
+        let done = spawn_job(move || {
+            file::save_parts(&target, &name, &parts, Some(&report)).map_err(|e| format!("Could not save {}: {e}", target.display()))?;
+            Ok(format!("Saved {} ({})", target.display(), size_label(file::file_size(&target))))
+        });
+        let place = path.display().to_string();
+        self.saving = Some(Saving { quiet: false, title: "Saving show".into(), place, progress, started: self.now, path: Some(path), done, result: None });
+    }
+
+    /// A backup into the show file, in the background: the bottom bar shows its progress.
+    pub(super) fn start_backup(&mut self, automatic: bool) {
+        if self.saving.is_some() {
+            return;
+        }
+        let path = self.backup_path();
+        let document = self.document();
+        let (parts, label, limit) = (document.to_parts(), timestamp(), self.backups.limit);
+        let progress = file::Progress::default();
+        let (target, report) = (path.clone(), progress.clone());
+        let done = spawn_job(move || {
+            file::add_backup_parts(&target, &parts, &label, limit, Some(&report)).map_err(|e| format!("Backup failed: {e}"))?;
+            Ok(format!("{} in {}", if automatic { "Automatic backup" } else { "Quick backup" }, target.display()))
+        });
+        let title = if automatic { "Auto saving..." } else { "Quick backup..." };
+        self.saving = Some(Saving { quiet: true, title: title.into(), place: path.display().to_string(), progress, started: self.now, path: None, done, result: None });
+    }
+
+    /// Picks up a finished save; the window or bar closes a moment later.
+    pub(super) fn saving_tick(&mut self, ctx: &egui::Context) {
+        let Some(saving) = &mut self.saving else { return };
+        if saving.result.is_none()
+            && let Ok(result) = saving.done.try_recv()
+        {
+            saving.result = Some(result);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        if saving.result.is_none() || self.now - saving.started < SAVING_SHOWN {
+            return;
+        }
+        let saving = self.saving.take().unwrap();
+        match saving.result.unwrap() {
+            Ok(text) => {
+                if let Some(path) = saving.path {
+                    self.path = Some(path);
+                }
+                self.message = Ok(text);
+            }
+            Err(error) => self.message = Err(error),
+        }
+    }
+
+    /// The window shown while the show is being saved.
+    pub(super) fn saving_dialog(&mut self, ctx: &egui::Context) {
+        let Some(saving) = &self.saving else { return };
+        if saving.quiet {
+            return;
+        }
+        let fraction = saving.fraction();
+        let failed = matches!(saving.result, Some(Err(_)));
+        egui::Modal::new(Id::unique("saving-show")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(&saving.title).size(18.0).strong());
+            ui.label(RichText::new(&saving.place).size(11.0).color(DIM()));
+            ui.add_space(10.0);
+            let colour = if failed { ERROR } else { ACCENT };
+            ui.add(egui::ProgressBar::new(fraction).desired_width(420.0).desired_height(22.0).fill(colour).text(RichText::new(format!("{:.0}%", fraction * 100.0)).monospace()));
+            ui.add_space(6.0);
+            let (note, colour) = match &saving.result {
+                None => ("Writing the show file…".to_string(), DIM()),
+                Some(Ok(_)) => ("Saved correctly".to_string(), crate::theme::GREEN),
+                Some(Err(error)) => (error.clone(), ERROR),
+            };
+            ui.label(RichText::new(note).color(colour));
+        });
+    }
+
+    /// The bottom bar while an automatic or quick backup runs: its name and a progress bar.
+    pub(super) fn saving_bar(&self, ui: &mut Ui) -> bool {
+        let Some(saving) = self.saving.as_ref().filter(|s| s.quiet) else { return false };
+        ui.add(egui::ProgressBar::new(saving.fraction()).desired_width(140.0).desired_height(14.0).fill(ACCENT));
+        ui.label(RichText::new(&saving.title).monospace().color(TEXT()));
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -161,10 +300,8 @@ impl Console {
             .set_file_name(format!("{}.{}", self.show.name, file::EXTENSION))
             .add_filter("LJ Buddy show", &[file::EXTENSION])
             .save_file();
-        if let Some(path) = picked
-            && let Err(error) = self.save_to(&path)
-        {
-            self.message = Err(error);
+        if let Some(path) = picked {
+            self.start_save(&path);
         }
     }
 
@@ -208,8 +345,8 @@ impl Console {
         let (rect, response) = ui.allocate_exact_size(vec2(SETUP_WIDTH, 56.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Setup"));
         let open = self.setup_open;
-        let (fill, ink) = if open { (ACCENT, crate::theme::BG) } else { (PANEL2, TEXT) };
-        ui.painter().rect(rect, 6.0, fill, Stroke::new(1.0, if open { ACCENT } else { LINE }), StrokeKind::Inside);
+        let (fill, ink) = if open { (ACCENT, crate::theme::BG()) } else { (PANEL2(), TEXT()) };
+        ui.painter().rect(rect, crate::theme::round(6.0), fill, Stroke::new(1.0, if open { ACCENT } else { LINE() }), StrokeKind::Inside);
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Setup", FontId::proportional(16.0), ink);
         if response.clicked() {
             self.setup_open = !self.setup_open;
@@ -224,15 +361,15 @@ impl Console {
         self.save_button_rect = rect;
         let painter = ui.painter();
         let open = self.save_menu;
-        painter.rect(rect, 6.0, if open { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if open { ACCENT } else { LINE }), StrokeKind::Inside);
-        painter.text(rect.center_top() + vec2(0.0, 9.0), Align2::CENTER_TOP, "Save", FontId::proportional(16.0), TEXT);
+        painter.rect(rect, crate::theme::round(6.0), if open { PANEL3() } else { PANEL2() }, Stroke::new(1.0, if open { ACCENT } else { LINE() }), StrokeKind::Inside);
+        painter.text(rect.center_top() + vec2(0.0, 9.0), Align2::CENTER_TOP, "Save", FontId::proportional(16.0), TEXT());
         let saved = if self.path.is_some() { self.show.name.clone() } else { "not saved".into() };
-        painter.with_clip_rect(rect.shrink(4.0)).text(rect.center_bottom() + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, saved, FontId::monospace(10.0), DIM);
+        painter.with_clip_rect(rect.shrink(4.0)).text(rect.center_bottom() + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, saved, FontId::monospace(10.0), DIM());
         if response.clicked() {
             match self.save_tap.take() {
                 Some(first) if now - first < DOUBLE_TAP => {
                     self.save_menu = false;
-                    self.message = self.backup_now().map(|path| format!("Quick backup in {}", path.display()));
+                    self.start_backup(false);
                 }
                 _ => self.save_tap = Some(now),
             }
@@ -257,13 +394,13 @@ impl Console {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(260.0);
                 let place = self.path.as_ref().map_or("Not saved yet".to_string(), |p| p.display().to_string());
-                ui.label(RichText::new(place).size(11.0).color(DIM));
+                ui.label(RichText::new(place).size(11.0).color(DIM()));
                 for action in ["New show", "Open show", "Save show", "Save show as"] {
                     if ui.add(egui::Button::new(RichText::new(action).size(16.0)).min_size(vec2(260.0, 52.0))).clicked() {
                         chosen = Some(action);
                     }
                 }
-                ui.label(RichText::new("Tap Save twice for a quick backup").size(11.0).color(DIM));
+                ui.label(RichText::new("Tap Save twice for a quick backup").size(11.0).color(DIM()));
             });
         });
         if let Some(action) = chosen {
@@ -285,11 +422,9 @@ impl Console {
 
     pub(super) fn auto_backup(&mut self, ctx: &egui::Context, now: f64) {
         let every = self.backups.minutes.max(1) as f64 * 60.0;
-        if now - self.last_backup >= every {
+        if now - self.last_backup >= every && self.saving.is_none() {
             self.last_backup = now;
-            if let Err(error) = self.backup_now() {
-                self.message = Err(error);
-            }
+            self.start_backup(true);
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((self.last_backup + every - now).max(1.0)));
     }
@@ -318,10 +453,10 @@ impl Console {
                         }
                     });
                 });
-                ui.label(RichText::new(note).color(DIM));
+                ui.label(RichText::new(note).color(DIM()));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(action).size(16.0).strong().color(TEXT)).fill(RED).min_size(vec2(160.0, 52.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(action).size(16.0).strong().color(TEXT())).fill(RED).min_size(vec2(160.0, 52.0))).clicked() {
                         decided = Some(true);
                     }
                     if big_button(ui, "Cancel", vec2(160.0, 52.0)).clicked() {
@@ -350,7 +485,7 @@ impl Console {
 
     pub(super) fn setup_backups(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Backups").size(20.0).strong());
-        ui.label(RichText::new("Every save keeps the previous save as a backup. Automatic backups go inside the same .buddy file (a zip you can open with WinRAR).").color(DIM));
+        ui.label(RichText::new("Every save keeps the previous save as a backup. Automatic backups go inside the same .buddy file (a zip you can open with WinRAR).").color(DIM()));
         ui.add_space(8.0);
         let BackupSettings { minutes, limit } = self.backups;
         egui::Grid::new("backup-settings").spacing(vec2(12.0, 8.0)).show(ui, |ui| {
@@ -380,10 +515,10 @@ impl Console {
         }
         ui.add_space(10.0);
         let path = self.backup_path();
-        ui.label(RichText::new(format!("{}  ·  {}", path.display(), size_label(file::file_size(&path)))).monospace().color(DIM));
+        ui.label(RichText::new(format!("{}  ·  {}", path.display(), size_label(file::file_size(&path)))).monospace().color(DIM()));
         let list = file::backups(&path).unwrap_or_default();
         if list.is_empty() {
-            ui.label(RichText::new("No backups yet").color(DIM));
+            ui.label(RichText::new("No backups yet").color(DIM()));
             return;
         }
         let mut restore = None;

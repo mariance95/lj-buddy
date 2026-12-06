@@ -42,7 +42,7 @@ impl Console {
                 ui.label(RichText::new(&action.name).size(16.0).color(ACCENT));
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     close = super::close_x(ui);
-                    if ui.add(egui::Button::new(RichText::new("Run").size(15.0).color(TEXT)).fill(RED).min_size(vec2(90.0, 44.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Run").size(15.0).color(TEXT())).fill(RED).min_size(vec2(90.0, 44.0))).clicked() {
                         run = true;
                     }
                 });
@@ -53,14 +53,14 @@ impl Console {
             let mut remove = None;
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 if action.lines.is_empty() {
-                    ui.label(RichText::new("No commands yet. Type one below and press Add, one line at a time.").color(DIM));
+                    ui.label(RichText::new("No commands yet. Type one below and press Add, one line at a time.").color(DIM()));
                 }
                 for (index, line) in action.lines.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{:>2}", index + 1)).monospace().color(DIM));
+                        ui.label(RichText::new(format!("{:>2}", index + 1)).monospace().color(DIM()));
                         ui.label(RichText::new(line).monospace().size(15.0));
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            let response = ui.add(egui::Button::new(RichText::new("Remove").size(13.0)).fill(PANEL2).min_size(vec2(80.0, 32.0)));
+                            let response = ui.add(egui::Button::new(RichText::new("Remove").size(13.0)).fill(PANEL2()).min_size(vec2(80.0, 32.0)));
                             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove line {}", index + 1)));
                             if response.clicked() {
                                 remove = Some(index);

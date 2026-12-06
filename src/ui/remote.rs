@@ -146,7 +146,7 @@ impl Console {
             match (sync.and_then(|s| s.run.as_ref()), &mut effect.run) {
                 (None, run) => *run = None,
                 (Some((fixtures, released)), run @ None) => {
-                    *run = Some(Run { fixtures: fixtures.clone(), started: now, released: released.then_some(now) });
+                    *run = Some(Run { fixtures: fixtures.clone(), started: now, released: released.then_some(now), trick: Default::default() });
                 }
                 (Some((fixtures, released)), Some(run)) => {
                     run.fixtures = fixtures.clone();
@@ -354,7 +354,7 @@ impl Console {
         use egui::{RichText, vec2};
         use crate::theme::{ACCENT, DIM, ERROR, GREEN};
         ui.label(RichText::new("Webserver").size(20.0).strong());
-        ui.label(RichText::new("Tablets and phones on the same network open the console in their browser. Everything is shared with this console except Setup and Save.").color(DIM));
+        ui.label(RichText::new("Tablets and phones on the same network open the console in their browser. Everything is shared with this console except Setup and Save.").color(DIM()));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Websocket").size(15.0));
@@ -396,16 +396,16 @@ impl Console {
         });
         ui.add_space(12.0);
         match self.web_status() {
-            Ok(status) => ui.label(RichText::new(status).size(15.0).color(if self.settings.web.enabled { GREEN } else { DIM })),
+            Ok(status) => ui.label(RichText::new(status).size(15.0).color(if self.settings.web.enabled { GREEN } else { DIM() })),
             Err(error) => ui.label(RichText::new(error).size(15.0).color(ERROR)),
         };
         let address = self.web_address();
         let shown = if address.starts_with("0.0.0.0") { address.replacen("0.0.0.0", "<this PC's IP>", 1) } else { address };
-        ui.label(RichText::new(format!("http://{shown}")).size(26.0).strong().color(if self.settings.web.enabled { ACCENT } else { DIM }));
-        ui.label(RichText::new("Windows may ask to let LJ Buddy through the firewall the first time: allow it on private networks.").color(DIM));
+        ui.label(RichText::new(format!("http://{shown}")).size(26.0).strong().color(if self.settings.web.enabled { ACCENT } else { DIM() }));
+        ui.label(RichText::new("Windows may ask to let LJ Buddy through the firewall the first time: allow it on private networks.").color(DIM()));
         ui.add_space(16.0);
         ui.label(RichText::new("Layouts").size(18.0).strong());
-        ui.label(RichText::new(format!("Tablets and phones have their own screens and grid on every page. Showing page {}, screen 1.", self.page)).color(DIM));
+        ui.label(RichText::new(format!("Tablets and phones have their own screens and grid on every page. Showing page {}, screen 1.", self.page)).color(DIM()));
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             for device in [crate::screens::Device::Tablet, crate::screens::Device::Phone] {
@@ -426,26 +426,26 @@ impl Console {
         let (frame, response) = ui.allocate_exact_size(size + vec2(16.0, 16.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} preview", device.name())));
         let painter = ui.painter();
-        painter.rect(frame, 12.0, egui::Color32::from_gray(20), Stroke::new(2.0, if response.hovered() { ACCENT } else { LINE }), StrokeKind::Inside);
+        painter.rect(frame, crate::theme::round(12.0), egui::Color32::from_gray(20), Stroke::new(2.0, if response.hovered() { ACCENT } else { LINE() }), StrokeKind::Inside);
         let area = frame.shrink(8.0);
-        painter.rect_filled(area, 2.0, BG);
+        painter.rect_filled(area, crate::theme::round(2.0), BG());
         let grid = if device == Device::Tablet { self.show.devices.tablet } else { self.show.devices.phone };
         let cell = vec2(area.width() / grid.columns as f32, area.height() / grid.rows as f32);
         for y in 0..grid.rows {
             for x in 0..grid.columns {
                 let rect = egui::Rect::from_min_size(area.min + vec2(x as f32 * cell.x, y as f32 * cell.y), cell).shrink(0.5);
-                painter.rect_stroke(rect, 1.0, Stroke::new(1.0, egui::Color32::from_gray(30)), StrokeKind::Inside);
+                painter.rect_stroke(rect, crate::theme::round(1.0), Stroke::new(1.0, egui::Color32::from_gray(30)), StrokeKind::Inside);
             }
         }
         let screen = self.pages.get(&self.page).and_then(|p| p.screens_for(device).first().cloned()).unwrap_or_default();
         for panel in &screen.panels {
             let a = panel.area;
             let rect = egui::Rect::from_min_size(area.min + vec2(a.x as f32 * cell.x, a.y as f32 * cell.y), vec2(a.w as f32 * cell.x, a.h as f32 * cell.y)).shrink(1.5);
-            painter.rect(rect, 2.0, PANEL3, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
-            painter.with_clip_rect(rect).text(rect.center(), Align2::CENTER_CENTER, panel.view.name(), FontId::proportional(10.0), TEXT);
+            painter.rect(rect, crate::theme::round(2.0), PANEL3(), Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
+            painter.with_clip_rect(rect).text(rect.center(), Align2::CENTER_CENTER, panel.view.name(), FontId::proportional(10.0), TEXT());
         }
         if screen.panels.is_empty() {
-            painter.text(area.center(), Align2::CENTER_CENTER, "Empty", FontId::proportional(13.0), DIM);
+            painter.text(area.center(), Align2::CENTER_CENTER, "Empty", FontId::proportional(13.0), DIM());
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -502,7 +502,7 @@ impl Console {
             egui::vec2(available.width(), available.width() / aspect)
         };
         let area = egui::Rect::from_center_size(available.center(), size);
-        ui.painter().rect_stroke(area.expand(4.0), 10.0, egui::Stroke::new(2.0, crate::theme::ACCENT), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(area.expand(4.0), crate::theme::round(10.0), egui::Stroke::new(2.0, crate::theme::ACCENT), egui::StrokeKind::Outside);
         area
     }
 
@@ -521,7 +521,7 @@ impl Console {
 
     pub(super) fn device_done(&mut self, ui: &mut egui::Ui) {
         use egui::{RichText, vec2};
-        let done = ui.add(egui::Button::new(RichText::new("Done").strong().size(16.0).color(crate::theme::BG)).fill(crate::theme::ACCENT).min_size(vec2(96.0, 48.0)));
+        let done = ui.add(egui::Button::new(RichText::new("Done").strong().size(16.0).color(crate::theme::INK)).fill(crate::theme::ACCENT).min_size(vec2(96.0, 48.0)));
         ui.label(RichText::new(format!("Editing {} layout", self.device.name())).strong().size(15.0).color(crate::theme::ACCENT));
         if done.clicked() {
             self.sync_page();

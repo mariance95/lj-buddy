@@ -2,7 +2,7 @@ use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2
 
 use super::Console;
 use crate::show::{Kind, Look};
-use crate::theme::{ACCENT, DIM, LINE};
+use crate::theme::{ACCENT, DIM, LINE, TEXT};
 
 type V3 = [f32; 3];
 
@@ -110,16 +110,16 @@ pub(super) enum Axis {
 impl Axis {
     pub fn name(self) -> &'static str {
         match self {
-            Axis::Local => "Local",
-            Axis::Group => "Group",
-            Axis::World => "World",
+            Axis::Local => "Local Axis",
+            Axis::Group => "Group Axis",
+            Axis::World => "World Axis",
         }
     }
 }
 
 pub(super) const ALIGNS: [&str; 4] = [">", "<", "<>", "><"];
 
-fn align_factor(mode: u8, index: usize, count: usize) -> f32 {
+pub(super) fn align_factor(mode: u8, index: usize, count: usize) -> f32 {
     if count < 2 {
         return 0.0;
     }
@@ -298,12 +298,27 @@ impl Console {
         }
     }
 
+    /// A typed X, Y or Z position is where every selected fixture goes, on any axis mode:
+    /// the same number the fixture sheet shows.
+    pub(super) fn world_set(&mut self, axis: usize, value: f32) -> bool {
+        if self.world_tool != WorldTool::Move || axis >= 3 {
+            return false;
+        }
+        let ids = self.show.selection.clone();
+        for fixture in self.show.fixtures.iter_mut().filter(|f| ids.contains(&f.id)) {
+            fixture.place.offset[axis] = value;
+        }
+        self.show.fresh |= !ids.is_empty();
+        true
+    }
+
     pub(super) fn world_turn(&mut self, axis: usize, steps: f32) {
         let ids = self.show.selection.clone();
         if ids.is_empty() {
             self.message = Err("Select fixtures to place them in 3D".into());
             return;
         }
+        self.show.fresh = true;
         match self.world_tool {
             WorldTool::Move if axis < 3 => {
                 let distance = steps * 0.05;
@@ -366,10 +381,10 @@ impl Console {
                     *value = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
                 }
                 let painter = ui.painter();
-                painter.rect_filled(track, 4.0, Color32::from_gray(20));
-                painter.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * *value, track.height())), 4.0, ACCENT.gamma_multiply(0.8));
+                painter.rect_filled(track, crate::theme::round(4.0), Color32::from_gray(20));
+                painter.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * *value, track.height())), crate::theme::round(4.0), ACCENT.gamma_multiply(0.8));
                 painter.circle(pos2(track.left() + track.width() * *value, track.center().y), 11.0, Color32::from_gray(60), Stroke::new(2.0, ACCENT));
-                ui.label(egui::RichText::new(format!("{:.0}%", *value * 100.0)).monospace().color(DIM));
+                ui.label(egui::RichText::new(format!("{:.0}%", *value * 100.0)).monospace().color(DIM()));
             });
         };
         slider(ui, "Beam", &mut view.beam);
@@ -382,16 +397,23 @@ impl Console {
         if ui.add(egui::Button::new(egui::RichText::new("Reset camera").size(15.0)).min_size(vec2(160.0, 44.0))).clicked() {
             *view = View3d { yaw: View3d::default().yaw, pitch: View3d::default().pitch, distance: View3d::default().distance, target: View3d::default().target, ..*view };
         }
-        ui.label(egui::RichText::new("Left drag orbits, right drag pans, middle drag or the wheel zooms. 1 square = 1 m").size(12.0).color(DIM));
+        ui.label(egui::RichText::new("Left drag orbits, right drag pans, middle drag or the wheel zooms. 1 square = 1 m").size(12.0).color(DIM()));
     }
 
-    pub(super) fn stage3d(&mut self, ui: &mut Ui) {
+    /// The active Stage View: the one chosen in the pool, or the first.
+    pub(super) fn current_stage(&self) -> Option<u16> {
+        self.show.active_stage()
+    }
+
+    pub(super) fn stage3d(&mut self, ui: &mut Ui, link: u16) {
+        let current = self.current_stage();
+        let pinned = (link > 0 && current != Some(link)).then(|| self.show.stages.get(&link).map(|s| s.places.clone())).flatten();
         let mut view = self.view3d;
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "3D view"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Stage view"));
         let rect = response.rect;
         let painter = painter.with_clip_rect(rect);
-        painter.rect(rect, 4.0, Color32::from_rgb(6, 7, 10), Stroke::new(1.0, LINE), StrokeKind::Inside);
+        painter.rect(rect, crate::theme::round(4.0), Color32::from_rgb(6, 7, 10), Stroke::new(1.0, LINE()), StrokeKind::Inside);
         let delta = response.drag_delta();
         let (primary, middle, secondary, touches) = ui.input(|i| (i.pointer.primary_down(), i.pointer.middle_down(), i.pointer.secondary_down(), i.multi_touch()));
         if let Some(touch) = touches {
@@ -408,7 +430,7 @@ impl Console {
                 view.distance = (view.distance * (1.0 + delta.y * 0.005)).clamp(4.0, 60.0);
             } else if primary {
                 view.yaw -= delta.x * 0.01;
-                view.pitch = (view.pitch + delta.y * 0.01).clamp(0.05, 1.5);
+                view.pitch = (view.pitch + delta.y * 0.01).clamp(-1.55, 1.55);
             }
         }
         if response.hovered() {
@@ -433,8 +455,15 @@ impl Console {
         }
         let now = ui.input(|i| i.time);
         let mut looks = self.live(now);
-        if let Some(view) = self.current_view.and_then(|n| self.show.views.get(&n)) {
-            looks.retain(|l| view.fixtures.contains_key(&l.id));
+        match (&pinned, current) {
+            (Some(places), _) => {
+                looks.retain(|l| places.contains_key(&l.id));
+                for look in &mut looks {
+                    look.place = places[&look.id];
+                }
+            }
+            (None, Some(number)) => looks.retain(|l| self.show.in_stage(number, l.id)),
+            (None, None) => looks.clear(),
         }
         looks.sort_by(|a, b| camera.depth(fixture_position(b)).total_cmp(&camera.depth(fixture_position(a))));
         let haze = view.haze;
@@ -510,7 +539,24 @@ impl Console {
         if response.clicked()
             && let Some((id, _)) = nearest
         {
-            self.show.toggle(id);
+            self.tap_fixture(id, ui.input(|i| i.modifiers.command));
+        }
+        // Drawn last so the fixtures never cover it.
+        let button = Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(96.0, 26.0));
+        let picker = ui.put(button, egui::Button::new(egui::RichText::new("Camera     ").size(13.0).color(TEXT())).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, Color32::from_gray(110))));
+        super::caret(ui.painter(), egui::pos2(button.right() - 16.0, button.center().y), TEXT());
+        picker.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Camera presets"));
+        let cameras = [
+            ("Front", 0.0, 0.15),
+            ("Back", std::f32::consts::PI, 0.15),
+            ("Left", -std::f32::consts::FRAC_PI_2, 0.15),
+            ("Right", std::f32::consts::FRAC_PI_2, 0.15),
+            ("Top", 0.0, 1.55),
+            ("Bottom", 0.0, -1.55),
+        ];
+        let names: Vec<String> = cameras.iter().map(|(name, _, _)| name.to_string()).collect();
+        if let Some(i) = super::hold_menu(ui, &picker, &names, None, 120.0) {
+            (view.yaw, view.pitch) = (cameras[i].1, cameras[i].2);
         }
         self.view3d = view;
     }
@@ -625,7 +671,7 @@ impl Console {
         parts.sort_by(|a, b| b.0.total_cmp(&a.0));
         painter.extend(parts.into_iter().map(|(_, shape)| shape));
         if let Some(label) = camera.project(add(position, [0.0, 0.6, 0.0])) {
-            painter.text(label, egui::Align2::CENTER_BOTTOM, look.id.to_string(), egui::FontId::monospace(10.0), if selected { ACCENT } else { DIM });
+            painter.text(label, egui::Align2::CENTER_BOTTOM, look.id.to_string(), egui::FontId::monospace(10.0), if selected { ACCENT } else { DIM() });
         }
     }
 }

@@ -179,7 +179,7 @@ fn draw_ramp(painter: &Painter, rect: Rect, stops: &[crate::effects::Stop]) {
         let x = i as f32 / steps as f32;
         let c = crate::effects::ramp_colour(stops, x);
         let part = Rect::from_min_size(pos2(rect.left() + x * rect.width(), rect.top()), vec2(rect.width() / steps as f32 + 1.0, rect.height()));
-        painter.rect_filled(part, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
+        painter.rect_filled(part, crate::theme::round(0.0), Color32::from_rgb(c[0], c[1], c[2]));
     }
 }
 
@@ -199,7 +199,7 @@ fn draw_phasing(painter: &Painter, rect: Rect, phasing: Phasing, colour: Color32
             pos2(rect.left() + i as f32 * width + 2.0, rect.bottom() - height * rect.height()),
             pos2(rect.left() + (i + 1) as f32 * width - 2.0, rect.bottom()),
         );
-        painter.rect_filled(bar, 1.0, colour);
+        painter.rect_filled(bar, crate::theme::round(1.0), colour);
     }
 }
 
@@ -274,7 +274,7 @@ impl Console {
         self.form_picker = false;
     }
 
-    fn effect_dirty(&self) -> bool {
+    pub(super) fn effect_dirty(&self) -> bool {
         match self.effect_edit {
             Some(DRAFT) => self.show.effect(DRAFT).is_some(),
             Some(id) => match (self.show.effect(id), &self.effect_original) {
@@ -300,10 +300,10 @@ impl Console {
                     }
                 });
             });
-            ui.label(RichText::new(format!("{name} has changes that are not stored. Store them or ignore them?")).color(DIM));
+            ui.label(RichText::new(format!("{name} has changes that are not stored. Store them or ignore them?")).color(DIM()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT)).fill(RED).min_size(vec2(130.0, 52.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Store").strong().size(16.0).color(TEXT())).fill(RED).min_size(vec2(130.0, 52.0))).clicked() {
                     choice = Some("Store");
                 }
                 if ui.add(egui::Button::new(RichText::new("Ignore").size(16.0)).min_size(vec2(130.0, 52.0))).clicked() {
@@ -344,7 +344,7 @@ impl Console {
         }
         let anchor = self.effects_button;
         let frame = egui::Frame::new()
-            .fill(PANEL)
+            .fill(PANEL())
             .stroke(Stroke::new(1.0, PINK))
             .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 8, se: 0 })
             .inner_margin(egui::Margin::same(12));
@@ -362,7 +362,7 @@ impl Console {
             }));
         });
         let tab = Rect::from_min_max(pos2(anchor.left() - 7.0, anchor.top() + 8.0), pos2(anchor.left(), anchor.bottom()));
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("effects-tab"))).rect_filled(tab, 0.0, PINK);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("effects-tab"))).rect_filled(tab, crate::theme::round(0.0), PINK);
         let fitted = Self::fit_drawer(ctx, &area.response, pivot);
         self.form_menu(ctx, fitted);
         self.effect_store_dialog(ctx);
@@ -380,7 +380,7 @@ impl Console {
                 ui.add_sized(vec2(90.0, 48.0), egui::Label::new(RichText::new(group.name().to_uppercase()).monospace().color(group.tint())));
                 for target in targets {
                     let taken = used.contains(&target);
-                    let response = ui.add_enabled(!taken, egui::Button::new(RichText::new(target.name()).size(15.0)).fill(PANEL3).min_size(vec2(120.0, 48.0)));
+                    let response = ui.add_enabled(!taken, egui::Button::new(RichText::new(target.name()).size(15.0)).fill(PANEL3()).min_size(vec2(120.0, 48.0)));
                     labeled(&response, format!("Effect {}", target.name()));
                     if response.clicked() {
                         chosen = Some(target);
@@ -389,7 +389,7 @@ impl Console {
             });
         }
         if available.is_empty() {
-            ui.label(RichText::new("Add fixtures in Setup first").color(DIM));
+            ui.label(RichText::new("Add fixtures in Setup first").color(DIM()));
         }
         chosen
     }
@@ -407,7 +407,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Add an attribute").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT())).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     labeled(&response, "Close".into());
                     close = response.clicked();
                 });
@@ -465,17 +465,17 @@ impl Console {
         let painter = ui.painter();
         let mut shapes = vec![
             Shape::rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 2, se: 2 }, Color32::from_rgb(34, 18, 30)),
-            Shape::rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), 0.0, PINK),
+            Shape::rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(rect.width(), 2.0)), crate::theme::round(0.0), PINK),
         ];
         let mut x = rect.left() + 12.0;
-        for (text, colour, size) in [("FX", PINK, 20.0), ("Buddy", TEXT, 20.0), ("  Editor", DIM, 15.0)] {
+        for (text, colour, size) in [("FX", PINK, 20.0), ("Buddy", TEXT(), 20.0), ("  Editor", DIM(), 15.0)] {
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), colour);
             let (width, height) = (galley.size().x, galley.size().y);
             shapes.push(Shape::galley(pos2(x, rect.center().y - height / 2.0), galley, colour));
             x += width;
         }
         let note = if inert { "add an attribute to start" } else { "LJ BUDDY" };
-        let colour = if inert { PINK } else { DIM };
+        let colour = if inert { PINK } else { DIM() };
         let galley = painter.layout_no_wrap(note.to_string(), FontId::monospace(11.0), colour);
         let at = rect.right_center() - vec2(12.0 + galley.size().x, galley.size().y / 2.0);
         shapes.push(Shape::galley(at, galley, colour));
@@ -541,7 +541,7 @@ impl Console {
         ui.add_space(8.0);
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
-            ui.label(RichText::new("SELECTION").monospace().color(DIM));
+            ui.label(RichText::new("SELECTION").monospace().color(DIM()));
             let current = &effect.layers[selected];
             let (scope_now, relative_now, own) = (effect.scope_of(current), effect.relative_of(current), effect.fixtures_of(current).len());
             ui.label(RichText::new(current.target.name()).size(14.0).strong().color(PINK));
@@ -551,7 +551,7 @@ impl Console {
                     effect.set_layer_mode(selected, Some(scope), None, take);
                 }
             }
-            ui.label(RichText::new("|").size(20.0).color(DIM));
+            ui.label(RichText::new("|").size(20.0).color(DIM()));
             for (relative, name) in [(false, "Absolute"), (true, "Relative")] {
                 if ui.add(egui::Button::selectable(relative_now == relative, RichText::new(name).size(15.0)).min_size(vec2(100.0, 44.0))).clicked() && relative != relative_now {
                     effect.set_layer_mode(selected, None, Some(relative), None);
@@ -560,11 +560,6 @@ impl Console {
             if scope_now == Scope::Selective && ui.add(egui::Button::new(RichText::new("Take selection").size(15.0)).min_size(vec2(140.0, 44.0))).clicked() {
                 effect.set_layer_mode(selected, None, None, Some(self.show.selection.clone()));
             }
-            let info = match scope_now {
-                Scope::Universal => format!("Runs on the selection when it starts (or on every fixture that fits). Preview: {}", preview.len()),
-                Scope::Selective => format!("Only its own {own} fixtures"),
-            };
-            ui.label(RichText::new(info).color(DIM));
         });
         section_back(ui, section, row.response.rect);
         ui.add_space(10.0);
@@ -579,12 +574,12 @@ impl Console {
 
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
-            ui.label(RichText::new("FORM").monospace().color(DIM));
+            ui.label(RichText::new("FORM").monospace().color(DIM()));
             let (rect, response) = ui.allocate_exact_size(vec2(220.0, 44.0), Sense::click());
             labeled(&response, "Form".into());
             let painter = ui.painter();
             let open = self.form_picker;
-            painter.rect(rect, 4.0, if open { PANEL3 } else { PANEL2 }, Stroke::new(1.0, if open { PINK } else { LINE }), StrokeKind::Inside);
+            painter.rect(rect, crate::theme::round(4.0), if open { PANEL3() } else { PANEL2() }, Stroke::new(1.0, if open { PINK } else { LINE() }), StrokeKind::Inside);
             let thumb = Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2(if position { 32.0 } else { 56.0 }, 32.0));
             let name = if layer.target == EffectTarget::ColourMix {
                 draw_ramp(painter, thumb, &layer.ramp);
@@ -596,28 +591,28 @@ impl Console {
                 draw_form(painter, thumb, layer.form, layer.duty.from, &self.show.forms, Stroke::new(2.0, PINK));
                 layer.form.name(&self.show.forms)
             };
-            painter.text(pos2(thumb.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(15.0), TEXT);
-            super::dropdown_arrow(painter, rect, DIM);
+            painter.text(pos2(thumb.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(15.0), TEXT());
+            super::dropdown_arrow(painter, rect, DIM());
             if response.clicked() {
                 self.form_picker = !self.form_picker;
                 self.form_anchor = rect;
             }
             ui.add_space(20.0);
-            ui.label(RichText::new("PHASE").monospace().color(DIM));
+            ui.label(RichText::new("PHASE").monospace().color(DIM()));
             for phasing in Phasing::ALL {
                 let selected = layer.phasing == phasing;
                 let (rect, response) = ui.allocate_exact_size(vec2(64.0, 44.0), Sense::click());
                 labeled(&response, phasing.name().into());
                 let painter = ui.painter();
-                painter.rect(rect, 4.0, if selected { PINK.gamma_multiply(0.25) } else { PANEL2 }, Stroke::new(1.0, if selected { PINK } else { LINE }), StrokeKind::Inside);
-                draw_phasing(painter, rect.shrink2(vec2(12.0, 9.0)), phasing, if selected { PINK } else { DIM });
+                painter.rect(rect, crate::theme::round(4.0), if selected { PINK.gamma_multiply(0.25) } else { PANEL2() }, Stroke::new(1.0, if selected { PINK } else { LINE() }), StrokeKind::Inside);
+                draw_phasing(painter, rect.shrink2(vec2(12.0, 9.0)), phasing, if selected { PINK } else { DIM() });
                 if response.clicked() {
                     layer.phasing = phasing;
                 }
             }
             if position {
                 ui.add_space(20.0);
-                ui.label(RichText::new("ANGLE").monospace().color(DIM));
+                ui.label(RichText::new("ANGLE").monospace().color(DIM()));
                 let angle = super::setup::value_button(ui, format!("{:.0}°", layer.rotation.rem_euclid(360.0)), "Angle".into(), vec2(80.0, 44.0));
                 let steps = super::setup::value_steps(ui, &angle);
                 if steps != 0.0 {
@@ -633,7 +628,7 @@ impl Console {
         let section = ui.painter().add(Shape::Noop);
         let row = ui.horizontal(|ui| {
             for (name, groups) in [("GROUPS", true), ("BLOCKS", false)] {
-                ui.label(RichText::new(name).monospace().color(DIM));
+                ui.label(RichText::new(name).monospace().color(DIM()));
                 let value = if groups { layer.groups } else { layer.blocks };
                 let field = super::setup::value_button(ui, value.max(1).to_string(), format!("Effect {}", name.to_lowercase()), vec2(64.0, 40.0));
                 let steps = super::setup::value_steps(ui, &field);
@@ -647,7 +642,7 @@ impl Console {
                 }
                 ui.add_space(14.0);
             }
-            ui.label(RichText::new("DIRECTION").monospace().color(DIM));
+            ui.label(RichText::new("DIRECTION").monospace().color(DIM()));
             for direction in crate::effects::Direction::ALL {
                 if ui.add(egui::Button::selectable(layer.direction == direction, RichText::new(direction.name()).size(14.0)).min_size(vec2(90.0, 40.0))).clicked() {
                     layer.direction = direction;
@@ -678,6 +673,8 @@ impl Console {
                     }
                 }
             }
+            ui.separator();
+            self.mspeed_picker(ui, &mut effect);
         });
         section_back(ui, section, row.response.rect);
         effect.layers[selected] = layer;
@@ -691,6 +688,7 @@ impl Console {
             stored.relative = effect.relative;
             stored.fixtures = effect.fixtures;
             stored.layers = effect.layers;
+            stored.mspeed = effect.mspeed;
         }
         if form != custom
             && let Some(form) = form
@@ -704,16 +702,38 @@ impl Console {
         Self::finish_title(ui, title, inert, bleed);
     }
 
+    /// M. Speed: the master speed that runs this effect, or None for its own speed.
+    fn mspeed_picker(&self, ui: &mut Ui, effect: &mut Effect) {
+        let name = |number: Option<u8>| match number {
+            None => "None".to_string(),
+            Some(n) => self.show.masters.get(n as usize - 1).map_or_else(|| format!("MS {n}"), |m| format!("{n} {}", m.name)),
+        };
+        ui.vertical(|ui| {
+            ui.label(RichText::new("M. SPEED").monospace().size(10.0).color(DIM()));
+            let values: Vec<Option<u8>> = std::iter::once(None).chain((1..=self.show.masters.len() as u8).map(Some)).collect();
+            let choices: Vec<String> = values
+                .iter()
+                .map(|choice| match choice {
+                    Some(n) => format!("{} · {:.0} BPM", name(*choice), self.show.masters[*n as usize - 1].bpm),
+                    None => "None".into(),
+                })
+                .collect();
+            if let Some(i) = super::hold_combo(ui, "", &choices, values.iter().position(|v| *v == effect.mspeed), 180.0) {
+                effect.mspeed = values[i];
+            }
+        });
+    }
+
     fn param_button(&mut self, ui: &mut Ui, id: u32, layer_index: usize, param: EffectParam, layer: &mut Layer) -> Option<Entry> {
         let (rect, response) = ui.allocate_exact_size(vec2(PARAM_WIDTH, 56.0), Sense::click_and_drag());
         labeled(&response, param.name().into());
         let painter = ui.painter();
-        let fill = if response.dragged() || response.hovered() { PANEL3 } else { PANEL2 };
-        painter.rect(rect, 4.0, fill, Stroke::new(1.0, if response.dragged() { PINK } else { LINE }), StrokeKind::Inside);
-        painter.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, param.name().to_uppercase(), FontId::monospace(10.0), DIM);
+        let fill = if response.dragged() || response.hovered() { PANEL3() } else { PANEL2() };
+        painter.rect(rect, crate::theme::round(4.0), fill, Stroke::new(1.0, if response.dragged() { PINK } else { LINE() }), StrokeKind::Inside);
+        painter.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, param.name().to_uppercase(), FontId::monospace(10.0), DIM());
         let text = param.get(layer).label(param.unit());
         let size = if text.chars().count() > 9 { 12.0 } else { 15.0 };
-        painter.with_clip_rect(rect.shrink(2.0)).text(rect.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, text, FontId::monospace(size), TEXT);
+        painter.with_clip_rect(rect.shrink(2.0)).text(rect.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, text, FontId::monospace(size), TEXT());
         if response.drag_started() {
             self.value_drag = 0.0;
         }
@@ -766,14 +786,14 @@ impl Console {
                         labeled(&response, format!("Form {name}"));
                         let painter = ui.painter();
                         let selected = form.is_some_and(|f| f == layer.form) || path.is_some_and(|p| p == layer.path);
-                        painter.rect(rect, 4.0, if selected { PINK.gamma_multiply(0.25) } else { PANEL2 }, Stroke::new(1.0, if selected { PINK } else { LINE }), StrokeKind::Inside);
+                        painter.rect(rect, crate::theme::round(4.0), if selected { PINK.gamma_multiply(0.25) } else { PANEL2() }, Stroke::new(1.0, if selected { PINK } else { LINE() }), StrokeKind::Inside);
                         let thumb = Rect::from_min_size(rect.min + vec2(10.0, 6.0), vec2(104.0, 40.0));
                         match (form, path) {
                             (Some(form), _) => draw_form(painter, thumb, form, layer.duty.from, &self.show.forms, Stroke::new(2.0, PINK)),
                             (_, Some(path)) => draw_path(painter, thumb, path, &self.show.forms, Stroke::new(2.0, PINK)),
                             _ => {}
                         }
-                        painter.text(rect.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, &name, FontId::proportional(13.0), TEXT);
+                        painter.text(rect.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, &name, FontId::proportional(13.0), TEXT());
                         let custom = match (form, path) {
                             (Some(Form::Custom(id)), _) | (_, Some(Path::Custom(id))) => Some(id),
                             _ => None,
@@ -793,11 +813,11 @@ impl Console {
                     }
                     let (rect, response) = ui.allocate_exact_size(vec2(124.0, 74.0), Sense::click());
                     labeled(&response, "New custom form".into());
-                    ui.painter().rect(rect, 4.0, PANEL3, Stroke::new(1.0, PINK), StrokeKind::Inside);
+                    ui.painter().rect(rect, crate::theme::round(4.0), PANEL3(), Stroke::new(1.0, PINK), StrokeKind::Inside);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+ Custom", FontId::proportional(15.0), PINK);
                     add = response.clicked();
                 });
-                ui.label(RichText::new("Hold a custom form to delete it").size(12.0).color(DIM));
+                ui.label(RichText::new("Hold a custom form to delete it").size(12.0).color(DIM()));
             });
         });
         if add {
@@ -830,17 +850,17 @@ impl Console {
         let mut chosen = None;
         let area = egui::Area::new(Id::unique("palette-picker")).order(egui::Order::Foreground).fixed_pos(self.form_anchor.left_bottom() + vec2(0.0, 4.0)).constrain(true).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("PALETTE").monospace().color(DIM));
+                ui.label(RichText::new("PALETTE").monospace().color(DIM()));
                 for (index, (name, colours)) in crate::effects::PALETTES.iter().enumerate() {
                     let (rect, response) = ui.allocate_exact_size(vec2(320.0, 44.0), Sense::click());
                     labeled(&response, format!("Palette {name}"));
                     let selected = layer.palette == *name;
-                    ui.painter().rect(rect, 4.0, if selected { PINK.gamma_multiply(0.25) } else { PANEL2 }, Stroke::new(1.0, if selected { PINK } else { LINE }), StrokeKind::Inside);
+                    ui.painter().rect(rect, crate::theme::round(4.0), if selected { PINK.gamma_multiply(0.25) } else { PANEL2() }, Stroke::new(1.0, if selected { PINK } else { LINE() }), StrokeKind::Inside);
                     for (i, colour) in colours.iter().enumerate() {
                         let square = Rect::from_min_size(rect.min + vec2(8.0 + i as f32 * 22.0, 11.0), vec2(20.0, 22.0));
-                        ui.painter().rect_filled(square, 2.0, Color32::from_rgb(colour[0], colour[1], colour[2]));
+                        ui.painter().rect_filled(square, crate::theme::round(2.0), Color32::from_rgb(colour[0], colour[1], colour[2]));
                     }
-                    ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, *name, FontId::proportional(14.0), TEXT);
+                    ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, *name, FontId::proportional(14.0), TEXT());
                     if response.clicked() {
                         chosen = Some(index);
                     }
@@ -869,10 +889,10 @@ impl Console {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         labeled(&response, "Colour ramp".into());
         let painter = ui.painter_at(rect);
-        painter.rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        painter.rect(rect, crate::theme::round(6.0), BG(), Stroke::new(1.0, LINE()), StrokeKind::Inside);
         let bar = Rect::from_min_max(rect.min + vec2(24.0, 26.0), pos2(rect.right() - 24.0, rect.bottom() - 48.0));
         draw_ramp(&painter, bar, &layer.ramp);
-        painter.rect_stroke(bar, 2.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
+        painter.rect_stroke(bar, crate::theme::round(2.0), Stroke::new(1.0, LINE()), StrokeKind::Outside);
         let marker_y = bar.bottom() + 20.0;
         let x_of = |at: f32| bar.left() + at * bar.width();
         let at_of = |x: f32| ((x - bar.left()) / bar.width()).clamp(0.0, 0.999);
@@ -906,22 +926,22 @@ impl Console {
             let at = pos2(x_of(x.min(0.999)), bar.top() - 8.0);
             painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
             if preview.len() <= 16 {
-                painter.text(at - vec2(0.0, 7.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT);
+                painter.text(at - vec2(0.0, 7.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT());
             }
         }
         for (i, stop) in layer.ramp.iter().enumerate() {
             let x = x_of(stop.at);
             let selected = self.ramp_stop == Some(i);
-            painter.line_segment([pos2(x, bar.bottom()), pos2(x, marker_y - 9.0)], Stroke::new(1.0, DIM));
+            painter.line_segment([pos2(x, bar.bottom()), pos2(x, marker_y - 9.0)], Stroke::new(1.0, DIM()));
             painter.circle(pos2(x, marker_y), if selected { 11.0 } else { 9.0 }, Color32::from_rgb(stop.colour[0], stop.colour[1], stop.colour[2]), Stroke::new(2.0, if selected { Color32::WHITE } else { Color32::BLACK }));
             if selected {
                 for handle in [handles[i].0, handles[i].1] {
-                    painter.line_segment([handle, pos2(x, marker_y)], Stroke::new(1.0, DIM));
-                    painter.circle(handle, 5.0, PANEL3, Stroke::new(2.0, Color32::WHITE));
+                    painter.line_segment([handle, pos2(x, marker_y)], Stroke::new(1.0, DIM()));
+                    painter.circle(handle, 5.0, PANEL3(), Stroke::new(2.0, Color32::WHITE));
                 }
             }
         }
-        painter.text(rect.left_bottom() + vec2(10.0, -6.0), Align2::LEFT_BOTTOM, "Tap the ramp to add a colour, tap a point to pick it, drag points and their softness dots", FontId::proportional(12.0), DIM);
+        painter.text(rect.left_bottom() + vec2(10.0, -6.0), Align2::LEFT_BOTTOM, "Tap the ramp to add a colour, tap a point to pick it, drag points and their softness dots", FontId::proportional(12.0), DIM());
         let near_stop = |pos: Pos2| markers.iter().enumerate().map(|(i, m)| (i, m.distance(pos))).filter(|(_, d)| *d < 16.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
         let pointer = response.interact_pointer_pos().or_else(|| response.clicked().then(|| ui.input(|i| i.pointer.interact_pos())).flatten());
         if response.drag_started()
@@ -979,15 +999,15 @@ impl Console {
         }
         ui.horizontal(|ui| {
             let Some(i) = self.ramp_stop.filter(|i| *i < layer.ramp.len()) else {
-                ui.label(RichText::new("Tap a point of the ramp to change its colour").color(DIM));
+                ui.label(RichText::new("Tap a point of the ramp to change its colour").color(DIM()));
                 return;
             };
-            ui.label(RichText::new(format!("POINT {}", i + 1)).monospace().color(DIM));
+            ui.label(RichText::new(format!("POINT {}", i + 1)).monospace().color(DIM()));
             for (index, colour) in super::history::PALETTE.iter().enumerate() {
                 let (rect, swatch) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
                 labeled(&swatch, format!("Ramp colour {}", index + 1));
                 let current = layer.ramp[i].colour == *colour;
-                ui.painter().rect(rect, 4.0, Color32::from_rgb(colour[0], colour[1], colour[2]), Stroke::new(if current { 2.0 } else { 1.0 }, if current { Color32::WHITE } else { LINE }), StrokeKind::Inside);
+                ui.painter().rect(rect, crate::theme::round(4.0), Color32::from_rgb(colour[0], colour[1], colour[2]), Stroke::new(if current { 2.0 } else { 1.0 }, if current { Color32::WHITE } else { LINE() }), StrokeKind::Inside);
                 if swatch.clicked() {
                     layer.ramp[i].colour = *colour;
                     layer.palette = "Custom".into();
@@ -1012,7 +1032,7 @@ impl Console {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Store effect in…").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT)).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
+                    let response = ui.add(egui::Button::new(RichText::new("X").size(18.0).strong().color(crate::theme::TEXT())).fill(crate::theme::RED).min_size(vec2(48.0, 44.0)));
                     labeled(&response, "Close".into());
                     close = response.clicked();
                 });
@@ -1024,11 +1044,11 @@ impl Console {
                         let (rect, response) = ui.allocate_exact_size(vec2(84.0, 56.0), Sense::click());
                         labeled(&response, format!("Store slot {slot}"));
                         let painter = ui.painter();
-                        let fill = if response.hovered() { PANEL3 } else if name.is_some() { PANEL2 } else { BG };
-                        painter.rect(rect, 4.0, fill, Stroke::new(1.0, if name.is_some() { PINK } else { LINE }), StrokeKind::Inside);
-                        painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, slot.to_string(), FontId::monospace(10.0), DIM);
+                        let fill = if response.hovered() { PANEL3() } else if name.is_some() { PANEL2() } else { BG() };
+                        painter.rect(rect, crate::theme::round(4.0), fill, Stroke::new(1.0, if name.is_some() { PINK } else { LINE() }), StrokeKind::Inside);
+                        painter.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, slot.to_string(), FontId::monospace(10.0), DIM());
                         if let Some(name) = name {
-                            painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, name, FontId::proportional(12.0), TEXT);
+                            painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, name, FontId::proportional(12.0), TEXT());
                         }
                         if response.clicked() {
                             chosen = Some(slot);
@@ -1079,7 +1099,7 @@ impl Console {
         labeled(&response, "Effect shape".into());
         let plot = graph_plot(rect);
         let painter = ui.painter_at(rect);
-        painter.rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        painter.rect(rect, crate::theme::round(6.0), BG(), Stroke::new(1.0, LINE()), StrokeKind::Inside);
         let to_screen = |x: f32, y: f32| pos2(plot.left() + x / 360.0 * plot.width(), plot.center().y - y / 100.0 * plot.height() / 2.0);
         let from_screen = |p: Pos2| {
             let x = ((p.x - plot.left()) / plot.width() * 360.0).clamp(0.0, 360.0);
@@ -1090,11 +1110,11 @@ impl Console {
         let grid = Stroke::new(1.0, Color32::from_gray(38));
         for x in [0.0, 90.0, 180.0, 270.0, 360.0] {
             painter.line_segment([to_screen(x, -100.0), to_screen(x, 100.0)], grid);
-            painter.text(to_screen(x, -100.0) + vec2(0.0, 5.0), Align2::CENTER_TOP, format!("{x:.0}°"), FontId::monospace(10.0), DIM);
+            painter.text(to_screen(x, -100.0) + vec2(0.0, 5.0), Align2::CENTER_TOP, format!("{x:.0}°"), FontId::monospace(10.0), DIM());
         }
         for y in [-100.0, -50.0, 0.0, 50.0, 100.0] {
             painter.line_segment([to_screen(0.0, y), to_screen(360.0, y)], if y == 0.0 { Stroke::new(1.0, Color32::from_gray(60)) } else { grid });
-            painter.text(to_screen(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), FontId::monospace(10.0), DIM);
+            painter.text(to_screen(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), FontId::monospace(10.0), DIM());
         }
         for (value, name) in [(params.high, "High"), (params.low, "Low")] {
             let y = to_screen(0.0, value).y;
@@ -1103,7 +1123,7 @@ impl Console {
         }
         if params.width < 100.0 {
             let x = to_screen(params.width * 3.6, 0.0).x;
-            painter.extend(Shape::dashed_line(&[pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, DIM), 4.0, 4.0));
+            painter.extend(Shape::dashed_line(&[pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, DIM()), 4.0, 4.0));
         }
         let forms = self.live_forms(&form);
         let curve: Vec<Pos2> = (0..=360).map(|x| x as f32).map(|x| to_screen(x, layer.value(&params, x, &forms))).collect();
@@ -1113,7 +1133,7 @@ impl Console {
             let at = to_screen(*x, *value);
             painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
             if dots.len() <= 16 {
-                painter.text(at + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT);
+                painter.text(at + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT());
             }
         }
 
@@ -1130,7 +1150,7 @@ impl Console {
         let height = self.fill_height(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         labeled(&response, "Position pad".into());
-        ui.painter().rect(rect, 6.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        ui.painter().rect(rect, crate::theme::round(6.0), BG(), Stroke::new(1.0, LINE()), StrokeKind::Inside);
         let pad = pad_rect(rect);
         let painter = ui.painter_at(pad);
         let to_screen = |x: f32, y: f32| pad.center() + vec2(x, -y) / 100.0 * (pad.width() / 2.0);
@@ -1144,27 +1164,27 @@ impl Console {
             painter.line_segment([to_screen(v, -100.0), to_screen(v, 100.0)], stroke);
             painter.line_segment([to_screen(-100.0, v), to_screen(100.0, v)], stroke);
         }
-        painter.rect_stroke(pad, 2.0, Stroke::new(1.0, Color32::from_gray(70)), StrokeKind::Inside);
+        painter.rect_stroke(pad, crate::theme::round(2.0), Stroke::new(1.0, Color32::from_gray(70)), StrokeKind::Inside);
         let info = format!("Center {:.0}, {:.0}\nRotation {:.0}°", layer.center.x + 0.0, layer.center.y + 0.0, layer.rotation.rem_euclid(360.0));
-        ui.painter().text(pad.right_top() + vec2(12.0, 0.0), Align2::LEFT_TOP, info, FontId::monospace(12.0), DIM);
+        ui.painter().text(pad.right_top() + vec2(12.0, 0.0), Align2::LEFT_TOP, info, FontId::monospace(12.0), DIM());
         let hint = if form.is_some() {
             "Tap to add a point, tap a point to remove it. Drag a point to move it, drag anywhere else to move the shape. Two fingers turn and size it."
         } else {
             "Drag to move the shape. Two fingers turn and size it."
         };
-        ui.painter().text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, wrap(hint, 34), FontId::proportional(12.0), DIM);
+        ui.painter().text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, wrap(hint, 34), FontId::proportional(12.0), DIM());
 
         let forms = self.live_forms(&form);
         let params = layer.params(0, preview.len().max(1));
         let curve: Vec<(f32, f32)> = (0..=120).map(|i| layer.point(&params, i as f32 * 3.0, &forms)).collect();
         painter.add(Shape::line(curve.iter().map(|&(x, y)| to_screen(x, y)).collect(), Stroke::new(2.5, PINK)));
         let center = to_screen(layer.center.x, layer.center.y);
-        painter.circle(center, 7.0, BG, Stroke::new(2.0, PINK));
+        painter.circle(center, 7.0, BG(), Stroke::new(2.0, PINK));
         for (id, x, y) in self.preview_points(effect, layer, preview, now, &forms) {
             let at = to_screen(x, y);
             painter.circle(at, 5.0, Color32::from_rgb(92, 203, 255), Stroke::new(1.0, Color32::BLACK));
             if preview.len() <= 16 {
-                painter.text(at + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT);
+                painter.text(at + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, id.to_string(), FontId::monospace(10.0), TEXT());
             }
         }
         let size = (params.size / 100.0).max(0.01);
@@ -1188,7 +1208,7 @@ impl Console {
             .unwrap_or_default();
         for (index, handle) in handles.iter().enumerate() {
             let active = self.pad_drag == Some(PadDrag::Point(index));
-            painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { PINK } else { TEXT }, Stroke::new(2.0, Color32::BLACK));
+            painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { PINK } else { TEXT() }, Stroke::new(2.0, Color32::BLACK));
         }
         let nearest = |pos: Pos2| handles.iter().enumerate().map(|(i, h)| (i, h.distance(pos))).filter(|(_, d)| *d < 18.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
 
@@ -1254,10 +1274,10 @@ impl Console {
     fn edit_points(&mut self, ui: &Ui, painter: &Painter, response: &Response, form: &mut CustomForm, handles: &[Pos2], point_at: impl Fn(Pos2) -> Point) {
         for (index, handle) in handles.iter().enumerate() {
             let active = self.point_drag == Some(index);
-            painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { PINK } else { TEXT }, Stroke::new(2.0, Color32::BLACK));
+            painter.circle(*handle, if active { 10.0 } else { 8.0 }, if active { PINK } else { TEXT() }, Stroke::new(2.0, Color32::BLACK));
         }
         let hint = format!("{}: tap to add a point, tap a point to remove it, drag to move it", form.name);
-        painter.text(response.rect.right_bottom() - vec2(10.0, 6.0), Align2::RIGHT_BOTTOM, hint, FontId::proportional(12.0), DIM);
+        painter.text(response.rect.right_bottom() - vec2(10.0, 6.0), Align2::RIGHT_BOTTOM, hint, FontId::proportional(12.0), DIM());
         let nearest = |pos: Pos2| handles.iter().enumerate().map(|(i, h)| (i, h.distance(pos))).filter(|(_, d)| *d < 18.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
         let Some(pos) = response.interact_pointer_pos().or_else(|| response.clicked().then(|| ui.input(|i| i.pointer.interact_pos())).flatten()) else {
             self.point_drag = None;

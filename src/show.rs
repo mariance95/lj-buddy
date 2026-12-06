@@ -214,7 +214,9 @@ pub struct Fixture {
     pub extra: BTreeMap<Channel, f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed: Option<Typed>,
-    #[serde(default)]
+    /// Where the fixture is in the active Stage View. The Stage Views keep the places;
+    /// this is only the working copy (read from old shows, never saved).
+    #[serde(default, skip_serializing)]
     pub place: Place,
 }
 
@@ -228,6 +230,102 @@ pub struct Place {
 
 impl Place {
     pub const ORIGIN: Place = Place { offset: [0.0; 3], rotation: [0.0; 3], absolute: true };
+}
+
+/// The drawings every show starts with in the Icons pool.
+pub const BUILTIN_ICONS: [&str; 14] = ["Spot", "Beam", "Wash", "Blinder", "COB", "Pixel Bar", "Brute", "Strobe", "Par", "Fresnel", "Profile", "Laser", "Hazer", "Dimmer"];
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Icon {
+    pub name: String,
+    /// One of BUILTIN_ICONS, drawn by the console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    /// An imported PNG or SVG, kept inside the show with the file it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<IconImage>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct IconImage {
+    pub path: String,
+    pub svg: bool,
+    /// Tells pictures apart in the image cache.
+    pub key: u64,
+    #[serde(with = "base64_bytes")]
+    pub data: std::sync::Arc<[u8]>,
+}
+
+impl IconImage {
+    pub fn new(path: String, data: Vec<u8>) -> Self {
+        let svg = path.to_ascii_lowercase().ends_with(".svg");
+        let key = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3));
+        Self { path, svg, key, data: data.into() }
+    }
+
+    pub fn uri(&self) -> String {
+        format!("bytes://icon-{:016x}.{}", self.key, if self.svg { "svg" } else { "png" })
+    }
+}
+
+pub fn default_icons() -> BTreeMap<u16, Icon> {
+    BUILTIN_ICONS.iter().enumerate().map(|(i, name)| (i as u16 + 1, Icon { name: name.to_string(), builtin: Some(name.to_string()), image: None })).collect()
+}
+
+/// Picture bytes as base64 text in the show file.
+mod base64_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(data: &[u8]) -> String {
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for chunk in data.chunks(3) {
+            let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() / 4 * 3);
+        let (mut bits, mut count) = (0u32, 0);
+        for c in text.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+            bits = bits << 6 | TABLE.iter().position(|t| *t == c)? as u32;
+            count += 6;
+            if count >= 8 {
+                count -= 8;
+                out.push((bits >> count) as u8);
+                bits &= (1 << count) - 1;
+            }
+        }
+        Some(out)
+    }
+
+    pub fn serialize<S: Serializer>(data: &Arc<[u8]>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&encode(data))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[u8]>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        decode(&text).map(Into::into).ok_or_else(|| serde::de::Error::custom("bad picture data"))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn round_trip() {
+        for data in [&b""[..], b"a", b"ab", b"abc", b"\x00\xff\x10 picture"] {
+            assert_eq!(decode(&encode(data)).unwrap(), data);
+        }
+        assert_eq!(encode(b"Man"), "TWFu");
+    }
 }
 
 pub fn master_password() -> String {
@@ -265,6 +363,27 @@ fn half() -> f32 {
     0.5
 }
 
+/// A Filter: which attributes Store keeps and presets apply while it is active.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Filter {
+    pub name: String,
+    pub attributes: Vec<Attribute>,
+}
+
+/// A World: while it is active only its fixtures can be selected.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct World {
+    pub name: String,
+    pub fixtures: Vec<u32>,
+}
+
+/// A place of the LJTricks pool.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct LjTrick {
+    pub name: String,
+    pub trick: crate::effects::Trick,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct PoolGroup {
     pub name: String,
@@ -277,6 +396,8 @@ pub enum ShapeKind {
     Line,
     Circle,
     Square,
+    /// Drawn by hand: points from 0 to 1 inside the shape's box.
+    Brush(Vec<Pos2>),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -286,22 +407,256 @@ pub struct StageShape {
     pub size: egui::Vec2,
     pub colour: [u8; 3],
     pub width: f32,
+    /// Degrees, turning around the centre of the shape.
+    #[serde(default)]
+    pub rotation: f32,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub struct ViewLabels {
-    pub id: bool,
-    pub name: bool,
-    pub icon: bool,
+/// Which data the 2D view draws the fixtures from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum LayoutLayer {
+    /// The programmer and playbacks, before effects and masters.
+    Value,
+    /// What the console sends after effects, masters and park.
+    #[default]
+    Output,
+    /// The raw DMX bytes going out.
+    Dmx,
 }
 
-impl Default for ViewLabels {
-    fn default() -> Self {
-        Self { id: true, name: true, icon: true }
+impl LayoutLayer {
+    pub const ALL: [LayoutLayer; 3] = [LayoutLayer::Value, LayoutLayer::Output, LayoutLayer::Dmx];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LayoutLayer::Value => "Value",
+            LayoutLayer::Output => "Output",
+            LayoutLayer::Dmx => "DMX",
+        }
     }
 }
 
+/// What can be picked and moved while the 2D view is in Edit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum EditFilter {
+    #[default]
+    All,
+    Fixtures,
+    Pool,
+    Decoration,
+}
+
+impl EditFilter {
+    pub const ALL: [EditFilter; 4] = [EditFilter::All, EditFilter::Fixtures, EditFilter::Pool, EditFilter::Decoration];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EditFilter::All => "Edit All",
+            EditFilter::Fixtures => "Edit Fixt./Chan.",
+            EditFilter::Pool => "Edit Pool Elements",
+            EditFilter::Decoration => "Edit Decoration",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum FontSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+}
+
+impl FontSize {
+    pub const ALL: [FontSize; 3] = [FontSize::Small, FontSize::Default, FontSize::Large];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FontSize::Small => "Small",
+            FontSize::Default => "Default",
+            FontSize::Large => "Large",
+        }
+    }
+
+    /// The text height as a part of the element's height.
+    pub fn part(self) -> f32 {
+        match self {
+            FontSize::Small => 0.15,
+            FontSize::Default => 0.19,
+            FontSize::Large => 0.25,
+        }
+    }
+}
+
+/// How a fixture of the 2D view looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Visualization {
+    /// A box with its dimmer bar, its value and a color strip.
+    Simple,
+    /// The same box filled with its color at its dimmer.
+    #[default]
+    Filled,
+    /// The symbol of its kind (or its Icons pool picture), the same size at any zoom.
+    Symbol,
+}
+
+impl Visualization {
+    pub const ALL: [Visualization; 3] = [Visualization::Simple, Visualization::Filled, Visualization::Symbol];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Visualization::Simple => "Simple",
+            Visualization::Filled => "Filled",
+            Visualization::Symbol => "Symbol",
+        }
+    }
+}
+
+/// How the fixtures or the pool elements of a 2D view are drawn. Sizes are in meters.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ElementLook {
+    pub size: [f32; 2],
+    pub font: FontSize,
+    pub show_id: bool,
+    pub show_name: bool,
+    pub show_type: bool,
+    /// Fixtures only: the patch address.
+    pub show_channel: bool,
+    pub background: [u8; 3],
+    pub border: [u8; 3],
+    pub text: [u8; 3],
+    pub dimmer_bar: bool,
+    pub dimmer_value: bool,
+    pub visualization: Visualization,
+}
+
+impl ElementLook {
+    pub fn fixtures() -> Self {
+        Self {
+            size: [1.0, 1.0],
+            font: FontSize::Default,
+            show_id: true,
+            show_name: false,
+            show_type: false,
+            show_channel: false,
+            background: [0, 0, 0],
+            border: [255, 255, 255],
+            text: [255, 255, 255],
+            dimmer_bar: true,
+            dimmer_value: true,
+            visualization: Visualization::Filled,
+        }
+    }
+
+    pub fn pool() -> Self {
+        Self {
+            size: [1.0, 1.0],
+            font: FontSize::Small,
+            show_id: false,
+            show_name: true,
+            show_type: false,
+            show_channel: false,
+            background: [60, 60, 60],
+            border: [90, 90, 90],
+            text: [255, 255, 255],
+            dimmer_bar: false,
+            dimmer_value: false,
+            visualization: Visualization::Simple,
+        }
+    }
+}
+
+impl Default for ElementLook {
+    fn default() -> Self {
+        Self::fixtures()
+    }
+}
+
+/// Which buttons the title bar of a 2D view window shows.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TitleButtons {
+    pub select_view: bool,
+    pub setup: bool,
+    pub zoom_fit: bool,
+    pub mouse_mode: bool,
+    pub fast_call: bool,
+    pub edit_mode: bool,
+    pub select_layer: bool,
+}
+
+impl Default for TitleButtons {
+    fn default() -> Self {
+        Self { select_view: true, setup: true, zoom_fit: true, mouse_mode: true, fast_call: true, edit_mode: true, select_layer: true }
+    }
+}
+
+/// The options of a 2D view: how its elements look, its grid and its title bar.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutOptions {
+    pub fixtures: ElementLook,
+    pub pool: ElementLook,
+    /// Grid lines every so many meters across and deep (0 draws none).
+    pub grid: [f32; 2],
+    /// Moves snap to so many meters across and deep (0 is free).
+    pub snap: [f32; 2],
+    /// Snap every move; without it moves are free unless Ctrl is held.
+    pub snap_always: bool,
+    pub background: [u8; 3],
+    /// A yellow frame on the selected fixtures.
+    pub marker: bool,
+    /// A pool element runs on the first tap instead of selecting its fixtures first.
+    pub fast_call: bool,
+    pub layer: LayoutLayer,
+    pub zoom_bar: bool,
+    pub rulers: bool,
+    pub edit_filter: EditFilter,
+    pub title: TitleButtons,
+    /// The Images pool picture drawn behind the stage (0 for none).
+    pub background_image: u16,
+}
+
+impl Default for LayoutOptions {
+    fn default() -> Self {
+        Self {
+            fixtures: ElementLook::fixtures(),
+            pool: ElementLook::pool(),
+            grid: [1.0, 1.0],
+            snap: [0.5, 0.5],
+            snap_always: false,
+            background: [0, 0, 0],
+            marker: true,
+            fast_call: false,
+            layer: LayoutLayer::Output,
+            zoom_bar: false,
+            rulers: false,
+            edit_filter: EditFilter::All,
+            title: TitleButtons::default(),
+            background_image: 0,
+        }
+    }
+}
+
+/// A pool object (group, preset, effect…) placed on a 2D view: a button that runs it.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ViewPoolItem {
+    pub kind: crate::screens::PoolKind,
+    pub number: u16,
+    /// Its centre, 0 to 1 across the view like the fixtures.
+    pub pos: Pos2,
+}
+
 impl Fixture {
+    /// What a global preset keys its values on: the fixture type and mode (and cell), or the built-in kind.
+    pub fn type_key(&self) -> String {
+        match &self.typed {
+            Some(typed) => format!("{} · {} · {}", typed.fixture_type, typed.mode, typed.cell),
+            None => format!("{:?}", self.kind),
+        }
+    }
+
     pub fn channel(&self, channel: Channel) -> f32 {
         match channel {
             Channel::Dimmer => self.dimmer,
@@ -374,12 +729,88 @@ pub struct Preset {
     pub values: BTreeMap<u32, Values>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common: Option<Values>,
+    /// Global: the values for each fixture type (any fixture of that type takes them).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub types: BTreeMap<String, Values>,
+    /// Embedded: channels that take their value from another preset when applied, so they follow it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub embedded: BTreeMap<u32, BTreeMap<Channel, (Attribute, u16)>>,
 }
 
 impl Preset {
     pub fn universal(&self) -> bool {
         self.fixtures.is_empty()
     }
+
+    /// S (selective: its own fixtures), G (global: fixture types) or U (universal: any fixture).
+    pub fn scope(&self) -> &'static str {
+        if self.common.is_some() || self.fixtures.is_empty() {
+            "U"
+        } else if !self.types.is_empty() {
+            "G"
+        } else {
+            "S"
+        }
+    }
+}
+
+/// How Store makes a preset.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum PresetMode {
+    /// Selective with fixtures selected, universal from the programmer with none.
+    #[default]
+    Auto,
+    Selective,
+    Global,
+    Universal,
+}
+
+impl PresetMode {
+    pub const ALL: [PresetMode; 4] = [PresetMode::Auto, PresetMode::Selective, PresetMode::Global, PresetMode::Universal];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PresetMode::Auto => "Auto",
+            PresetMode::Selective => "Selective",
+            PresetMode::Global => "Global",
+            PresetMode::Universal => "Universal",
+        }
+    }
+}
+
+/// The Store options of a preset pool.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoreOptions {
+    pub mode: PresetMode,
+    /// Values that came from another preset are stored as a link to it.
+    pub embedded: bool,
+    /// Attributes Store leaves out (the store filter).
+    pub filter_out: Vec<Attribute>,
+    /// After Store the programmer keeps the values, now linked to the new preset; off takes them out.
+    pub keep_activation: bool,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        Self { mode: PresetMode::Auto, embedded: false, filter_out: Vec::new(), keep_activation: true }
+    }
+}
+
+/// The channels a set of values holds.
+fn channels_of(values: &Values) -> Vec<Channel> {
+    Channel::ALL_CHANNELS.iter().copied().filter(|c| values.get(*c).is_some()).collect()
+}
+
+/// Only these channels of a set of values.
+fn only(values: &Values, channels: &[Channel]) -> Values {
+    let mut out = values.clone();
+    for channel in Channel::ALL_CHANNELS {
+        if !channels.contains(&channel) && !(matches!(channel, Channel::Pan | Channel::Tilt) && channels.iter().any(|c| matches!(c, Channel::Pan | Channel::Tilt))) && !(matches!(channel, Channel::Red | Channel::Green | Channel::Blue) && channels.iter().any(|c| matches!(c, Channel::Red | Channel::Green | Channel::Blue))) {
+            out.clear(channel);
+        }
+    }
+    out
 }
 
 pub const POOL_SIZE: u16 = 999;
@@ -388,6 +819,8 @@ pub const POOL_SIZE: u16 = 999;
 pub struct Pool {
     pub attribute: Attribute,
     pub presets: BTreeMap<u16, Preset>,
+    #[serde(default)]
+    pub store: StoreOptions,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -395,6 +828,29 @@ pub struct Line {
     pub colour: [u8; 3],
     pub width: f32,
     pub points: Vec<(f32, f32)>,
+}
+
+/// A Stage View: where every fixture sits in 3D, to bring it back later.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct StageLayout {
+    pub name: String,
+    pub places: BTreeMap<u32, Place>,
+}
+
+/// A master speed: the effects and executors linked to it run at its BPM.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct MasterSpeed {
+    pub name: String,
+    pub bpm: f32,
+}
+
+/// The top of a master speed fader.
+pub const MASTER_BPM: f32 = 240.0;
+/// Where a new master speed starts, and where Rate 1 takes it back.
+pub const DEFAULT_BPM: f32 = 60.0;
+
+pub fn default_masters() -> Vec<MasterSpeed> {
+    (1..=5).map(|n| MasterSpeed { name: format!("Speed {n}"), bpm: DEFAULT_BPM }).collect()
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -416,6 +872,42 @@ pub struct Show {
     pub forms: Vec<CustomForm>,
     #[serde(default)]
     pub views: BTreeMap<u16, StageView>,
+    /// The 2D view options new views start with (Save to Default in the options).
+    #[serde(default)]
+    pub layout_default: LayoutOptions,
+    #[serde(default)]
+    pub filters: BTreeMap<u16, Filter>,
+    #[serde(default)]
+    pub worlds: BTreeMap<u16, World>,
+    #[serde(default)]
+    pub tricks: BTreeMap<u16, LjTrick>,
+    #[serde(default)]
+    pub active_filter: Option<u16>,
+    #[serde(default)]
+    pub active_world: Option<u16>,
+    #[serde(default)]
+    pub active_trick: Option<u16>,
+    #[serde(default)]
+    pub timers: BTreeMap<u16, crate::extras::Timer>,
+    #[serde(default)]
+    pub agenda: BTreeMap<u16, crate::extras::AgendaItem>,
+    #[serde(default)]
+    pub profiles: BTreeMap<u16, crate::extras::Profile>,
+    /// Fixtures and the DMX profile their dimmer goes out through.
+    #[serde(default)]
+    pub profile_links: BTreeMap<u32, u16>,
+    #[serde(default)]
+    pub images: BTreeMap<u16, crate::extras::ImageItem>,
+    #[serde(default)]
+    pub gels: BTreeMap<u16, crate::extras::Gel>,
+    #[serde(default)]
+    pub timecodes: BTreeMap<u16, crate::extras::TimecodeShow>,
+    /// Remote Inputs Setup: MIDI, DMX and analog inputs and what they play.
+    #[serde(default)]
+    pub remote_inputs: Vec<crate::extras::RemoteInput>,
+    /// Remote sources switched off in Remote Inputs Setup.
+    #[serde(default)]
+    pub remotes_off: Vec<crate::extras::RemoteSource>,
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
@@ -442,8 +934,29 @@ pub struct Show {
     pub master_password: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parked: BTreeMap<u32, Look>,
+    #[serde(default)]
+    pub stages: BTreeMap<u16, StageLayout>,
+    /// The Icons pool.
+    #[serde(default = "default_icons")]
+    pub icons: BTreeMap<u16, Icon>,
+    /// Which icon a fixture ("fixture/5") or a pool place ("groups/2", "preset4/1"…) shows.
+    #[serde(default)]
+    pub icon_links: BTreeMap<String, u16>,
+    /// The Stage View the fixtures are placed by.
+    #[serde(default)]
+    pub stage: Option<u16>,
+    #[serde(default = "default_masters")]
+    pub masters: Vec<MasterSpeed>,
+    /// Intensity master of each pool group (1 when missing). M. Groups and any executor
+    /// the group is assigned to move the same level.
+    #[serde(default)]
+    pub group_levels: BTreeMap<u32, f32>,
     #[serde(skip)]
     pub programmer: BTreeMap<u32, Touched>,
+    /// Values set with no fixture selected: they wait in the programmer and are
+    /// stored as universal presets or cues.
+    #[serde(skip)]
+    pub universal: Values,
     #[serde(skip)]
     pub applied: BTreeMap<u32, BTreeMap<Channel, (Attribute, u16)>>,
     #[serde(skip)]
@@ -681,12 +1194,14 @@ pub struct StageView {
     #[serde(default)]
     pub shapes: Vec<StageShape>,
     #[serde(default)]
-    pub labels: ViewLabels,
+    pub pool_items: Vec<ViewPoolItem>,
+    #[serde(default)]
+    pub options: LayoutOptions,
 }
 
 impl StageView {
     pub fn empty(name: String) -> Self {
-        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), labels: ViewLabels::default() }
+        Self { name, camera: Camera::default(), fixtures: BTreeMap::new(), shapes: Vec::new(), pool_items: Vec::new(), options: LayoutOptions::default() }
     }
 }
 
@@ -739,7 +1254,7 @@ impl Show {
 
         let all: Vec<u32> = fixtures.iter().map(|f| f.id).collect();
         let spots: Vec<u32> = fixtures.iter().filter(|f| f.kind == Kind::Spot).map(|f| f.id).collect();
-        let mut pools: Vec<Pool> = Attribute::ALL.iter().map(|&attribute| Pool { attribute, presets: BTreeMap::new() }).collect();
+        let mut pools: Vec<Pool> = Attribute::ALL.iter().map(|&attribute| Pool { attribute, presets: BTreeMap::new(), store: StoreOptions::default() }).collect();
         let mut fill = |attribute: Attribute, presets: Vec<Preset>| {
             let pool = pools.iter_mut().find(|pool| pool.attribute == attribute).unwrap();
             for (i, preset) in presets.into_iter().enumerate() {
@@ -749,13 +1264,13 @@ impl Show {
         fill(
             Attribute::Dimmer,
             [("Out", 0.0), ("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("Full", 1.0)]
-                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone(), values: BTreeMap::new(), common: None })
+                .map(|(name, level)| Preset { name: name.into(), value: Value::Dimmer(level), fixtures: all.clone(), values: BTreeMap::new(), common: None, types: BTreeMap::new(), embedded: BTreeMap::new() })
                 .into(),
         );
         fill(
             Attribute::Position,
             [("Home", 0.5, 0.5), ("Center", 0.5, 0.3), ("Singer", 0.45, 0.62), ("Drums", 0.5, 0.75), ("Crowd", 0.5, 0.1), ("Fan out", 0.2, 0.4)]
-                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone(), values: BTreeMap::new(), common: None })
+                .map(|(name, pan, tilt)| Preset { name: name.into(), value: Value::Position { pan, tilt }, fixtures: spots.clone(), values: BTreeMap::new(), common: None, types: BTreeMap::new(), embedded: BTreeMap::new() })
                 .into(),
         );
         fill(
@@ -774,15 +1289,15 @@ impl Show {
                 colour("Pink", 255, 150, 200),
                 colour("Warm", 255, 222, 170),
             ]
-            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone(), values: BTreeMap::new(), common: None })
+            .map(|c| Preset { name: c.name.clone(), value: Value::Colour(c), fixtures: all.clone(), values: BTreeMap::new(), common: None, types: BTreeMap::new(), embedded: BTreeMap::new() })
             .into(),
         );
 
         let mut full = StageView::empty("Full stage".into());
         full.fixtures = fixtures.iter().map(|f| (f.id, f.stage)).collect();
         for (label, y) in TRUSSES {
-            full.shapes.push(StageShape { kind: ShapeKind::Line, pos: pos2(0.08, y), size: egui::vec2(0.84, 0.0), colour: [90, 90, 90], width: 6.0 });
-            full.shapes.push(StageShape { kind: ShapeKind::Text(label.into()), pos: pos2(0.02, y - 0.06), size: egui::vec2(0.0, 0.03), colour: [140, 140, 140], width: 1.0 });
+            full.shapes.push(StageShape { kind: ShapeKind::Line, pos: pos2(0.08, y), size: egui::vec2(0.84, 0.0), colour: [90, 90, 90], width: 6.0, rotation: 0.0 });
+            full.shapes.push(StageShape { kind: ShapeKind::Text(label.into()), pos: pos2(0.02, y - 0.06), size: egui::vec2(0.0, 0.03), colour: [140, 140, 140], width: 1.0, rotation: 0.0 });
         }
         let views = BTreeMap::from([(1, full)]);
         let pool_groups: BTreeMap<u32, PoolGroup> = groups
@@ -811,7 +1326,30 @@ impl Show {
             locks: BTreeMap::new(),
             master_password: master_password(),
             parked: BTreeMap::new(),
+            layout_default: LayoutOptions::default(),
+            filters: BTreeMap::new(),
+            worlds: BTreeMap::new(),
+            tricks: BTreeMap::new(),
+            active_filter: None,
+            active_world: None,
+            active_trick: None,
+            timers: BTreeMap::new(),
+            agenda: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            profile_links: BTreeMap::new(),
+            images: BTreeMap::new(),
+            gels: BTreeMap::new(),
+            timecodes: BTreeMap::new(),
+            remote_inputs: Vec::new(),
+            remotes_off: Vec::new(),
+            stages: BTreeMap::new(),
+            icons: default_icons(),
+            icon_links: BTreeMap::new(),
+            stage: None,
+            masters: default_masters(),
+            group_levels: BTreeMap::new(),
             programmer: BTreeMap::new(),
+            universal: Values::default(),
             applied: BTreeMap::new(),
             highlight: false,
             fresh: false,
@@ -836,13 +1374,15 @@ impl Show {
             pool.presets.clear();
         }
         show.views.retain(|&n, _| n == 1);
+        show.stages.clear();
+        show.ensure_layouts();
         show
     }
 
     pub fn normalize(&mut self) {
         for attribute in Attribute::ALL {
             if !self.pools.iter().any(|p| p.attribute == attribute) {
-                self.pools.push(Pool { attribute, presets: BTreeMap::new() });
+                self.pools.push(Pool { attribute, presets: BTreeMap::new(), store: StoreOptions::default() });
             }
         }
         self.pools.sort_by_key(|p| p.attribute.index());
@@ -854,10 +1394,44 @@ impl Show {
         }
         let kinds: BTreeMap<u32, Kind> = self.fixtures.iter().map(|f| (f.id, f.kind)).collect();
         for preset in self.pools.iter_mut().flat_map(|p| p.presets.values_mut()) {
-            if preset.values.is_empty() {
+            if preset.values.is_empty() && preset.types.is_empty() && preset.common.is_none() {
                 preset.values = preset.fixtures.iter().filter_map(|id| kinds.get(id).map(|kind| (*id, preset_values(&preset.value, *kind)))).filter(|(_, v)| !v.is_empty()).collect();
             }
         }
+        self.ensure_layouts();
+        if let Some(number) = self.active_stage() {
+            self.recall_stage(number);
+        }
+    }
+
+    /// There is always at least one 2D View and one Stage View.
+    pub fn ensure_layouts(&mut self) {
+        if self.views.is_empty() {
+            let mut view = StageView::empty("View 1".into());
+            view.fixtures = self.fixtures.iter().filter(|f| f.typed.as_ref().is_none_or(|t| t.parent.is_none())).map(|f| (f.id, f.stage)).collect();
+            self.views.insert(1, view);
+        }
+        if self.stages.is_empty() {
+            // Old shows kept the place on the fixture: it moves to Stage View 1.
+            let places = self.fixtures.iter().map(|f| (f.id, f.place)).collect();
+            self.stages.insert(1, StageLayout { name: "Stage 1".into(), places });
+        }
+    }
+
+    /// The active Stage View: the one chosen, or the first.
+    pub fn active_stage(&self) -> Option<u16> {
+        self.stage.filter(|n| self.stages.contains_key(n)).or_else(|| self.stages.keys().next().copied())
+    }
+
+    /// Whether fixture `id` (or the fixture it is a module of) is in Stage View `number`.
+    pub fn in_stage(&self, number: u16, id: u32) -> bool {
+        let Some(stage) = self.stages.get(&number) else { return false };
+        stage.places.contains_key(&id) || self.fixture(id).and_then(|f| f.typed.as_ref()).and_then(|t| t.parent).is_some_and(|p| stage.places.contains_key(&p))
+    }
+
+    /// `ids` with the modules of the fixtures among them.
+    fn with_modules(&self, ids: &[u32]) -> Vec<u32> {
+        self.fixtures.iter().filter(|f| ids.contains(&f.id) || f.typed.as_ref().and_then(|t| t.parent).is_some_and(|p| ids.contains(&p))).map(|f| f.id).collect()
     }
 
     pub fn fixture(&self, id: u32) -> Option<&Fixture> {
@@ -1112,7 +1686,38 @@ impl Show {
         }
     }
 
+    /// Whether a fixture is in the active World (every fixture is when none is active). Cells go with their fixture.
+    pub fn in_world(&self, id: u32) -> bool {
+        let Some(world) = self.active_world.and_then(|n| self.worlds.get(&n)) else { return true };
+        let parent = self.fixture(id).and_then(|f| f.typed.as_ref()).and_then(|t| t.parent);
+        world.fixtures.contains(&id) || parent.is_some_and(|p| world.fixtures.contains(&p))
+    }
+
+    /// Whether the active Filter lets this channel through (every channel when none is active).
+    pub fn allows(&self, channel: Channel) -> bool {
+        self.active_filter.and_then(|n| self.filters.get(&n)).is_none_or(|f| f.attributes.contains(&channel.group()))
+    }
+
+    /// The values without the channels the active Filter keeps out.
+    pub fn filtered(&self, values: &Values) -> Values {
+        let mut out = values.clone();
+        for channel in Channel::ALL_CHANNELS {
+            if !self.allows(channel) {
+                out.clear(channel);
+            }
+        }
+        out
+    }
+
+    /// The active LJTrick (nothing changes when none is active).
+    pub fn trick(&self) -> crate::effects::Trick {
+        self.active_trick.and_then(|n| self.tricks.get(&n)).map(|t| t.trick).unwrap_or_default()
+    }
+
     pub fn toggle(&mut self, id: u32) {
+        if !self.in_world(id) {
+            return;
+        }
         self.reselect();
         if let Some(index) = self.selection.iter().position(|&selected| selected == id) {
             self.selection.remove(index);
@@ -1123,7 +1728,7 @@ impl Show {
 
     pub fn select(&mut self, ids: &[u32]) -> usize {
         self.fresh = false;
-        self.selection = ids.iter().copied().filter(|id| self.fixtures.iter().any(|f| f.id == *id)).collect();
+        self.selection = ids.iter().copied().filter(|id| self.fixtures.iter().any(|f| f.id == *id) && self.in_world(*id)).collect();
         self.selection.len()
     }
 
@@ -1309,6 +1914,7 @@ impl Show {
 
     pub fn clear_programmer(&mut self) {
         self.programmer.clear();
+        self.universal = Values::default();
         self.applied.clear();
         self.effects.retain(|e| e.id != DRAFT);
     }
@@ -1488,12 +2094,13 @@ impl Show {
 
     pub fn start_effect(&mut self, id: u32, now: f64) -> Result<usize, String> {
         let fixtures = self.effect_targets(id);
+        let trick = self.trick();
         let effect = self.effect_mut(id).ok_or("Unknown effect")?;
         if fixtures.is_empty() {
             return Err(format!("No fixtures fit {}", effect.name));
         }
         let count = fixtures.len();
-        effect.run = Some(Run { fixtures, started: now, released: None });
+        effect.run = Some(Run { fixtures, started: now, released: None, trick });
         Ok(count)
     }
 
@@ -1518,6 +2125,7 @@ impl Show {
             if effect.finished(now) {
                 effect.run = None;
             }
+            effect.master_bpm = effect.mspeed.and_then(|m| self.masters.get((m as usize).wrapping_sub(1))).map(|m| m.bpm);
         }
     }
 
@@ -1527,6 +2135,15 @@ impl Show {
     }
 
     pub fn live_with(&self, now: f64, layers: &[Contribution], masters: &[(Vec<u32>, f32)]) -> Vec<Look> {
+        self.looks_with(now, layers, masters, true)
+    }
+
+    /// The playbacks and the programmer only: no effects and no masters (the Value layer of the 2D view).
+    pub fn values_with(&self, layers: &[Contribution]) -> Vec<Look> {
+        self.looks_with(0.0, layers, &[], false)
+    }
+
+    fn looks_with(&self, now: f64, layers: &[Contribution], masters: &[(Vec<u32>, f32)], with_effects: bool) -> Vec<Look> {
         let (base, touched) = match &self.blind {
             Some((fixtures, touched)) => (fixtures, touched),
             None => (&self.fixtures, &self.programmer),
@@ -1553,13 +2170,15 @@ impl Show {
             apply(&mut looks, layer);
         }
 
-        for effect in &self.effects {
+        let running: &[Effect] = if with_effects { &self.effects } else { &[] };
+        for effect in running {
             let Some(run) = &effect.run else { continue };
             for layer in &effect.layers {
                 let fixtures: &[u32] = if effect.scope_of(layer) == Scope::Selective { effect.fixtures_of(layer) } else { &run.fixtures };
-                let count = fixtures.len();
+                let total = fixtures.len();
                 let relative = effect.relative_of(layer);
-                for (index, id) in fixtures.iter().enumerate() {
+                for (place, id) in fixtures.iter().enumerate() {
+                    let (index, count) = run.trick.map(place, total);
                     let Some(look) = looks.iter_mut().find(|l| l.id == *id) else { continue };
                     if !base.iter().find(|f| f.id == *id).is_some_and(|f| layer.target.applies_to(f)) {
                         continue;
@@ -1655,6 +2274,29 @@ impl Show {
         looks
     }
 
+    /// The looks with the dimmer of fixtures linked to a DMX profile shaped by it (a cell takes its fixture's); None when no profile is linked.
+    fn profiled(&self, looks: &[Look]) -> Option<Vec<Look>> {
+        if self.profile_links.is_empty() {
+            return None;
+        }
+        let profile_of = |id: u32| {
+            let parent = self.fixture(id).and_then(|f| f.typed.as_ref()).and_then(|t| t.parent);
+            self.profile_links.get(&id).or_else(|| parent.and_then(|p| self.profile_links.get(&p))).and_then(|n| self.profiles.get(n))
+        };
+        Some(
+            looks
+                .iter()
+                .map(|look| {
+                    let mut look = look.clone();
+                    if let Some(profile) = profile_of(look.id) {
+                        look.dimmer = profile.apply(look.dimmer);
+                    }
+                    look
+                })
+                .collect(),
+        )
+    }
+
     pub fn dmx(&self, looks: &[Look]) -> BTreeMap<u16, Vec<u8>> {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let fine = |v: f32| {
@@ -1662,6 +2304,8 @@ impl Show {
             [(value >> 8) as u8, (value & 0xff) as u8]
         };
         let mut universes: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
+        let profiled = self.profiled(looks);
+        let looks: &[Look] = profiled.as_deref().unwrap_or(looks);
         for fixture in &self.fixtures {
             let (Some(patch), Some(look)) = (fixture.patch, looks.iter().find(|l| l.id == fixture.id)) else { continue };
             if let Some(typed) = &fixture.typed {
@@ -1721,7 +2365,7 @@ impl Show {
         self.pools.iter().find(|pool| pool.attribute == attribute).unwrap()
     }
 
-    fn pool_mut(&mut self, attribute: Attribute) -> &mut Pool {
+    pub fn pool_mut(&mut self, attribute: Attribute) -> &mut Pool {
         self.pools.iter_mut().find(|pool| pool.attribute == attribute).unwrap()
     }
 
@@ -1752,9 +2396,68 @@ impl Show {
         true
     }
 
+    /// Puts `ids` in Stage View `number`; merging keeps the others it had. The active
+    /// Stage View takes the places the fixtures have now; in another one a fixture keeps
+    /// its place there, and one that is new to it starts at 0,0,0.
+    pub fn store_stage_of(&mut self, number: u16, ids: &[u32], merge: bool) {
+        let ids = self.with_modules(ids);
+        let active = self.active_stage() == Some(number);
+        let old = self.stages.get(&number).map(|s| s.places.clone()).unwrap_or_default();
+        let name = self.stages.get(&number).map_or_else(|| format!("Stage {number}"), |s| s.name.clone());
+        let mut places = if merge { old.clone() } else { BTreeMap::new() };
+        for fixture in self.fixtures.iter().filter(|f| ids.contains(&f.id)) {
+            let place = if active && old.contains_key(&fixture.id) { fixture.place } else { old.get(&fixture.id).copied().unwrap_or(Place::ORIGIN) };
+            places.insert(fixture.id, place);
+        }
+        if active {
+            // Fixtures new to the active Stage View show up at 0,0,0 right away.
+            for fixture in self.fixtures.iter_mut().filter(|f| ids.contains(&f.id) && !old.contains_key(&f.id)) {
+                fixture.place = Place::ORIGIN;
+            }
+        }
+        self.stages.insert(number, StageLayout { name, places });
+    }
+
+    /// Writes the places the fixtures have now into the active Stage View.
+    pub fn update_stage(&mut self) -> Option<u16> {
+        let number = self.active_stage()?;
+        let stage = self.stages.get_mut(&number)?;
+        for fixture in &self.fixtures {
+            if let Some(place) = stage.places.get_mut(&fixture.id) {
+                *place = fixture.place;
+            }
+        }
+        Some(number)
+    }
+
+    /// Whether the fixtures moved away from where Stage View `number` keeps them.
+    pub fn stage_changed(&self, number: u16) -> bool {
+        self.stages.get(&number).is_some_and(|s| self.fixtures.iter().any(|f| s.places.get(&f.id).is_some_and(|p| *p != f.place)))
+    }
+
+    /// Replaces the fixtures of 2D View `number` with `ids`, keeping the place of those it had.
+    pub fn overwrite_view(&mut self, ids: &[u32], number: u16) -> usize {
+        let Some(view) = self.views.get_mut(&number) else { return 0 };
+        view.fixtures.retain(|id, _| ids.contains(id));
+        self.assign_view(ids, number);
+        self.views.get(&number).map_or(0, |v| v.fixtures.len())
+    }
+
+    /// Makes Stage View `number` the active one: every fixture takes its place there,
+    /// 0,0,0 if it is not in it. Returns how many fixtures it has.
+    pub fn recall_stage(&mut self, number: u16) -> usize {
+        let Some(stage) = self.stages.get(&number) else { return 0 };
+        self.stage = Some(number);
+        for fixture in &mut self.fixtures {
+            fixture.place = stage.places.get(&fixture.id).copied().unwrap_or(Place::ORIGIN);
+        }
+        stage.places.len()
+    }
+
     pub fn store_view(&mut self, number: u16, camera: Camera) {
         let new = !self.views.contains_key(&number);
-        self.views.entry(number).or_insert_with(|| StageView::empty(format!("View {number}"))).camera = camera;
+        let options = self.layout_default.clone();
+        self.views.entry(number).or_insert_with(|| StageView { options, ..StageView::empty(format!("View {number}")) }).camera = camera;
         if new {
             let selection = self.selection.clone();
             self.assign_view(&selection, number);
@@ -1773,10 +2476,42 @@ impl Show {
         }
     }
 
+    /// A universal value narrowed to the channels this fixture has.
+    pub fn common_for(fixture: &Fixture, values: &Values) -> Values {
+        let mut kept = values.clone();
+        for channel in Channel::ALL_CHANNELS {
+            if !fixture.has(channel) {
+                kept.clear(channel);
+            }
+        }
+        kept
+    }
+
+    /// The sequence with every universal cue spread over the fixtures that fit it;
+    /// values stored for a fixture win over the universal ones.
+    pub fn expand_common(&self, sequence: &Sequence) -> Sequence {
+        let mut expanded = sequence.clone();
+        for cue in &mut expanded.cues {
+            let Some(common) = cue.common.take() else { continue };
+            for fixture in &self.fixtures {
+                let mut values = Show::common_for(fixture, &common);
+                if values.is_empty() {
+                    continue;
+                }
+                if let Some(own) = cue.values.get(&fixture.id) {
+                    values.merge(own);
+                }
+                cue.values.insert(fixture.id, values);
+            }
+        }
+        expanded
+    }
+
     pub fn store_universal(&mut self, attribute: Attribute, number: u16, values: &Values) -> bool {
         let mut common = values.clone();
+        let filter_out = self.pool(attribute).store.filter_out.clone();
         for channel in Channel::ALL_CHANNELS {
-            if attribute != Attribute::All && channel.group() != attribute {
+            if (attribute != Attribute::All && channel.group() != attribute) || filter_out.contains(&channel.group()) || !self.allows(channel) {
                 common.clear(channel);
             }
         }
@@ -1790,7 +2525,7 @@ impl Show {
             _ => Value::Empty,
         };
         let name = self.pool(attribute).presets.get(&number).map_or_else(|| format!("{} {number}", attribute.name()), |p| p.name.clone());
-        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures: Vec::new(), values: BTreeMap::new(), common: Some(common) });
+        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures: Vec::new(), values: BTreeMap::new(), common: Some(common), types: BTreeMap::new(), embedded: BTreeMap::new() });
         true
     }
 
@@ -1821,13 +2556,15 @@ impl Show {
             }
         }
         let count = fits.len();
-        self.effect_mut(id).unwrap().run = Some(Run { fixtures: fits, started: now, released: None });
+        let trick = self.trick();
+        self.effect_mut(id).unwrap().run = Some(Run { fixtures: fits, started: now, released: None, trick });
         Ok(count)
     }
 
     pub fn apply(&mut self, attribute: Attribute, number: u16) -> Option<usize> {
         let preset = self.pool(attribute).presets.get(&number)?.clone();
         if let Some(common) = &preset.common {
+            let common = &self.filtered(common);
             let targets: Vec<u32> = self.selection.clone();
             let mut changed = 0;
             for id in targets {
@@ -1847,13 +2584,39 @@ impl Show {
             self.fresh |= changed > 0;
             return Some(changed);
         }
+        if !preset.types.is_empty() {
+            let mut targets = self.selection.clone();
+            if targets.is_empty() {
+                targets = preset.fixtures.iter().copied().filter(|id| self.fixture(*id).is_some()).collect();
+            }
+            let mut changed = 0;
+            for id in targets {
+                let Some(values) = self.preset_values_for(attribute, number, id) else { continue };
+                let values = self.filtered(&values);
+                let Some(fixture) = self.fixtures.iter_mut().find(|f| f.id == id) else { continue };
+                let channels = set_values(fixture, &values);
+                if channels.is_empty() {
+                    continue;
+                }
+                changed += 1;
+                let touched = self.programmer.entry(id).or_default();
+                let applied = self.applied.entry(id).or_default();
+                for channel in channels {
+                    touched.insert(channel, Mark::Active);
+                    applied.insert(channel, (attribute, number));
+                }
+            }
+            self.fresh |= changed > 0;
+            return Some(changed);
+        }
         if !preset.values.is_empty() {
             let stored: Vec<u32> = preset.values.keys().copied().filter(|id| self.fixture(*id).is_some()).collect();
             let picked: Vec<u32> = stored.iter().copied().filter(|id| self.selection.contains(id)).collect();
             let targets = if picked.is_empty() { stored } else { picked };
             for id in &targets {
+                let values = self.filtered(&self.preset_values_for(attribute, number, *id).unwrap_or_else(|| preset.values[id].clone()));
                 let Some(fixture) = self.fixtures.iter_mut().find(|f| f.id == *id) else { continue };
-                let channels = set_values(fixture, &preset.values[id]);
+                let channels = set_values(fixture, &values);
                 let touched = self.programmer.entry(*id).or_default();
                 let applied = self.applied.entry(*id).or_default();
                 for channel in channels {
@@ -1914,6 +2677,122 @@ impl Show {
         Some(changed)
     }
 
+    /// Takes a preset out of the programmer: the channels it set are no longer held. Returns how many fixtures had it.
+    pub fn unapply(&mut self, attribute: Attribute, number: u16) -> usize {
+        let mut count = 0;
+        for (id, applied) in self.applied.iter_mut() {
+            let channels: Vec<Channel> = applied.iter().filter(|(_, p)| **p == (attribute, number)).map(|(c, _)| *c).collect();
+            if channels.is_empty() {
+                continue;
+            }
+            count += 1;
+            if let Some(touched) = self.programmer.get_mut(id) {
+                for channel in &channels {
+                    touched.remove(channel);
+                }
+            }
+            for channel in channels {
+                applied.remove(&channel);
+            }
+        }
+        self.programmer.retain(|_, t| !t.is_empty());
+        self.applied.retain(|_, a| !a.is_empty());
+        count
+    }
+
+    /// Store on a preset that exists, keeping what it had: the selected fixtures add their values to it.
+    pub fn merge_preset(&mut self, attribute: Attribute, number: u16) -> bool {
+        let Some(old) = self.pool(attribute).presets.get(&number).cloned() else { return self.store(attribute, number) };
+        if self.selection.is_empty() {
+            let values = self.universal.clone();
+            if !self.store_universal(attribute, number, &values) {
+                return false;
+            }
+            let preset = self.pool_mut(attribute).presets.get_mut(&number).unwrap();
+            if let (Some(mut common), Some(new)) = (old.common.clone(), preset.common.clone()) {
+                common.merge(&new);
+                preset.common = Some(common);
+            }
+            preset.name = old.name;
+            return true;
+        }
+        if !self.store(attribute, number) {
+            return false;
+        }
+        let preset = self.pool_mut(attribute).presets.get_mut(&number).unwrap();
+        let mut fixtures = old.fixtures.clone();
+        for id in &preset.fixtures {
+            if !fixtures.contains(id) {
+                fixtures.push(*id);
+            }
+        }
+        let mut values = old.values.clone();
+        for (id, new) in &preset.values {
+            values.entry(*id).or_default().merge(new);
+        }
+        let mut types = old.types.clone();
+        for (key, new) in &preset.types {
+            types.entry(key.clone()).or_default().merge(new);
+        }
+        let mut embedded = old.embedded.clone();
+        embedded.extend(preset.embedded.clone());
+        preset.fixtures = fixtures;
+        preset.values = values;
+        preset.types = types;
+        preset.embedded = embedded;
+        true
+    }
+
+    /// Takes fixtures out of a preset; a preset left with none is deleted.
+    pub fn remove_from_preset(&mut self, attribute: Attribute, number: u16, ids: &[u32]) -> usize {
+        let Some(preset) = self.pool_mut(attribute).presets.get_mut(&number) else { return 0 };
+        let before = preset.fixtures.len();
+        preset.fixtures.retain(|id| !ids.contains(id));
+        preset.values.retain(|id, _| !ids.contains(id));
+        let removed = before - preset.fixtures.len();
+        if removed > 0 && preset.fixtures.is_empty() && preset.common.is_none() {
+            self.delete_preset(attribute, number);
+        }
+        removed
+    }
+
+    /// Update: the programmer values of the preset's own fixtures go into it (a universal preset takes the universal values).
+    pub fn update_preset(&mut self, attribute: Attribute, number: u16) -> usize {
+        let Some(mut preset) = self.pool(attribute).presets.get(&number).cloned() else { return 0 };
+        let belongs = |channel: Channel| attribute == Attribute::All || channel.group() == attribute;
+        if let Some(common) = preset.common.as_mut() {
+            let mut add = self.universal.clone();
+            for channel in Channel::ALL_CHANNELS {
+                if !belongs(channel) {
+                    add.clear(channel);
+                }
+            }
+            if add.is_empty() {
+                return 0;
+            }
+            common.merge(&add);
+            self.pool_mut(attribute).presets.insert(number, preset);
+            return 1;
+        }
+        let mut changed = 0;
+        for fixture in self.fixtures.iter().filter(|f| preset.fixtures.contains(&f.id)) {
+            let touched = self.programmer.get(&fixture.id);
+            let values = fixture_values(fixture, |c| belongs(c) && touched.is_some_and(|t| t.get(&c).is_some_and(|m| m.stored())));
+            if !values.is_empty() {
+                if preset.types.is_empty() {
+                    preset.values.entry(fixture.id).or_default().merge(&values);
+                } else {
+                    preset.types.entry(fixture.type_key()).or_default().merge(&values);
+                }
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.pool_mut(attribute).presets.insert(number, preset);
+        }
+        changed
+    }
+
     pub fn applied_preset(&self, id: u32, channel: Channel) -> Option<(Attribute, u16)> {
         self.applied.get(&id).and_then(|a| a.get(&channel)).copied()
     }
@@ -1936,7 +2815,8 @@ impl Show {
             _ => Value::Empty,
         };
         let fixtures = self.selection.clone();
-        let belongs = |channel: Channel| attribute == Attribute::All || channel.group() == attribute;
+        let options = self.pool(attribute).store.clone();
+        let belongs = |channel: Channel| (attribute == Attribute::All || channel.group() == attribute) && !options.filter_out.contains(&channel.group()) && self.allows(channel);
         let values: BTreeMap<u32, Values> = self
             .fixtures
             .iter()
@@ -1950,8 +2830,93 @@ impl Show {
             })
             .collect();
         let name = self.pool(attribute).presets.get(&number).map_or_else(|| format!("{} {number}", attribute.name()), |p| p.name.clone());
-        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures, values, common: None });
+        if options.mode == PresetMode::Universal {
+            let common = values.get(&fixtures[0]).or_else(|| values.values().next()).cloned().unwrap_or_default();
+            let stored = self.store_universal(attribute, number, &common);
+            if stored && !options.keep_activation {
+                let channels: Vec<(u32, Vec<Channel>)> = values.iter().map(|(id, v)| (*id, channels_of(v))).collect();
+                self.after_store(attribute, number, &channels, false);
+            }
+            return stored;
+        }
+        let mut embedded = BTreeMap::new();
+        if options.embedded {
+            for (id, v) in &values {
+                let links: BTreeMap<Channel, (Attribute, u16)> = self
+                    .applied
+                    .get(id)
+                    .map(|a| a.iter().filter(|(c, p)| v.get(**c).is_some() && **p != (attribute, number)).map(|(c, p)| (*c, *p)).collect())
+                    .unwrap_or_default();
+                if !links.is_empty() {
+                    embedded.insert(*id, links);
+                }
+            }
+        }
+        let channels: Vec<(u32, Vec<Channel>)> = values.iter().map(|(id, v)| (*id, channels_of(v))).collect();
+        let (values, types) = if options.mode == PresetMode::Global {
+            let mut types: BTreeMap<String, Values> = BTreeMap::new();
+            for fixture in self.fixtures.iter().filter(|f| values.contains_key(&f.id)) {
+                types.entry(fixture.type_key()).or_insert_with(|| values[&fixture.id].clone());
+            }
+            (BTreeMap::new(), types)
+        } else {
+            (values, BTreeMap::new())
+        };
+        self.pool_mut(attribute).presets.insert(number, Preset { name, value, fixtures, values, common: None, types, embedded });
+        self.after_store(attribute, number, &channels, options.keep_activation);
         true
+    }
+
+    /// Keep Activation: the stored channels stay in the programmer, linked to the new preset; without it they leave it.
+    fn after_store(&mut self, attribute: Attribute, number: u16, stored: &[(u32, Vec<Channel>)], keep: bool) {
+        for (id, channels) in stored {
+            let Some(touched) = self.programmer.get_mut(id) else { continue };
+            for channel in channels {
+                if !touched.contains_key(channel) {
+                    continue;
+                }
+                if keep {
+                    self.applied.entry(*id).or_default().insert(*channel, (attribute, number));
+                } else {
+                    touched.remove(channel);
+                    if let Some(applied) = self.applied.get_mut(id) {
+                        applied.remove(channel);
+                    }
+                }
+            }
+        }
+        self.programmer.retain(|_, t| !t.is_empty());
+        self.applied.retain(|_, a| !a.is_empty());
+    }
+
+    /// The values a preset gives one fixture, whatever its scope, with its embedded presets followed.
+    pub fn preset_values_for(&self, attribute: Attribute, number: u16, id: u32) -> Option<Values> {
+        self.preset_values_deep(attribute, number, id, 0)
+    }
+
+    fn preset_values_deep(&self, attribute: Attribute, number: u16, id: u32, depth: u8) -> Option<Values> {
+        let preset = self.pool(attribute).presets.get(&number)?;
+        let mut values = if let Some(common) = &preset.common {
+            common.clone()
+        } else if !preset.types.is_empty() {
+            preset.types.get(&self.fixture(id)?.type_key())?.clone()
+        } else {
+            preset.values.get(&id)?.clone()
+        };
+        if depth < 4
+            && let Some(links) = preset.embedded.get(&id)
+        {
+            let mut sources: Vec<(Attribute, u16)> = links.values().copied().collect();
+            sources.sort();
+            sources.dedup();
+            for (a, n) in sources {
+                let channels: Vec<Channel> = links.iter().filter(|(_, p)| **p == (a, n)).map(|(c, _)| *c).collect();
+                if let Some(theirs) = self.preset_values_deep(a, n, id, depth + 1) {
+                    values.merge(&only(&theirs, &channels));
+                }
+            }
+        }
+        Some(values)
     }
 }
 

@@ -680,7 +680,7 @@ impl PartialEq for Pace {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub fixtures: Vec<u32>,
     pub started: f64,

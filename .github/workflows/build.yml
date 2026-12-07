@@ -3,7 +3,7 @@ name: artnet-translator
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+    tags: ["artnet-translator-v*"]
     paths: ["artnet-translator/**", "LICENSE", ".github/workflows/build.yml"]
   pull_request:
     paths: ["artnet-translator/**", "LICENSE", ".github/workflows/build.yml"]
@@ -28,7 +28,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y nsis
       - name: Compilar
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          if [[ "$GITHUB_REF" == refs/tags/artnet-translator-v* ]]; then export VERSION="${GITHUB_REF_NAME#artnet-translator-v}"; fi
           ./build.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -38,10 +38,11 @@ jobs:
             artnet-translator/dist/*.zip
             artnet-translator/dist/*.tar.gz
       - name: Publicar Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/artnet-translator-v')
         uses: softprops/action-gh-release@v2
         with:
+          name: LJ Buddy ArtNet Translator ${{ github.ref_name }}
           files: |
-            artnet-translator/dist/*.exe
+            artnet-translator/dist/windows/lj-buddy-artnet-translator.exe
             artnet-translator/dist/*.zip
             artnet-translator/dist/*.tar.gz

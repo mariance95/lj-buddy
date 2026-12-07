@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
-const LATEST: &str = "https://api.github.com/repos/mariance95/lj-buddy/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/mariance95/lj-buddy/releases?per_page=40";
 
 #[derive(Clone, Debug)]
 pub(super) struct Release {
@@ -100,9 +100,16 @@ fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn latest() -> Result<UpdateState, String> {
-    let body = curl(&["-H", "Accept: application/vnd.github+json", LATEST]).map_err(|e| format!("Could not reach the releases: {e}"))?;
-    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "The releases answered something unexpected".to_string())?;
-    let tag = json["tag_name"].as_str().ok_or_else(|| json["message"].as_str().unwrap_or("No release published yet").to_string())?.to_string();
+    let body = curl(&["-H", "Accept: application/vnd.github+json", RELEASES]).map_err(|e| format!("Could not reach the releases: {e}"))?;
+    let list: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "The releases answered something unexpected".to_string())?;
+    let releases = list.as_array().ok_or_else(|| list["message"].as_str().unwrap_or("The releases answered something unexpected").to_string())?;
+    let json = releases
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .filter(|r| r["tag_name"].as_str().is_some_and(is_console_tag))
+        .max_by_key(|r| r["tag_name"].as_str().and_then(parse_version))
+        .ok_or("No LJ Buddy release published yet")?;
+    let tag = json["tag_name"].as_str().unwrap_or_default().to_string();
     let (Some(theirs), Some(ours)) = (parse_version(&tag), parse_version(VERSION)) else { return Err(format!("Unknown version {tag}")) };
     if theirs <= ours {
         return Ok(UpdateState::UpToDate(tag));
@@ -115,7 +122,12 @@ fn latest() -> Result<UpdateState, String> {
     Ok(UpdateState::Available(Release { tag, notes, asset: pick_asset(&assets), hotfix: (theirs.0, theirs.1) == (ours.0, ours.1) }))
 }
 
-/// The release file for this system: .exe or .zip, preferring one named for it.
+/// The console's releases are tagged vX.Y.Z; the companions have their own prefix (artnet-translator-v1.1.0).
+pub(super) fn is_console_tag(tag: &str) -> bool {
+    tag.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) && parse_version(tag).is_some()
+}
+
+/// The release file for this system, preferring one named for it: the portable .zip, never the installer.
 fn pick_asset(assets: &[(String, String)]) -> Option<(String, String)> {
     let system = if cfg!(windows) {
         "win"
@@ -126,7 +138,7 @@ fn pick_asset(assets: &[(String, String)]) -> Option<(String, String)> {
     };
     let usable = |name: &str| {
         let name = name.to_ascii_lowercase();
-        name.ends_with(".zip") || (cfg!(windows) && name.ends_with(".exe"))
+        !name.contains("setup") && (name.ends_with(".zip") || (cfg!(windows) && name.ends_with(".exe")))
     };
     assets
         .iter()
@@ -209,7 +221,7 @@ fn extract(zip: &std::path::Path, target: &std::path::Path, exe: Option<&std::pa
 
 #[cfg(test)]
 mod tests {
-    use super::parse_version;
+    use super::{is_console_tag, parse_version, pick_asset};
 
     #[test]
     fn versions_compare_and_hotfixes_are_patch_releases() {
@@ -217,5 +229,13 @@ mod tests {
         assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
         assert!(parse_version("v1.3").unwrap() > parse_version("1.2.9").unwrap());
         assert_eq!(parse_version("beta"), None);
+    }
+
+    #[test]
+    fn only_console_releases_and_never_the_installer() {
+        assert!(is_console_tag("v0.1.40"));
+        assert!(!is_console_tag("artnet-translator-v1.1.0") && !is_console_tag("fixture-converter-v1.1.0") && !is_console_tag("vnext"));
+        let assets = vec![("LJ-Buddy-Setup-0.1.41.exe".to_string(), "a".to_string()), ("LJ-Buddy-0.1.41-windows.zip".to_string(), "b".to_string())];
+        assert_eq!(pick_asset(&assets).map(|a| a.1), Some("b".to_string()));
     }
 }

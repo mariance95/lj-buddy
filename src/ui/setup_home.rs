@@ -211,15 +211,11 @@ impl Console {
         }
         // Waiting for a key: the next one pressed is bound (Escape cancels).
         if let Some(target) = self.shortcut_capture.clone() {
-            for (key, modifiers) in ui.input(presses) {
-                if key == egui::Key::Escape {
-                    self.shortcut_capture = None;
-                    break;
+            if let Some((key, modifiers)) = ui.input(presses).into_iter().next() {
+                if key != egui::Key::Escape {
+                    self.settings.shortcuts.insert(combo(key, modifiers), target);
                 }
-                let text = combo(key, modifiers);
-                self.settings.shortcuts.insert(text, target.clone());
                 self.shortcut_capture = None;
-                break;
             }
         }
         ui.add_space(8.0);

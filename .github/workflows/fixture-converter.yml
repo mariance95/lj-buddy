@@ -3,9 +3,13 @@ name: fixture-converter
 on:
   push:
     branches: ["**"]
+    tags: ["fixture-converter-v*"]
     paths: ["fixture-converter/**", "artnet-translator/assets/icon.png", "LICENSE", ".github/workflows/fixture-converter.yml"]
   pull_request:
     paths: ["fixture-converter/**", ".github/workflows/fixture-converter.yml"]
+
+permissions:
+  contents: write
 
 # Compila el complemento LJ Buddy Fixture Converter (carpeta fixture-converter).
 jobs:
@@ -20,11 +24,22 @@ jobs:
         with:
           go-version-file: fixture-converter/go.mod
       - name: Compilar
-        run: ./build.sh
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/fixture-converter-v* ]]; then export VERSION="${GITHUB_REF_NAME#fixture-converter-v}"; fi
+          ./build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: lj-buddy-fixture-converter
           path: |
             fixture-converter/dist/*.exe
+            fixture-converter/dist/*.zip
+            fixture-converter/dist/*.tar.gz
+      - name: Publicar Release
+        if: startsWith(github.ref, 'refs/tags/fixture-converter-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LJ Buddy Fixture Converter ${{ github.ref_name }}
+          files: |
+            fixture-converter/dist/lj-buddy-fixture-converter.exe
             fixture-converter/dist/*.zip
             fixture-converter/dist/*.tar.gz

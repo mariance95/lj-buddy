@@ -23,7 +23,7 @@ import (
 
 const appName = "LJ Buddy ArtNet Translator"
 
-var version = "1.0.0"
+var version = "1.1.0"
 
 // uiOptions es lo que necesita la interfaz de cada sistema operativo.
 type uiOptions struct {

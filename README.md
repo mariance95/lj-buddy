@@ -1,90 +1,147 @@
+<p align="center"><img src="assets/lj-buddy.png" width="96" alt="LJ Buddy"></p>
+
 # LJ Buddy
 
-Aplicación de control de iluminación por DMX. Forma parte de
-[JayBuddies](https://jaybuddies.vercel.app/), un conjunto de
-aplicaciones abiertas para sonido, iluminación y visual.
+**A lighting console you can understand on day one.** LJ Buddy controls lights over DMX: patch your fixtures,
+pick them, set them, store what you see and play it back. It is part of [JayBuddies](https://jaybuddies.vercel.app/),
+a family of open apps for sound, lighting and visuals.
 
-## Consola (en desarrollo)
+> **What LJ Buddy is, and what it is not.** LJ Buddy is not trying to become an industry standard or to replace
+> the big consoles. It is a tool that a new user can understand, for small shows, clubs, rehearsals, schools and
+> anyone who wants to light a stage without long installations, licenses or complicated setups. If you already know
+> a console, its words (Fixture, At, Store, Exec, Preset, Thru) will feel familiar; if you don't, the screen shows
+> you what to do next.
 
-La aplicación principal está en la raíz del repositorio, escrita en Rust con
-[egui](https://github.com/emilk/egui). Está pensada para pantalla táctil:
-todo se maneja con botones grandes en pantalla y los valores se cargan con
-teclados propios.
+**Community:** questions, ideas and show photos on the [JayBuddies Discord](https://discord.gg/CZxsaywpTy).
 
-- **Screens:** 9 Screens; cada botón muestra una miniatura de su contenido y,
-  al mantenerlo apretado, ofrece Copy, Paste, Move y Clear.
-- **Ventanas:** al tocar una parte vacía se elige qué ventana abrir (pools de
-  Dimmer, Position, Gobo, Colour, Beam, Focus y Control; hoja de fixtures;
-  vista de escenario; programador). Se mueven arrastrando el título, se
-  achican o agrandan desde la esquina y se quitan manteniendo apretado el
-  título.
-- **Pools:** presets por tipo (All 0, Dimmer 1, Position 2, Gobo 3, Colour 4,
-  Beam 5, Focus 6, Control 7), Groups, Effects, Pages, Sequences y Views. Los
-  grupos se suman a la selección (doble toque deja solo ese, mantener lo
-  quita). Mantener y mover abre las opciones del objeto (en Effects abre el
-  editor). Style dibuja una miniatura que se ve con grilla cuadrada o de 8x16
-  o menos.
-- **Sheets:** Fixture, Cue, Sequence, Effects y Preset sheet. Son
-  informativas; el botón de arriba cambia lo que muestran (tocar pasa a la
-  siguiente opción, mantener muestra todas).
-- **Views:** Stage view (2D, con zoom y arrastre; cada vista se guarda en el
-  pool de Views) y 3D view en metros, con modelos por tipo de fixture, haces,
-  conos, gobos y haze.
-- **Effects:** panel verde acoplado. Un efecto puede tener varios atributos
-  (solo los que tienen los fixtures del show), cada uno con su forma; Pan/Tilt
-  se edita en un cuadro X-Y con Circle, Figure 8, Square y formas propias.
-  Los valores (Speed, Width, Phase, High, Low, Attack, Release) se tocan para
-  escribirlos (con `Thru`), se arrastran o se mueven con la rueda del mouse.
-- **Wheels:** debajo de Command, 4 encoders (arriba/abajo de a 1, de costado de
-  a 10). Con Effects abierto manejan el efecto por páginas; con fixtures
-  seleccionados muestran sus atributos y cada atributo sus sub atributos.
-- **Stage View:** las vistas se crean con Store sobre el pool de Views y solo
-  muestran esos fixtures. Edit muestra una grilla y permite mover fixtures,
-  agregar textos, líneas, círculos y cuadrados; Setup elige qué mostrar (ID,
-  nombre, ícono).
-- **DMX sheet:** muestra la salida DMX de cada universo, 10 canales por fila.
-- **Setup:**
-  - **Screens:** tamaño de grilla (8x12, 8x16, 12x16 o 18x22).
-  - **Fixtures:** layers con sus fixtures (no son los Groups del pool), cada uno con ID y dirección
-    `universo.dirección`.
-  - **Output:** cada universo se asigna a un adaptador de red con Art-Net o
-    sACN y un destino.
-- **Pages:** cada página tiene sus Screens (1.1 a 1.9, 2.1 a 2.9…). Se cambia
-  desde el botón Pages (grilla de 5x8), el pool de Pages o con `Page 2 Enter`.
-  Elegir un lugar vacío crea esa página.
-- **Executors:** cada fader y botón (1.1, 1.2…) es un executor. Con Store se
-  guarda el programador como cue (si ya hay cues: Merge, Overwrite o Add Cue);
-  con más de un cue es una secuencia. Con Assign se le pone un grupo (master),
-  un efecto, una secuencia o un preset. Acciones: Go +, Go -, Temp, Flash,
-  Toggle, Rate 1, Learn, Full y Black. Clic derecho o mantener apretado abre la
-  edición: Actions (Crossfader o Temp fader), Priority (Low, Mid, High, OTP) y
-  Cues (Run Go +/Follow/Time, Fade y Delay). `Edit Exec 1.1 Cue 2` abre el cue.
-- **Guardado:** botón Save arriba a la derecha. Un toque abre New, Open, Save
-  y Save as; dos toques hacen un backup rápido. El show es un archivo
-  `.buddy` (un zip) con `show/` en JSON separado en common, connection,
-  fixtures, sequences, cues, presets, effects e history; `backup/` con el
-  guardado anterior, y `autosave/` con los backups automáticos (cada 15
-  minutos y hasta 10 por defecto, configurable en Setup → Backups hasta 100).
-  Al salir siempre pide confirmación.
+## Download
 
-Todavía no envía DMX.
+Everything is in [Releases](https://github.com/mariance95/lj-buddy/releases):
 
-```bash
-cargo run
-cargo test
+| Program | File | What you get |
+|---|---|---|
+| **LJ Buddy** | `LJ-Buddy-Setup-<version>.exe` | The installer. It installs the console and lets you tick the Art-Net Translator and the Fixture Converter too. All three go into one `LJ Buddy` folder with Start menu shortcuts. |
+| | `LJ-Buddy-<version>-windows.zip` | The three programs without installing. |
+| **Art-Net Translator** | `lj-buddy-artnet-translator.exe` | A single program, no installation, in its own window. |
+| **Fixture Converter** | `lj-buddy-fixture-converter.exe` | A single program, no installation, in its own window. |
+
+Windows 10 or 11. The Translator and the Converter draw their window with Microsoft WebView2, which comes with
+Windows; on an old Windows without it they open in the browser instead.
+
+## The three programs
+
+### LJ Buddy, the console
+
+The main program. It is made for touch screens as much as for mouse and keyboard: big buttons, its own keypads
+and a command line that reads like a sentence.
+
+- **Patch** fixtures from the built-in library or from imported fixture files, each with an ID and a DMX address.
+- **Program** with the command line, the attribute controls or four encoder wheels.
+- **Store** looks as presets, groups, cues and sequences, and **play** them on executors (faders and buttons).
+- **Effects**: dimmer chases, colour mixes and position shapes (circle, figure 8 or your own) with speed, size, phase and wings.
+- **Views**: a 2D stage plan and a 3D view with beams and haze, to see the show without the rig.
+- **Output**: Art-Net, sACN or USB-DMX interfaces (Enttec DMX USB Pro and its clones, Open DMX), as many universes as you need.
+- **Remote**: phones and tablets on the same network can run the console from a browser.
+
+### Art-Net Translator
+
+A bridge for when another program or console sends **Art-Net** and your lights hang on a **USB-DMX** interface:
+it listens to Art-Net on the network and drives one or more USB interfaces. It sits in the system tray, shows
+each universe live and remembers its setup. More in [`artnet-translator/`](artnet-translator/).
+
+### Fixture Converter
+
+Fixture files come in many formats. The Converter turns fixtures between **FreeStyler** (`.pff`, `.fxt`),
+**grandMA2** and **dot2** (`.xml`, `.xmlp`), **Avolites Titan** (`.d4`) and **LJ Buddy** (`.json`), in any
+direction, and has a step by step **creator and editor** for a fixture that doesn't exist yet. More in
+[`fixture-converter/`](fixture-converter/).
+
+## How to use LJ Buddy
+
+### 1. Patch your fixtures
+
+Open **Setup → Fixtures**. Make a layer (for example "Front"), press **+ Add fixtures** and pick the type, how
+many, the first ID and the first DMX address (`universe.address`, like `1.001`). In the address keypad,
+**Next Fit** finds the next free address where all the channels fit.
+
+### 2. Connect the output
+
+Open **Setup → Output** and add a universe for every DMX line you use:
+
+- **Art-Net** or **sACN**: pick the network adapter that goes to your nodes.
+- **USB-DMX**: pick the interface plugged into the computer.
+
+The bar at the bottom shows how many universes are going out.
+
+### 3. Open your windows
+
+LJ Buddy works in **screens** (the buttons at the top, 1.1 to 1.9). Tap an empty part of a screen to choose a
+window: preset pools (Dimmer, Position, Colour, Gobo, Beam…), Groups, Effects, the Fixture or DMX sheet, the
+stage views or the executors. Drag a window by its title, resize it from the corner, and use the square in its
+title for its options.
+
+### 4. Make a look
+
+Select fixtures and give them values, with the keys on screen or with the keyboard:
+
+```
+Fixture 1 Thru 8 At 80        fixtures 1 to 8 at 80
+Group 2 At Full               every fixture of group 2 at full
+Fixture 1 + 3 + 5 At 50       a few fixtures
+Selection Preset 4.2          the selected fixtures take Colour preset 2
 ```
 
-## Complementos
+The **Wheels** (under Command) move the attributes of what is selected: up and down by 1, sideways by 10. Tap a
+wheel's value to type it, or right-click it for the keypad.
 
-| Carpeta | Qué es |
+### 5. Store it and play it
+
+```
+Store Preset 4.3              the colour you made becomes Colour preset 3
+Store Exec 1.1                what you set becomes a cue on executor 1.1
+```
+
+Storing again on an executor adds cues and turns it into a sequence. Executors play with their fader and buttons
+(Go, Flash, Temp, Toggle…); right-click or hold one to edit its cues, fades and priority.
+
+### 6. Save the show
+
+The **Save** button (top right): one tap for New, Open, Save and Save as; two taps for a quick backup. A show is
+one `.buddy` file, and LJ Buddy also keeps automatic backups (Setup → Backups).
+
+### It always opens where you left it
+
+LJ Buddy saves what is playing every few seconds. If the computer restarts or the program closes in the middle of
+a show, just open it again: the splash screen loads the show and the last session, reconnects the Art-Net, sACN
+and USB-DMX outputs, and the executors, effects and programmer go on as they were.
+
+### More words for the command line
+
+| Words | What they do |
 |---|---|
-| [`artnet-translator/`](artnet-translator/) | **LJ Buddy ArtNet Translator**: recibe universos Art-Net por la red y los envía por interfaces USB-DMX (Enttec Open DMX, DMX USB Pro y compatibles). Incluye instalador para Windows. Su versión web de ejemplo está en [`artnet-translator/web-example/`](artnet-translator/web-example/). |
-| [`fixture-converter/`](fixture-converter/) | **LJ Buddy Fixture Converter**: convierte librerías de fixtures entre FreeStyler (.pff/.fxt), grandMA2, dot2 (.xml/.xmlp), Avolites Titan (.d4) y LJ Buddy (.json), en cualquier dirección. Incluye un creador y editor de fixtures paso a paso. Un solo `.exe` portable con ventana propia de Windows. |
+| `Thru`, `+`, `-` | ranges and lists: `Fixture 1 Thru 10 - 5` |
+| `At`, `Full`, `Out` | levels |
+| `Store`, `Delete`, `Copy`, `Move`, `Label`, `Edit` | work on pools and executors: `Copy Preset 4.1 At 4.5` |
+| `Assign` | puts a group, effect or sequence on an executor, or fixtures into a view: `Assign Fixture 1 Thru 4 View 2` |
+| `Page` | changes the executor page: `Page 2` |
+| `Park`, `Unpark` | freezes fixtures at their current output |
+| `Lock`, `Unlock`, `LockPass` | protects screens, pools, executors or everything (`Lock Global`) from changes |
 
-## Ideas pendientes
+## Building from source
 
-- [Control remoto por sesión (web + escritorio)](docs/control-remoto.md)
+LJ Buddy is written in Rust with [egui](https://github.com/emilk/egui); the two companions are written in Go.
 
-## Licencia
+```bash
+cargo run                  # the console
+cargo test
+trunk serve                # the console in a browser (wasm32)
+artnet-translator/build.sh # the Translator
+fixture-converter/build.sh # the Converter
+```
 
-MIT. Ver [LICENSE](LICENSE).
+A tag `vX.Y.Z` builds the installer and publishes a release; the companions use their own tags
+(`artnet-translator-vX.Y.Z`, `fixture-converter-vX.Y.Z`).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

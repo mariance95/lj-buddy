@@ -30,6 +30,7 @@ mod more_pools;
 mod history;
 mod icons;
 mod library;
+mod live;
 mod pages;
 mod pools;
 mod programmer;
@@ -381,6 +382,8 @@ pub struct Console {
     displays_open: bool,
     displays_button: Rect,
     display_delete: Option<u32>,
+    #[cfg(not(target_arch = "wasm32"))]
+    transmitter: Option<crate::transmit::Transmitter>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -389,8 +392,48 @@ enum CopySource {
     Exec(u16, u32),
 }
 
+/// What a start reads from the saved state, parsed apart from the window so the splash keeps moving.
+pub struct Loaded {
+    session: Session,
+    settings: Settings,
+    show: Show,
+    live: Option<live::LiveState>,
+}
+
+/// A copy of the saved strings that another thread can parse.
+#[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Stored(std::collections::HashMap<String, String>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Stored {
+    pub fn copy(storage: Option<&dyn eframe::Storage>) -> Self {
+        let keys = [SESSION_KEY, SCREENS_KEY, SETTINGS_KEY, SHOW_KEY, live::LIVE_KEY];
+        Self(keys.iter().filter_map(|k| Some((k.to_string(), storage?.get_string(k)?))).collect())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl eframe::Storage for Stored {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.into(), value);
+    }
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+    fn flush(&mut self) {}
+}
+
 impl Console {
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
+        Self::from_loaded(Self::load(storage))
+    }
+
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Loaded {
         let mut session: Session = storage.and_then(|s| eframe::get_value(s, SESSION_KEY)).unwrap_or_default();
         if session.pages.is_empty() {
             let mut first = Page::new(1);
@@ -400,12 +443,18 @@ impl Console {
             session.pages.insert(1, first);
         }
         session.page = session.page.max(1);
-        let mut screens = session.pages.entry(session.page).or_insert_with(|| Page::new(session.page)).screens.clone();
-        grow(&mut screens, SCREEN_COUNT);
         let settings = storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
         let mut show: Show = storage.and_then(|s| eframe::get_value(s, SHOW_KEY)).unwrap_or_else(Show::demo);
         show.normalize();
-        Self {
+        let live: Option<live::LiveState> = storage.and_then(|s| eframe::get_value(s, live::LIVE_KEY));
+        Loaded { session, settings, show, live }
+    }
+
+    pub fn from_loaded(loaded: Loaded) -> Self {
+        let Loaded { mut session, settings, show, live } = loaded;
+        let mut screens = session.pages.entry(session.page).or_insert_with(|| Page::new(session.page)).screens.clone();
+        grow(&mut screens, SCREEN_COUNT);
+        let mut console = Self {
             show,
             line: String::new(),
             message: Ok("Tap an empty part of the screen to open a window".into()),
@@ -594,7 +643,13 @@ impl Console {
             displays_open: false,
             displays_button: Rect::NOTHING,
             display_delete: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            transmitter: None,
+        };
+        if let Some(live) = live {
+            console.restore_live(live);
         }
+        console
     }
 
     fn grid(&self) -> Grid {
@@ -1512,7 +1567,7 @@ impl Console {
                     return;
                 }
                 let total = self.show.fixtures.len();
-                let universes = self.settings.output.routes.len();
+                let universes = self.universes_out();
                 ui.label(RichText::new(format!("{total} fixtures · {} selected · {universes} universes out", self.show.selection.len())).monospace().color(DIM()));
                 ui.add_space(16.0);
                 if self.saving_bar(ui) {
@@ -1867,6 +1922,7 @@ impl eframe::App for Console {
         }
         self.show.tick(now);
         self.playback_tick(now);
+        self.transmit_tick(now);
         if self.show.running() || self.effects_open || self.exec_running() {
             ui.ctx().request_repaint();
         }
@@ -1897,6 +1953,11 @@ impl eframe::App for Console {
         eframe::set_value(storage, SESSION_KEY, &session);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
         eframe::set_value(storage, SHOW_KEY, &self.show);
+        eframe::set_value(storage, live::LIVE_KEY, &self.live_state());
+    }
+
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(5)
     }
 }
 
@@ -3368,6 +3429,33 @@ mod screen_tests {
         assert!(harness.query_by_label("Exit LJ Buddy?").is_some());
         tap(&mut harness, "Cancel");
         assert!(!harness.state().confirm_exit && !harness.state().allow_close);
+    }
+
+    #[test]
+    fn the_show_goes_on_after_a_restart() {
+        let mut harness = harness();
+        type_line(&mut harness, "Fixture 1 At 50");
+        let now = harness.state().now;
+        harness.state_mut().master = 0.7;
+        harness.state_mut().blackout = true;
+        harness.state_mut().playback.insert((1, 3), crate::playback::ExecState { active: true, cue: 1, started: now - 2.0, ..Default::default() });
+        let effect = harness.state().show.effects.first().map(|e| e.id);
+        if let Some(id) = effect {
+            let run = crate::effects::Run { fixtures: vec![1, 2], started: now - 1.0, released: None, trick: Default::default() };
+            harness.state_mut().show.effects.iter_mut().find(|e| e.id == id).unwrap().run = Some(run);
+        }
+        let mut storage = Memory::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let restored = Console::new(Some(&storage));
+        assert_eq!((restored.master, restored.blackout), (0.7, true));
+        let exec = &restored.playback[&(1, 3)];
+        assert!(exec.active && exec.cue == 1 && (exec.started + 2.0).abs() < 1e-6, "the executor keeps its cue and its time");
+        assert!(restored.show.programmer.contains_key(&1), "the programmer comes back");
+        if let Some(id) = effect {
+            let run = restored.show.effects.iter().find(|e| e.id == id).unwrap().run.as_ref().unwrap();
+            assert_eq!(run.fixtures, vec![1, 2]);
+            assert!((run.started + 1.0).abs() < 1e-6);
+        }
     }
 
     #[test]

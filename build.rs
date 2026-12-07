@@ -13,7 +13,12 @@ fn main() {
         (res, status)
     } else {
         let object = out.join("lj-buddy-icon.o");
-        let status = Command::new("windres").args(["--include-dir", "assets", "-i", "assets/lj-buddy.rc", "-O", "coff", "-o"]).arg(&object).status();
+        let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        let status = [format!("{arch}-w64-mingw32-windres"), "windres".into()]
+            .iter()
+            .map(|tool| Command::new(tool).args(["--include-dir", "assets", "-i", "assets/lj-buddy.rc", "-O", "coff", "-o"]).arg(&object).status())
+            .find(|status| status.as_ref().is_ok_and(|s| s.success()))
+            .unwrap_or_else(|| Err(std::io::Error::other("windres not found")));
         (object, status)
     };
     if status.is_ok_and(|s| s.success()) {

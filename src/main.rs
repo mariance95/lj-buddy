@@ -12,6 +12,10 @@ mod show;
 mod theme;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
+mod splash;
+#[cfg(not(target_arch = "wasm32"))]
+mod transmit;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,7 +36,7 @@ fn main() -> eframe::Result {
             theme::apply(&creation.egui_ctx);
             #[cfg(windows)]
             touch_holds_stay_pressed(creation);
-            Ok(Box::new(ui::Console::new(creation.storage)))
+            Ok(Box::new(splash::Launcher::new()))
         }),
     )
 }

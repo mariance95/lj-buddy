@@ -1,0 +1,72 @@
+name: lj-buddy
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v[0-9]*"]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", "artnet-translator/**", "fixture-converter/**", "README.md", ".github/workflows/lj-buddy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Builds LJ Buddy for Windows, the two companions, the installer that offers all three and the portable zip.
+# A tag vX.Y.Z publishes them as a release.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: artnet-translator/go.mod
+          cache-dependency-path: |
+            artnet-translator/go.sum
+            fixture-converter/go.sum
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nsis zip
+      - name: Version
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$VERSION" ]]; then
+            echo "The tag ${GITHUB_REF_NAME} does not match Cargo.toml ${VERSION}" >&2; exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: LJ Buddy
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: Art-Net Translator
+        run: (unset VERSION; artnet-translator/build.sh)
+      - name: Fixture Converter
+        run: (unset VERSION; fixture-converter/build.sh)
+      - name: Installer and portable zip
+        run: |
+          mkdir -p installer/stage dist
+          cp target/x86_64-pc-windows-gnu/release/lj-buddy.exe installer/stage/
+          cp artnet-translator/dist/windows/lj-buddy-artnet-translator.exe installer/stage/
+          cp fixture-converter/dist/lj-buddy-fixture-converter.exe installer/stage/
+          makensis -V2 -DVERSION="$VERSION" installer/lj-buddy.nsi
+          (cd installer/stage && zip -q "../../dist/LJ-Buddy-${VERSION}-windows.zip" *.exe && zip -qj "../../dist/LJ-Buddy-${VERSION}-windows.zip" ../../README.md ../../LICENSE)
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lj-buddy-${{ env.VERSION }}
+          path: dist/*
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LJ Buddy ${{ env.VERSION }}
+          files: dist/*
+          body: |
+            **LJ Buddy ${{ env.VERSION }}**
+
+            - **LJ-Buddy-Setup-${{ env.VERSION }}.exe**: the installer. It installs LJ Buddy and lets you add the Art-Net Translator and the Fixture Converter, all in one LJ Buddy folder.
+            - **LJ-Buddy-${{ env.VERSION }}-windows.zip**: the three programs without installing, ready to run from any folder.
+
+            Questions and ideas: [JayBuddies on Discord](https://discord.gg/CZxsaywpTy).

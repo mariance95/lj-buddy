@@ -5,7 +5,7 @@
 #   LJ-Buddy-ArtNet-Translator-<versión>-linux-amd64.tar.gz
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="${VERSION:-1.1.0}"
+VERSION="${VERSION:-1.1.1}"
 LDFLAGS="-s -w -X main.version=${VERSION}"
 export CGO_ENABLED=0
 

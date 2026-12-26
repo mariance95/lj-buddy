@@ -114,6 +114,7 @@
   window.fetch = async (url, opts = {}) => {
     const u = new URL(url, location.href);
     if (u.pathname.endsWith('/api/state')) return json(state());
+    if (u.pathname.endsWith('/api/log')) return new Response(log.join('\r\n'), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     if (u.pathname.endsWith('/api/levels')) {
       const n = parseInt(u.searchParams.get('u')) || 0;
       return json({ universe: n, levels: btoa(String.fromCharCode(...levels(n))) });

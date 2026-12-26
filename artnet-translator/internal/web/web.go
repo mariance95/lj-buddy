@@ -4,6 +4,7 @@ package web
 import (
 	_ "embed"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -16,7 +17,13 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
-// LogBuffer guarda las últimas líneas de registro para mostrarlas en el panel.
+const (
+	maxLogLines   = 20000 // líneas en memoria, las que se exportan
+	panelLogLines = 200   // líneas que se muestran en el panel
+)
+
+// LogBuffer guarda en memoria el registro de la sesión: el panel muestra las
+// últimas líneas y permite exportarlo completo.
 type LogBuffer struct {
 	mu    sync.Mutex
 	lines []string
@@ -28,16 +35,17 @@ func (l *LogBuffer) Write(p []byte) (int, error) {
 	for _, s := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
 		l.lines = append(l.lines, s)
 	}
-	if n := len(l.lines); n > 200 {
-		l.lines = append([]string(nil), l.lines[n-200:]...)
+	if n := len(l.lines); n > maxLogLines+maxLogLines/10 { // margen para no copiar en cada línea
+		l.lines = append([]string(nil), l.lines[n-maxLogLines:]...)
 	}
 	return len(p), nil
 }
 
-func (l *LogBuffer) Lines() []string {
+// Last devuelve una copia de las últimas n líneas.
+func (l *LogBuffer) Last(n int) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]string{}, l.lines...)
+	return append([]string{}, l.lines[max(0, len(l.lines)-n):]...)
 }
 
 // Handler arma las rutas HTTP. show se invoca cuando otra instancia pide
@@ -55,7 +63,13 @@ func Handler(e *engine.Engine, logs *LogBuffer, version string, show, quit func(
 			engine.State
 			Version string   `json:"version"`
 			Log     []string `json:"log"`
-		}{e.Snapshot(), version, logs.Lines()})
+		}{e.Snapshot(), version, logs.Last(panelLogLines)})
+	})
+	mux.HandleFunc("GET /api/log", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		// La marca UTF-8 hace que el Bloc de notas muestre bien los acentos.
+		io.WriteString(w, "\uFEFF"+strings.Join(logs.Last(maxLogLines), "\r\n")+"\r\n")
 	})
 	mux.HandleFunc("GET /api/levels", func(w http.ResponseWriter, r *http.Request) {
 		u, _ := strconv.Atoi(r.URL.Query().Get("u"))

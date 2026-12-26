@@ -63,8 +63,11 @@ numera desde 1, su "universo 1" suele ser el 0 de Art-Net.
 El complemento responde a ArtPoll, así que aparece como nodo en el software de
 iluminación. Si se pierde la señal Art-Net se mantiene el último valor.
 
-La configuración se guarda en `%AppData%\LJBuddyArtNetTranslator\config.json` y el registro
-en `lj-buddy-artnet-translator.log` de la misma carpeta.
+La configuración se guarda en `%AppData%\LJBuddyArtNetTranslator\config.json`.
+
+El registro no se escribe en disco: se guarda en memoria mientras el programa está
+abierto y se ve en **Registro**, al final del panel. El botón **Exportar** guarda el
+registro completo como archivo de texto en la carpeta de descargas.
 
 ### Linux
 
